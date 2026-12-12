@@ -1,0 +1,453 @@
+import Combine
+import Foundation
+import IslandCore
+import PromptInferenceProtocol
+import SwiftUI
+
+@MainActor public final class ImagePromptCoordinator: ObservableObject {
+  enum Job { case automatic, manual, draft, download }
+
+  static let modelID = PromptModelID.qwen352b4bit
+  @Published public var showing = false
+  private(set) var editingInLibraryWindow = false
+  @Published private(set) var selectedItem: ShelfItem?
+  @Published var editingTagsFor: ShelfItem?
+  @Published private(set) var imageTags: [UUID: [String]]
+  @Published private(set) var savedImageDescriptions: [UUID: String]
+  @Published public private(set) var pinnedDescriptionStatus: String?
+  @Published private(set) var job: Job?
+  @Published private(set) var installed: Bool
+  @Published private(set) var notice: String?
+  @Published private(set) var progress: Double = 0
+  @Published var draft = ""
+  @Published private(set) var savedDescription: String?
+
+  private weak var model: WorkbenchModel?
+  private let store: PromptModelStore
+  private let manifest: (PromptModelID) -> PromptModelManifest
+  private let writeAccess: () -> Bool
+  private let runner: any PromptInferenceRunning
+  private let descriptionStore: PinnedImageDescriptionStore
+  private var importObservation: AnyCancellable?
+  private var attemptedImports = Set<UUID>()
+  private var task: Task<Void, Never>?
+  private var watchdog: Task<Void, Never>?
+  private var deadline: ContinuousClock.Instant?
+  private var timedOut = false
+  private var draftTags: [String]?
+  private var draftSource: Source?
+  private let clock = ContinuousClock()
+
+  var available: Bool { runner.available }
+  var isBusy: Bool { job != nil }
+  public var isDescribingPinnedImages: Bool { job == .manual }
+  var isProcessingImports: Bool { job == .automatic }
+  var mayEditTags: Bool { model?.mayWrite == true && descriptionStore.readable && writeAccess() }
+  var canSaveDescription: Bool {
+    guard mayEditTags, let selectedItem, PinnedImageDescriptionStore.cleanDescription(draft) != nil
+    else { return false }
+    return draft != (savedDescription ?? "") || (imageTags[selectedItem.id] == nil && draftTags != nil)
+  }
+  var selectedFile: URL? { selectedItem.flatMap { model?.url(for: $0) } }
+  var displayedTags: [String] { selectedItem.flatMap { imageTags[$0.id] } ?? draftTags ?? [] }
+
+  init(
+    model: WorkbenchModel, root: URL, writeAccess: @escaping () -> Bool,
+    runner: any PromptInferenceRunning = BundledPromptInferenceRunner(),
+    manifest: @escaping (PromptModelID) -> PromptModelManifest = PromptModelCatalog.manifest
+  ) {
+    self.model = model
+    self.manifest = manifest
+    let store = PromptModelStore(root: root, mayWrite: writeAccess, manifest: manifest)
+    self.store = store
+    self.writeAccess = writeAccess
+    self.runner = runner
+    let descriptions = PinnedImageDescriptionStore(root: model.root, writeAccess: writeAccess)
+    descriptionStore = descriptions
+    imageTags = descriptions.tagsByImage
+    savedImageDescriptions = descriptions.descriptionsByImage
+    installed = store.isInstalled(Self.modelID)
+    importObservation = model.$items.receive(on: RunLoop.main).sink { [weak self] _ in
+      self?.processImportedImages()
+    }
+  }
+
+  func present(_ item: ShelfItem, inLibraryWindow: Bool = false) {
+    guard let model, model.items.contains(item), model.canPin(item) else { return }
+    selectedItem = item
+    savedDescription = savedImageDescriptions[item.id]
+    draft = savedDescription ?? ""
+    draftTags = nil
+    draftSource = source(for: item)
+    notice = nil
+    installed = store.isInstalled(Self.modelID)
+    editingInLibraryWindow = inLibraryWindow
+    showing = true
+  }
+
+  func descriptionPresentation(inLibraryWindow: Bool) -> Binding<Bool> {
+    Binding(
+      get: { self.showing && self.editingInLibraryWindow == inLibraryWindow },
+      set: { if !$0 && self.showing && self.editingInLibraryWindow == inLibraryWindow { self.dismiss() } })
+  }
+
+  func dismiss() {
+    showing = false
+    if job == .draft || job == .download { cancel() }
+    selectedItem = nil
+    draftSource = nil
+    processImportedImages()
+  }
+
+  func shutdown() {
+    importObservation = nil
+    cancel()
+  }
+
+  func cancel() {
+    task?.cancel()
+    runner.cancel()
+  }
+
+  private func start(_ job: Job, run: @escaping @MainActor (ImagePromptCoordinator) async -> Void) {
+    self.job = job
+    timedOut = false
+    task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      await run(self)
+      self.watchdog?.cancel()
+      self.watchdog = nil
+      self.deadline = nil
+      self.installed = self.store.isInstalled(Self.modelID)
+      self.job = nil
+      self.task = nil
+      self.processImportedImages()
+    }
+  }
+
+  func download() {
+    guard !isBusy, available, writeAccess(), !installed else { return }
+    notice = "正在下载本地模型…"
+    progress = 0
+    start(.download) { coordinator in
+      let id = Self.modelID
+      var stage: URL?
+      defer {
+        if let stage { coordinator.store.cleanupStage(stage, model: id) }
+      }
+      do {
+        let manifest = coordinator.manifest(id)
+        let parent = coordinator.store.root.deletingLastPathComponent()
+        let free = (try parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))
+          .volumeAvailableCapacityForImportantUsage ?? 0
+        guard free >= manifest.bytes * 2 + 512_000_000 else { throw CocoaError(.fileWriteOutOfSpace) }
+        let directory = try coordinator.store.makeStage(id)
+        stage = directory
+        var completed: Int64 = 0
+        for file in manifest.files {
+          try Task.checkCancellation()
+          guard let url = manifest.downloadURL(file) else { throw CocoaError(.fileReadCorruptFile) }
+          let before = completed
+          let destination = directory.appendingPathComponent(file.name)
+          try await PromptArtifactDownloader().download(from: url, to: destination, size: file.size) {
+            [weak coordinator] bytes in
+            Task { @MainActor [weak coordinator] in
+              guard let coordinator, coordinator.job == .download else { return }
+              coordinator.progress = min(1, Double(before + bytes) / Double(manifest.bytes))
+            }
+          }
+          try Task.checkCancellation()
+          try await coordinator.offMain { try file.verify(destination) }
+          completed += file.size
+        }
+        try Task.checkCancellation()
+        try coordinator.store.install(directory, model: id)
+        stage = nil
+        coordinator.attemptedImports.removeAll()
+        coordinator.notice = "模型已安装。"
+      } catch is CancellationError {
+        coordinator.notice = "已取消下载。"
+      } catch {
+        coordinator.notice = "无法安装模型：\(error.localizedDescription)"
+      }
+    }
+  }
+
+  func removeModel() {
+    guard !isBusy, writeAccess() else { return }
+    do {
+      try store.remove(Self.modelID)
+      installed = false
+      notice = "本地模型已移除。"
+    } catch {
+      notice = "无法移除模型：\(error.localizedDescription)"
+    }
+  }
+
+  func saveEditedTags(_ tags: [String], for id: UUID, expected: [String]?) throws {
+    guard mayEditTags, let item = model?.items.first(where: { $0.id == id }), model?.canPin(item) == true
+    else { throw CocoaError(.fileWriteNoPermission) }
+    try descriptionStore.replaceTags(tags, for: id, expected: expected)
+    publishMetadata()
+  }
+
+  func generateDraft() {
+    guard !isBusy, mayEditTags, available, installed, let item = selectedItem,
+      let source = source(for: item) else { return }
+    notice = "正在生成描述和标签…"
+    start(.draft) { coordinator in
+      do {
+        var result: ImageMetadataRecipe.Result?
+        try await coordinator.infer([source]) { results in result = results[item.id] }
+        try Task.checkCancellation()
+        guard coordinator.selectedItem?.id == item.id, let result,
+          let description = result.description.flatMap(PinnedImageDescriptionStore.cleanDescription)
+        else { throw PromptRunError.protocolFailure }
+        coordinator.draftTags = result.tags
+        coordinator.draft = description
+        coordinator.draftSource = source
+        coordinator.notice = nil
+      } catch {
+        coordinator.notice = coordinator.failureMessage(error)
+      }
+    }
+  }
+
+  func saveDraft() {
+    guard canSaveDescription, let source = draftSource, source.id == selectedItem?.id,
+      isCurrent(source) else {
+      notice = "图片已变化，请重新打开后保存。"
+      return
+    }
+    do {
+      try descriptionStore.replaceDescription(draft, for: source.id, expected: savedDescription,
+        suggestedTags: draftTags)
+      draftTags = nil
+      publishMetadata()
+      savedDescription = savedImageDescriptions[source.id]
+      draft = savedDescription ?? ""
+      notice = "已保存图片描述。"
+    } catch {
+      notice = "无法保存描述：\(error.localizedDescription)"
+    }
+  }
+
+  private struct Source: Sendable {
+    let id: UUID
+    let title: String
+    let file: URL
+    let version: ThumbnailFileVersion
+  }
+
+  private func source(for item: ShelfItem) -> Source? {
+    guard ShelfGalleryCategory.kind(of: item) == .images,
+      let file = model?.url(for: item), let version = ThumbnailFileVersion.read(file)
+    else { return nil }
+    return Source(id: item.id, title: item.title, file: file, version: version)
+  }
+
+  private func isCurrent(_ source: Source) -> Bool {
+    guard let model, let item = (model.items + model.clipboardItems).first(where: { $0.id == source.id })
+    else { return false }
+    return model.url(for: item) == source.file && ThumbnailFileVersion.read(source.file) == source.version
+  }
+
+  func needsMetadata(_ item: ShelfItem) -> Bool {
+    imageTags[item.id] == nil || savedImageDescriptions[item.id] == nil
+  }
+
+  private func processImportedImages() {
+    guard importObservation != nil, !isBusy, mayEditTags, let model else { return }
+    do { try applySavedTitles(to: model) } catch {
+      pinnedDescriptionStatus = failureMessage(error)
+      return
+    }
+    let pending = model.items.reversed().filter {
+      ($0.autoDescribeImage == true && needsMetadata($0) || needsContentTitle($0))
+        && !attemptedImports.contains($0.id)
+    }
+    guard !pending.isEmpty else { return }
+    if !installed {
+      pinnedDescriptionStatus = "自动识图需要 Qwen 模型。"
+      return
+    }
+    guard available, !showing else { return }
+    attemptedImports.formUnion(pending.map(\.id))
+    generateMetadata(for: pending, job: .automatic)
+  }
+
+  private func needsContentTitle(_ item: ShelfItem) -> Bool {
+    item.needsImageContentTitle && ShelfGalleryCategory.kind(of: item) == .images
+  }
+
+  private func applySavedTitles(to model: WorkbenchModel) throws {
+    let suggested = descriptionStore.titlesByImage
+    var titles: [UUID: String] = [:]
+    for item in model.items where needsContentTitle(item) {
+      titles[item.id] = suggested[item.id] ?? ImageContentTitle.fallback(
+        description: savedImageDescriptions[item.id], tags: imageTags[item.id])
+    }
+    try model.applyImageContentTitles(titles)
+  }
+
+  public func describePinnedImages() {
+    guard let model else { return }
+    let assets = model.items + model.clipboardItems
+    let pins = model.pinnedImages.prefix(24).compactMap { pin -> ShelfItem? in
+      guard !model.isPendingClipboardPin(pin.id) else { return nil }
+      return assets.first(where: { $0.id == pin.id })
+    }
+    generateMetadata(for: pins, job: .manual)
+  }
+
+  func describeGalleryImages(_ ids: [UUID]) {
+    guard let model else { return }
+    let selected = Set(ids)
+    generateMetadata(for: model.items.filter { selected.contains($0.id) }, job: .manual)
+  }
+
+  public func cancelPinnedImageDescriptions() {
+    if isDescribingPinnedImages || isProcessingImports { cancel() }
+  }
+
+  private func generateMetadata(for items: [ShelfItem], job: Job) {
+    guard !isBusy else { return }
+    guard mayEditTags, available, installed else {
+      pinnedDescriptionStatus = !installed ? "请安装本地 Qwen 模型。" : "当前无法生成图片描述。"
+      return
+    }
+    let namingIDs = Set(model?.items.filter(needsContentTitle).map(\.id) ?? [])
+    let sources = items.filter { needsMetadata($0) || namingIDs.contains($0.id) }
+      .compactMap { source(for: $0) }
+    guard !sources.isEmpty else {
+      pinnedDescriptionStatus = "没有可处理的图片。"
+      return
+    }
+    pinnedDescriptionStatus = "正在生成 \(sources.count) 张图片的描述和标签…"
+    start(job) { coordinator in
+      var saved = 0
+      do {
+        try await coordinator.infer(sources) { results in
+          guard let model = coordinator.model, !results.isEmpty else { return }
+          let inventory: Set<UUID>? = if model.store != nil && model.clipboardLibrary != nil {
+            Set((model.items + model.clipboardItems).map(\.id))
+          } else { nil }
+          let ids = try coordinator.descriptionStore.merge(
+            results.compactMapValues(\.tags), descriptions: results.compactMapValues(\.description),
+            titles: results.filter { namingIDs.contains($0.key) }.compactMapValues(\.title),
+            eligibleIDs: Set(results.keys), existingFiles: inventory)
+          coordinator.publishMetadata()
+          try coordinator.applySavedTitles(to: model)
+          saved += ids.count
+        }
+        coordinator.pinnedDescriptionStatus = "已保存 \(saved)/\(sources.count) 张。"
+      } catch {
+        coordinator.pinnedDescriptionStatus = coordinator.failureMessage(error)
+          + " 已保存 \(saved)/\(sources.count) 张。"
+      }
+    }
+  }
+
+  private func infer(
+    _ sources: [Source], save: ([UUID: ImageMetadataRecipe.Result]) throws -> Void
+  ) async throws {
+    let manifest = manifest(Self.modelID)
+    let directory = store.directory(Self.modelID)
+    try await offMain {
+      for file in manifest.files {
+        try Task.checkCancellation()
+        try file.verify(directory.appendingPathComponent(file.name))
+      }
+    }
+    try Task.checkCancellation()
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "designer-notch-descriptions-" + UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: temp) }
+    startWatchdog()
+    for offset in stride(from: 0, to: sources.count, by: 8) {
+      try Task.checkCancellation()
+      let group = Array(sources[offset..<min(offset + 8, sources.count)])
+      let snapshots = try await offMain {
+        try group.compactMap { source -> PromptImageSnapshot? in
+          try Task.checkCancellation()
+          guard ThumbnailFileVersion.read(source.file) == source.version,
+            let snapshot = try? PromptImageSnapshot.make(
+              id: source.id, title: source.title, source: source.file, directory: temp),
+            ThumbnailFileVersion.read(source.file) == source.version
+          else { return nil }
+          return snapshot
+        }
+      }
+      guard !snapshots.isEmpty else { continue }
+      let ids = Set(snapshots.map(\.id))
+      let request = PromptWorkerRequest(
+        model: Self.modelID, modelDirectory: directory.path, images: snapshots.map(\.input),
+        repeats: 1, purpose: .imageMetadata)
+      var results: [UUID: ImageMetadataRecipe.Result] = [:]
+      var completed = Set<String>()
+      deadline = clock.now.advanced(by: .seconds(120))
+      var failure: Error?
+      do {
+        try await runner.run(request) { [weak self] event in
+          guard let self, !Task.isCancelled else { return }
+          if event.kind == .roundStarted {
+            self.deadline = self.clock.now.advanced(by: .seconds(120))
+          }
+          guard let result = event.result, result.round == 1, ids.contains(result.imageID),
+            completed.insert(result.imageID).inserted,
+            result.stopReason == "stop", (1...request.maxTokens).contains(result.outputTokens),
+            let id = UUID(uuidString: result.imageID) else { return }
+          results[id] = ImageMetadataRecipe.parse(result.text)
+        }
+      } catch {
+        failure = error
+      }
+      let current = Set(group.filter(isCurrent).map(\.id))
+      try save(results.filter { current.contains($0.key) })
+      if let failure { throw failure }
+      try Task.checkCancellation()
+      guard completed == ids else { throw PromptRunError.protocolFailure }
+      deadline = nil
+    }
+  }
+
+  private func publishMetadata() {
+    imageTags = descriptionStore.tagsByImage
+    savedImageDescriptions = descriptionStore.descriptionsByImage
+    if let item = selectedItem, draft == (savedDescription ?? "") {
+      savedDescription = savedImageDescriptions[item.id]
+      draft = savedDescription ?? ""
+    }
+  }
+
+  private func failureMessage(_ error: Error) -> String {
+    if timedOut { return "图片分析超时。" }
+    if error is CancellationError { return "已取消图片分析。" }
+    return "图片分析未完成：\(error.localizedDescription)"
+  }
+
+  private func startWatchdog() {
+    watchdog = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled, let self else { return }
+        if let deadline = self.deadline, self.clock.now >= deadline {
+          self.timedOut = true
+          self.cancel()
+          return
+        }
+      }
+    }
+  }
+
+  private func offMain<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+    let task = Task.detached(priority: .utility, operation: operation)
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+}
