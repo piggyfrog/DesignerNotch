@@ -1,0 +1,135 @@
+import ImageIO
+import SwiftUI
+
+struct GalleryImageMetadata: Equatable, Sendable {
+  let pixelWidth: CGFloat
+  let pixelHeight: CGFloat
+  var aspectRatio: CGFloat { pixelWidth / pixelHeight }
+}
+
+enum ThumbnailLoader {
+  static let supportedExtensions = [
+    "png", "jpg", "jpeg", "heic", "heif", "avif", "bmp", "tif", "tiff", "webp", "gif",
+  ]
+
+  static func metadata(_ url: URL) -> GalleryImageMetadata? {
+    guard let version = ThumbnailFileVersion.read(url),
+      supportedExtensions.contains(url.pathExtension.lowercased()),
+      let source = CGImageSourceCreateWithURL(
+        url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Double,
+      let height = properties[kCGImagePropertyPixelHeight] as? Double,
+      width > 0, height > 0, width * height <= 64_000_000,
+      ThumbnailFileVersion.read(url) == version
+    else { return nil }
+    let rotates = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1)
+    return GalleryImageMetadata(
+      pixelWidth: rotates ? height : width, pixelHeight: rotates ? width : height)
+  }
+
+  static func load(_ url: URL, maxPixelSize: Int = 96) -> CGImage? {
+    guard ThumbnailFileVersion.read(url) != nil,
+      supportedExtensions.contains(
+        url.pathExtension.lowercased())
+    else { return nil }
+    guard
+      let source = CGImageSourceCreateWithURL(
+        url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+    else { return nil }
+    guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Double,
+      let height = properties[kCGImagePropertyPixelHeight] as? Double,
+      width > 0, height > 0, width * height <= 64_000_000
+    else { return nil }
+    return CGImageSourceCreateThumbnailAtIndex(
+      source, 0,
+      [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: min(1600, max(1, maxPixelSize)),
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+      ] as CFDictionary)
+  }
+}
+
+/// A fit-only surface for a gallery card. Resolution follows the card's actual size,
+/// with a few buckets so resizing the panel doesn't start a fresh decode per animation frame.
+struct GalleryThumbnail: View {
+  let file: URL?
+  var revision: UInt64 = 0
+  @Environment(\.displayScale) private var displayScale
+  @State private var loaded: Loaded?
+  @State private var failed: Request?
+
+  private struct Request: Hashable {
+    let file: URL?
+    let revision: UInt64
+    let pixels: Int
+  }
+
+  private struct Loaded {
+    let request: Request
+    let image: CGImage
+  }
+
+  var body: some View {
+    GeometryReader { geometry in
+      let longest = max(geometry.size.width, geometry.size.height) * displayScale
+      let pixels = [240, 360, 512, 720, 1024, 1280, 1600]
+        .first { CGFloat($0) >= longest } ?? 1600
+      let request = Request(file: file, revision: revision, pixels: pixels)
+      ZStack {
+        if let loaded, loaded.request.file == file, loaded.request.revision == revision {
+          Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
+        } else if failed == request || file == nil {
+          WorkbenchGlyph(file == nil ? .document : .photoUnavailable, size: 24)
+            .foregroundStyle(.secondary)
+        } else {
+          WorkbenchGlyph(.photo, size: 24).foregroundStyle(.secondary)
+        }
+      }
+      .frame(width: geometry.size.width, height: geometry.size.height)
+      .accessibilityHidden(true)
+      .task(id: request) {
+        guard let file = request.file else {
+          loaded = nil
+          return
+        }
+        if let loaded,
+          loaded.request.file == request.file, loaded.request.revision == request.revision,
+          loaded.request.pixels >= request.pixels
+        { return }
+        let image = await ThumbnailPipeline.shared.load(file, maxPixelSize: request.pixels)
+        guard !Task.isCancelled else { return }
+        loaded = image.map { Loaded(request: request, image: $0) }
+        failed = image == nil ? request : nil
+      }
+    }
+  }
+}
+
+struct ShelfThumbnail: View {
+  let file: URL?
+  let isLink: Bool
+  var revision: UInt64 = 0
+  @State private var thumbnail: CGImage?
+  var body: some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: 7).fill(.white.opacity(0.06))
+      if let thumbnail {
+        Image(decorative: thumbnail, scale: 1).resizable().scaledToFill()
+      } else {
+        WorkbenchGlyph(file != nil ? .document : isLink ? .link : .text).foregroundStyle(
+          .purple)
+      }
+    }
+    .frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 7))
+    .task(id: ThumbnailRequest(file: file, revision: revision)) {
+      thumbnail = nil
+      guard let file else { return }
+      let loaded = await ThumbnailPipeline.shared.load(file)
+      if !Task.isCancelled { thumbnail = loaded }
+    }
+  }
+}

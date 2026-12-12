@@ -1,0 +1,208 @@
+import Foundation
+import IslandCore
+import PromptInferenceProtocol
+
+/// Stores descriptions separately from image files, shelf names and pin order.
+@MainActor final class PinnedImageDescriptionStore {
+  private struct Entry: Codable, Equatable {
+    let text: String?
+    let updated: Date
+    var tags: [String]? = nil
+    var description: String? = nil
+    var title: String? = nil
+  }
+
+  // Tags live as long as their assets, including images no longer pinned.
+  private static let recordLimit = 2 * ShelfLimits().maxItems
+  private static let byteLimit = recordLimit * 10_240
+  private let file: URL
+  private let writeAccess: () -> Bool
+  private var entries: [UUID: Entry] = [:]
+  private var lastData: Data?
+  private(set) var readable = true
+  static let maximumTags = 24
+  static let maximumDescriptionBytes = 2_700
+  var legacyDescriptions: [UUID: String] {
+    entries.compactMapValues { entry in
+      guard let text = entry.text, Self.legacyTags(text) == nil else { return nil }
+      return text
+    }
+  }
+  var tagsByImage: [UUID: [String]] { entries.compactMapValues(Self.tags) }
+  var descriptionsByImage: [UUID: String] { entries.compactMapValues(Self.description) }
+  var titlesByImage: [UUID: String] { entries.compactMapValues(\.title) }
+
+  init(root: URL, writeAccess: @escaping () -> Bool) {
+    file = root.appendingPathComponent("pinned-image-descriptions.json")
+    self.writeAccess = writeAccess
+    do {
+      try LocalStateIO.ensureDirectory(root, create: false)
+      guard let data = try LocalStateIO.readIfPresent(file, maxBytes: Self.byteLimit) else {
+        return
+      }
+      let loaded = try JSONDecoder().decode([UUID: Entry].self, from: data)
+      guard loaded.count <= Self.recordLimit,
+        loaded.values.allSatisfy({
+          ($0.text != nil || $0.tags != nil || $0.description != nil || $0.title != nil)
+            && ($0.text.map { Self.clean($0) == $0 } ?? true)
+            && ($0.description.map { Self.cleanDescription($0) == $0 } ?? true)
+            && ($0.title.map { ImageContentTitle.clean($0) == $0 } ?? true)
+            && $0.updated.timeIntervalSinceReferenceDate.isFinite && Self.validTags($0.tags)
+        })
+      else { throw CocoaError(.fileReadCorruptFile) }
+      lastData = data
+      entries = loaded
+    } catch {
+      readable = false
+    }
+  }
+
+  private static func clean(_ raw: String) -> String? {
+    let words = raw.split { character in
+      character.isWhitespace
+        || character.unicodeScalars.contains {
+          $0.properties.generalCategory == .control
+        }
+    }
+    let text = words.joined(separator: " ")
+    var result = String(text.prefix(80))
+    while result.utf8.count > 512 { result.removeLast() }
+    result = result.trimmingCharacters(in: .whitespacesAndNewlines)
+    return result.isEmpty ? nil : result
+  }
+
+  static let labelSeparator = " · "
+  private static let labelCharacters = CharacterSet.alphanumerics.union(.nonBaseCharacters)
+    .union(CharacterSet(charactersIn: " -–_+/&#"))
+  private static let legacySentencePrefixes = [
+    "这张图", "这幅图", "这是一", "这个图", "此图", "该图", "图中", "画面中", "画面里",
+    "可见到", "可以看到", "背景是", "主体是", "左侧有", "右侧有", "中间有",
+  ]
+  private static let englishSentenceWords: Set<String> = [
+    "a", "an", "the", "it", "this", "that", "there", "is", "are", "was", "were", "has", "have",
+    "shows", "showing",
+  ]
+
+  private static func validTags(_ tags: [String]?) -> Bool {
+    guard let tags else { return true }
+    return tags.count <= maximumTags && Set(tags).count == tags.count && tags.allSatisfy(isCompactLabel)
+  }
+
+  static func manualTag(_ input: String) -> String? {
+    let label = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    return isLegacyLabel(label) ? label : nil
+  }
+
+  private static func isCompactLabel(_ label: String) -> Bool {
+    let wordCount = label.split(separator: " ").count
+    let lengthLimit = wordCount > 1 || label.unicodeScalars.allSatisfy(\.isASCII) ? 24 : 12
+    return label == label.trimmingCharacters(in: .whitespaces) && (1...3).contains(wordCount)
+      && label.count <= lengthLimit
+      && label.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains)
+      && label.unicodeScalars.allSatisfy(labelCharacters.contains)
+  }
+
+  private static func isLegacyLabel(_ label: String) -> Bool {
+    guard isCompactLabel(label), !legacySentencePrefixes.contains(where: label.hasPrefix) else { return false }
+    return label.lowercased().split(separator: " ").allSatisfy { !englishSentenceWords.contains(String($0)) }
+  }
+
+  private static func tags(_ entry: Entry) -> [String]? {
+    entry.tags ?? entry.text.flatMap(legacyTags)
+  }
+
+  private static func description(_ entry: Entry) -> String? {
+    entry.description ?? entry.text.flatMap { legacyTags($0) == nil ? $0 : nil }
+  }
+
+  static func cleanDescription(_ raw: String) -> String? {
+    let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, text.utf8.count <= maximumDescriptionBytes,
+      text.unicodeScalars.allSatisfy({ $0 == "\n" || $0 == "\t" || $0.properties.generalCategory != .control })
+    else { return nil }
+    return text
+  }
+
+  private static func legacyTags(_ text: String) -> [String]? {
+    if let known = PinnedImageTagRecipe.tags(from: text) { return known }
+    // Older records used the same text field for hand-authored keywords and descriptions.
+    guard text.count <= 48 else { return nil }
+    let parts = text.components(separatedBy: CharacterSet(charactersIn: "·、，,；;"))
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+    guard (1...4).contains(parts.count), parts.allSatisfy(isLegacyLabel) else { return nil }
+    var seen = Set<String>()
+    return parts.filter { seen.insert($0).inserted }
+  }
+
+  @discardableResult func merge(
+    _ generated: [UUID: [String]], descriptions: [UUID: String] = [:], titles: [UUID: String] = [:],
+    eligibleIDs: Set<UUID>, existingFiles: Set<UUID>?
+  ) throws -> Set<UUID> {
+    try checkWritable()
+    var updated = entries
+    if let existingFiles {
+      updated = entries.filter { existingFiles.contains($0.key) }
+    }
+    var saved = Set<UUID>()
+    for id in Set(generated.keys).union(descriptions.keys).union(titles.keys)
+    where eligibleIDs.contains(id) && existingFiles?.contains(id) != false {
+      var entry = updated[id] ?? Entry(text: nil, updated: Date())
+      if let tags = generated[id], (!tags.isEmpty || descriptions[id] != nil),
+        tags.count <= 6, Self.validTags(tags), Self.tags(entry) == nil {
+        entry.tags = tags
+      }
+      if let description = descriptions[id].flatMap(Self.cleanDescription), Self.description(entry) == nil {
+        entry.description = description
+      }
+      if entry.title == nil { entry.title = titles[id].flatMap(ImageContentTitle.clean) }
+      guard (entry.tags != nil || entry.description != nil || entry.title != nil),
+        entry != updated[id] else { continue }
+      updated[id] = entry
+      saved.insert(id)
+    }
+    try persist(updated)
+    return saved
+  }
+
+  func replaceDescription(_ text: String, for id: UUID, expected: String?, suggestedTags: [String]? = nil) throws {
+    try checkWritable()
+    guard entries[id].flatMap(Self.description) == expected else { throw CocoaError(.fileWriteFileExists) }
+    guard let text = Self.cleanDescription(text) else { throw CocoaError(.coderInvalidValue) }
+    var updated = entries
+    var entry = updated[id] ?? Entry(text: nil, updated: Date())
+    entry.description = text
+    if let suggestedTags, suggestedTags.count <= 6, Self.validTags(suggestedTags), Self.tags(entry) == nil {
+      entry.tags = suggestedTags
+    }
+    updated[id] = entry
+    try persist(updated)
+  }
+
+  func replaceTags(_ tags: [String], for id: UUID, expected: [String]?) throws {
+    try checkWritable()
+    guard entries[id].flatMap(Self.tags) == expected else { throw CocoaError(.fileWriteFileExists) }
+    guard Self.validTags(tags) else { throw CocoaError(.coderInvalidValue) }
+    var updated = entries
+    var entry = updated[id] ?? Entry(text: nil, updated: Date())
+    entry.tags = tags
+    updated[id] = entry
+    try persist(updated)
+  }
+
+  private func checkWritable() throws {
+    guard readable, writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
+    guard try LocalStateIO.readIfPresent(file, maxBytes: Self.byteLimit) == lastData else {
+      throw CocoaError(.fileWriteFileExists)
+    }
+  }
+
+  private func persist(_ updated: [UUID: Entry]) throws {
+    guard updated != entries else { return }
+    guard updated.count <= Self.recordLimit else { throw CocoaError(.fileWriteOutOfSpace) }
+    let data = try JSONEncoder().encode(updated)
+    try LocalStateIO.writeAtomic(data, to: file, maxBytes: Self.byteLimit)
+    lastData = data
+    entries = updated
+  }
+}
