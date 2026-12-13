@@ -3,7 +3,10 @@ import PackageDescription
 
 let package = Package(
   name: "DesignerNotch", platforms: [.macOS(.v14)],
-  products: [.executable(name: "DesignerNotch", targets: ["DesignerNotch"])],
+  products: [
+    .executable(name: "DesignerNotch", targets: ["DesignerNotch"]),
+    .executable(name: "DesignerNotchChromeHost", targets: ["DesignerNotchChromeHost"]),
+  ],
   dependencies: [.package(path: "DesignerWorkbench")],
   targets: [
     .executableTarget(
@@ -62,6 +65,8 @@ let package = Package(
         "components/Notch/BoringNotchWindow.swift", "components/Notch/NotchShape.swift",
         "DesignerNotch",
       ]),
+    .executableTarget(name: "DesignerNotchChromeHost",
+      dependencies: [.product(name: "WorkbenchKit", package: "DesignerWorkbench")]),
     .testTarget(
       name: "DesignerNotchTests", dependencies: ["DesignerNotch"], path: "Tests/DesignerNotchTests"),
   ])

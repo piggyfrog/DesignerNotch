@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor struct ClipboardLibraryView: View {
   @ObservedObject var model: WorkbenchModel
   @State private var expandedText: UUID?
+  @FocusState private var searchFocused: Bool
 
   var body: some View {
     let items = model.filteredClipboardItems
@@ -26,10 +27,10 @@ import SwiftUI
               }
             }
           }
-          .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+          .background(LibraryStyle.card, in: RoundedRectangle(cornerRadius: LibraryStyle.cardCorner))
           .overlay {
-            RoundedRectangle(cornerRadius: 10)
-              .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
+            RoundedRectangle(cornerRadius: LibraryStyle.cardCorner)
+              .strokeBorder(LibraryStyle.stroke)
               .allowsHitTesting(false)
           }
         }
@@ -41,16 +42,17 @@ import SwiftUI
     HStack(spacing: 8) {
       HStack(spacing: 7) {
         WorkbenchGlyph(.search)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(LibraryStyle.muted)
           .accessibilityHidden(true)
         TextField("搜索剪贴板", text: $model.clipboardQuery)
           .textFieldStyle(.plain)
+          .focused($searchFocused)
           .accessibilityLabel("搜索剪贴板")
         if !model.clipboardQuery.isEmpty {
           Button {
             model.clipboardQuery = ""
           } label: {
-            WorkbenchGlyph(.closeCircle).foregroundStyle(.secondary)
+            WorkbenchGlyph(.closeCircle).foregroundStyle(LibraryStyle.muted)
           }
           .buttonStyle(.plain)
           .help("清除搜索")
@@ -60,7 +62,7 @@ import SwiftUI
       .font(.callout)
       .padding(.horizontal, 9)
       .frame(height: 30)
-      .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 7))
+      .libraryField(focused: searchFocused, fill: .white.opacity(0.055))
 
       Button {
         _ = model.importClipboard()
@@ -71,8 +73,7 @@ import SwiftUI
           WorkbenchGlyph(.paste, size: 12).frame(width: 13, height: 13)
         }
       }
-      .buttonStyle(.bordered)
-      .controlSize(.small)
+      .buttonStyle(LibraryButtonStyle(height: 30))
     }
   }
 

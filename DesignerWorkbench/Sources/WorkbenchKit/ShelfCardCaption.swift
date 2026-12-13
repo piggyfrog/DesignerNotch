@@ -19,7 +19,8 @@ private struct ShelfCardCaption<Caption: View>: ViewModifier {
       content
         .overlay(alignment: .bottom) {
           caption
-            .background(.black.opacity(0.76))
+            .foregroundStyle(LibraryStyle.text)
+            .background(.black.opacity(0.82))
             .opacity(hovering ? 1 : 0)
             .allowsHitTesting(hovering)
             .accessibilityHidden(!hovering)

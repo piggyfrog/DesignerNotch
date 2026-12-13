@@ -27,7 +27,7 @@ public enum ShelfImageOrigin: String, Codable, Sendable {
 public struct ShelfItem: Codable, Identifiable, Equatable, Sendable {
   public let id: UUID
   public fileprivate(set) var title: String
-  public let filename: String?
+  public fileprivate(set) var filename: String?
   public let text: String?
   public let created: Date
   public let recoveryID: UUID?
@@ -59,6 +59,11 @@ public struct ShelfItem: Codable, Identifiable, Equatable, Sendable {
 public struct ShelfImportResult: Sendable {
   public let item: ShelfItem
   public let wasDuplicate: Bool
+}
+
+public struct ShelfReplacementResult: Sendable {
+  public let item: ShelfItem
+  public let removedPreviousFile: Bool
 }
 
 public struct ShelfLimits: Sendable {
@@ -167,47 +172,26 @@ public final class ShelfStore {
   }
   @discardableResult public func importCopy(
     from source: URL, title: String? = nil, recoveryID: UUID? = nil, autoDescribeImage: Bool = false,
-    imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil
+    imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil, editedCopy: Bool = false
   ) throws -> ShelfImportResult {
     guard writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
     if let recoveryID, items.contains(where: { $0.recoveryID == recoveryID }) {
       throw ShelfError.staleItem
     }
-    guard source.isFileURL else { throw ShelfError.invalidFile }
-    let values = try source.resourceValues(forKeys: [
-      .isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .fileSizeKey,
-    ])
-    guard values.isRegularFile == true, values.isSymbolicLink != true, values.isAliasFile != true,
-      let size = values.fileSize
-    else {
-      throw ShelfError.invalidFile
-    }
-    guard size <= limits.maxFileBytes else { throw ShelfError.fileTooLarge }
-    let checksDuplicates = imageOrigin != nil && recoveryID == nil
+    let size = try importSize(of: source)
+    let checksDuplicates = imageOrigin != nil && recoveryID == nil && !editedCopy
     if checksDuplicates, let match = duplicateImage(of: source, byteCount: size) {
       return try reuseImage(match, origin: imageOrigin, sourceURL: sourceURL,
         autoDescribeImage: autoDescribeImage)
     }
     try checkCapacity(bytes: size)
-    var basename = source.deletingPathExtension().lastPathComponent
-    while basename.utf8.count > 150 { basename.removeLast() }
-    if basename.isEmpty { basename = "file" }
-    let originalExtension = source.pathExtension
-    let suffix =
-      originalExtension.range(of: "^[A-Za-z0-9]{1,16}$", options: .regularExpression) != nil
-      ? "." + originalExtension : ""
-    let name = UUID().uuidString + "-" + basename + suffix
-    let destination = root.appendingPathComponent(name)
+    let destination = newOwnedPath(for: source)
+    let name = destination.lastPathComponent
     var label = (title ?? source.lastPathComponent).trimmingCharacters(in: .whitespacesAndNewlines)
     if label.isEmpty { label = source.lastPathComponent }
     do {
       try copyIntoShelf(source, destination)
-      guard let copiedSize = try LocalStateIO.regularFileSize(destination) else {
-        throw ShelfError.invalidFile
-      }
-      guard (try? destination.resourceValues(forKeys: [.isAliasFileKey]))?.isAliasFile != true
-      else { throw ShelfError.invalidFile }
-      guard copiedSize <= limits.maxFileBytes else { throw ShelfError.fileTooLarge }
+      let copiedSize = try importSize(of: destination)
       if checksDuplicates, let match = duplicateImage(of: destination, byteCount: copiedSize) {
         try FileManager.default.removeItem(at: destination)
         return try reuseImage(match, origin: imageOrigin, sourceURL: sourceURL,
@@ -217,14 +201,14 @@ public final class ShelfStore {
       var item = ShelfItem(title: String(label.prefix(160)), filename: name, recoveryID: recoveryID,
         autoDescribeImage: autoDescribeImage, imageOrigin: imageOrigin, sourceURL: sourceURL)
       if autoDescribeImage {
-        item.imageNamePending = true
-        if ImageContentTitle.needsReplacement(item.title) {
+        item.imageNamePending = !editedCopy
+        if !editedCopy && ImageContentTitle.needsReplacement(item.title) {
           item.originalImageTitle = item.title
           let formatter = DateFormatter()
           formatter.locale = Locale(identifier: "en_US_POSIX")
           formatter.dateFormat = "yyyy-MM-dd HHmmss"
           let prefix = imageOrigin == .file || imageOrigin == .drop ? "图片" : imageOrigin?.title ?? "图片"
-          item.title = prefix + " " + formatter.string(from: item.created) + suffix
+          item.title = prefix + " " + formatter.string(from: item.created) + fileSuffix(of: destination)
         }
       }
       try persist([item] + items)
@@ -233,6 +217,63 @@ public final class ShelfStore {
       try? FileManager.default.removeItem(at: destination)
       throw error
     }
+  }
+
+  /// Publish the new file and record before cleaning up the previous library-owned copy.
+  public func replaceOwnedCopy(
+    _ item: ShelfItem, with source: URL, title: String
+  ) throws -> ShelfReplacementResult {
+    guard writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
+    let previous = try currentRecord(item)
+    guard let oldFile = fileURL(for: previous) else { throw CocoaError(.fileNoSuchFile) }
+    let oldSize = try importSize(of: oldFile)
+    let remaining = limits.maxTotalBytes - (usedBytes - oldSize)
+    guard try importSize(of: source) <= remaining else { throw ShelfError.storageFull }
+
+    let destination = newOwnedPath(for: source)
+    var replacement = previous
+    replacement.filename = destination.lastPathComponent
+    replacement.title = String(title.prefix(160))
+    if replacement.title.isEmpty { replacement.title = String(source.lastPathComponent.prefix(160)) }
+    replacement.imageNamePending = false
+    do {
+      try copyIntoShelf(source, destination)
+      guard try importSize(of: destination) <= remaining else { throw ShelfError.storageFull }
+      try persist(items.map { $0.id == previous.id ? replacement : $0 })
+    } catch {
+      try? FileManager.default.removeItem(at: destination)
+      throw error
+    }
+    do {
+      try deleteCopies([previous])
+      return ShelfReplacementResult(item: replacement, removedPreviousFile: true)
+    } catch {
+      return ShelfReplacementResult(item: replacement, removedPreviousFile: false)
+    }
+  }
+
+  private func importSize(of file: URL) throws -> Int {
+    guard file.isFileURL else { throw ShelfError.invalidFile }
+    let values = try file.resourceValues(forKeys: [
+      .isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey,
+    ])
+    guard values.isRegularFile == true, values.isSymbolicLink != true, values.isAliasFile != true,
+      let size = try LocalStateIO.regularFileSize(file)
+    else { throw ShelfError.invalidFile }
+    guard size <= limits.maxFileBytes else { throw ShelfError.fileTooLarge }
+    return size
+  }
+
+  private func fileSuffix(of source: URL) -> String {
+    let ext = source.pathExtension
+    return ext.range(of: "^[A-Za-z0-9]{1,16}$", options: .regularExpression) == nil ? "" : "." + ext
+  }
+
+  private func newOwnedPath(for source: URL) -> URL {
+    var basename = source.deletingPathExtension().lastPathComponent
+    while basename.utf8.count > 150 { basename.removeLast() }
+    if basename.isEmpty { basename = "file" }
+    return root.appendingPathComponent(UUID().uuidString + "-" + basename + fileSuffix(of: source))
   }
   public func applyImageContentTitles(_ proposed: [UUID: String]) throws {
     let updated = items.map { item in

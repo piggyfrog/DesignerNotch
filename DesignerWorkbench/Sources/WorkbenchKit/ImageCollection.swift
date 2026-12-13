@@ -133,33 +133,23 @@ extension WorkbenchModel {
   }
 }
 
-private enum WebImageDownload {
+enum WebImageDownload {
   private static let maximumBytes = 100_000_000
 
   static func save(_ url: URL, in folder: URL) async throws -> URL {
-    let config = URLSessionConfiguration.ephemeral
-    config.httpCookieStorage = nil
-    config.httpShouldSetCookies = false
-    config.urlCredentialStorage = nil
-    config.urlCache = nil
-    config.timeoutIntervalForRequest = 20
-    config.timeoutIntervalForResource = 90
-    let session = URLSession(configuration: config)
-    defer { session.invalidateAndCancel() }
-    var request = URLRequest(url: url)
-    request.setValue("image/*", forHTTPHeaderField: "Accept")
-    let (bytes, response) = try await session.bytes(for: request, delegate: ImageRedirectPolicy())
-    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-      http.url.flatMap(ShelfImageOrigin.webURL) != nil
-    else { throw ImageCollectionError.couldNotDownload }
-    guard response.expectedContentLength <= maximumBytes else { throw ImageCollectionError.tooLarge }
-
     let partial = folder.appendingPathComponent("download")
-    guard FileManager.default.createFile(atPath: partial.path, contents: nil)
-    else { throw CocoaError(.fileWriteUnknown) }
-    try await write(bytes, to: partial)
+    do {
+      _ = try await WebMediaDownload.save(url, accepting: "image/*", to: partial, maximumBytes: maximumBytes)
+    } catch WebMediaDownload.Failure.tooLarge {
+      throw ImageCollectionError.tooLarge
+    } catch WebMediaDownload.Failure.invalidResponse {
+      throw ImageCollectionError.couldNotDownload
+    }
     try Task.checkCancellation()
+    return try validate(partial, in: folder)
+  }
 
+  static func validate(_ partial: URL, in folder: URL) throws -> URL {
     guard let source = CGImageSourceCreateWithURL(
       partial as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
       CGImageSourceGetStatus(source) == .statusComplete,
@@ -172,8 +162,39 @@ private enum WebImageDownload {
     guard ThumbnailLoader.metadata(image) != nil else { throw ImageCollectionError.noImage }
     return image
   }
+}
 
-  private static func write(_ bytes: URLSession.AsyncBytes, to partial: URL) async throws {
+enum WebMediaDownload {
+  enum Failure: Error { case invalidResponse, tooLarge }
+
+  static func save(_ url: URL, accepting mediaTypes: String, to partial: URL, maximumBytes: Int)
+    async throws -> HTTPURLResponse
+  {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.urlCache = nil
+    config.timeoutIntervalForRequest = 20
+    config.timeoutIntervalForResource = 90
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    var request = URLRequest(url: url)
+    request.setValue(mediaTypes, forHTTPHeaderField: "Accept")
+    let (bytes, response) = try await session.bytes(for: request, delegate: MediaRedirectPolicy())
+    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+      http.url.flatMap(ShelfImageOrigin.webURL) != nil
+    else { throw Failure.invalidResponse }
+    guard response.expectedContentLength <= maximumBytes else { throw Failure.tooLarge }
+
+    guard FileManager.default.createFile(atPath: partial.path, contents: nil)
+    else { throw CocoaError(.fileWriteUnknown) }
+    try await write(bytes, to: partial, maximumBytes: maximumBytes)
+    try Task.checkCancellation()
+    return http
+  }
+
+  private static func write(_ bytes: URLSession.AsyncBytes, to partial: URL, maximumBytes: Int) async throws {
     let file = try FileHandle(forWritingTo: partial)
     defer { try? file.close() }
     var chunk = Data()
@@ -181,7 +202,7 @@ private enum WebImageDownload {
     var count = 0
     for try await byte in bytes {
       count += 1
-      guard count <= maximumBytes else { throw ImageCollectionError.tooLarge }
+      guard count <= maximumBytes else { throw Failure.tooLarge }
       chunk.append(byte)
       if chunk.count == 65_536 {
         try Task.checkCancellation()
@@ -193,7 +214,7 @@ private enum WebImageDownload {
   }
 }
 
-private final class ImageRedirectPolicy: NSObject, URLSessionTaskDelegate {
+private final class MediaRedirectPolicy: NSObject, URLSessionTaskDelegate {
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,

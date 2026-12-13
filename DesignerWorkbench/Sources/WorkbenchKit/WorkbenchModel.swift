@@ -130,6 +130,7 @@ import UniformTypeIdentifiers
   private var promisedBatches: [UUID: PromisedFileBatch] = [:]
   var webImageImports: [UUID: Task<Void, Never>] = [:]
   var latestWebImageImport: UUID?
+  var webVideoImports: [UUID: Task<Void, Never>] = [:]
   let store: ShelfStore?
   let root: URL
   let storageWritable: Bool
@@ -272,7 +273,7 @@ import UniformTypeIdentifiers
   }
   @discardableResult func saveImportedFile(
     _ url: URL, title: String? = nil, revealShelf: Bool = true, origin: ShelfImageOrigin = .file,
-    sourceURL: URL? = nil
+    sourceURL: URL? = nil, editedCopy: Bool = false
   ) -> ShelfImportResult? {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -280,7 +281,7 @@ import UniformTypeIdentifiers
     var result: ShelfImportResult?
     let success = attempt {
       result = try requireStore().importCopy(from: url, title: title, autoDescribeImage: isImage,
-        imageOrigin: isImage ? origin : nil, sourceURL: isImage ? sourceURL : nil)
+        imageOrigin: isImage ? origin : nil, sourceURL: sourceURL, editedCopy: editedCopy)
     }
     if success && revealShelf {
       selectedTab = 1
@@ -303,6 +304,34 @@ import UniformTypeIdentifiers
     }
     return true
   }
+
+  func commitFormatConversion(
+    _ output: URL, item: ShelfItem, version: ThumbnailFileVersion, destination: MediaConversionDestination
+  ) throws -> (item: ShelfItem, cleanupIncomplete: Bool) {
+    let shelf = try requireStore()
+    guard let current = currentShelfItem(item), let original = shelf.fileURL(for: current),
+      ThumbnailFileVersion.read(original) == version
+    else { throw MediaConversionFailure.sourceChanged }
+    let titlePath = current.title as NSString
+    let stem = titlePath.pathExtension.caseInsensitiveCompare(original.pathExtension) == .orderedSame
+      ? titlePath.deletingPathExtension : current.title
+    let title = String(stem.prefix(144)) + "." + output.pathExtension
+
+    if destination == .copy {
+      let image = ShelfGalleryCategory.kind(of: current) == .images
+      let copy = try shelf.importCopy(from: output, title: title, autoDescribeImage: image,
+        imageOrigin: image ? current.imageOrigin ?? .file : nil, sourceURL: current.sourceURL, editedCopy: true)
+      items = shelf.items
+      return (copy.item, false)
+    }
+    let result = try shelf.replaceOwnedCopy(current, with: output, title: title)
+    items = shelf.items
+    if previewingImage?.id == current.id { previewingImage = result.item }
+    refreshPins()
+    refreshImageViews()
+    return (result.item, !result.removedPreviousFile)
+  }
+
   func refreshImageViews() { assetRevision &+= 1 }
   func requestPinStrip() { pinRequestRevision &+= 1 }
   func canPin(_ item: ShelfItem) -> Bool {
@@ -555,7 +584,9 @@ import UniformTypeIdentifiers
   func untrackPromise(_ id: UUID) { promisedBatches.removeValue(forKey: id) }
   func cancelPendingImports() {
     for task in webImageImports.values { task.cancel() }
+    for task in webVideoImports.values { task.cancel() }
     webImageImports.removeAll()
+    webVideoImports.removeAll()
     latestWebImageImport = nil
     importCancellation.cancel()
     importCancellation = ImportCancellation()

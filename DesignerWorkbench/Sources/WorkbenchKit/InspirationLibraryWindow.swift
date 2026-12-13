@@ -18,7 +18,9 @@ import SwiftUI
     window.contentMinSize = NSSize(width: 820, height: 500)
     window.isReleasedWhenClosed = false
     window.collectionBehavior = [.managed, .fullScreenPrimary]
-    window.backgroundColor = .windowBackgroundColor
+    window.titlebarAppearsTransparent = true
+    window.titlebarSeparatorStyle = .none
+    window.backgroundColor = NSColor(LibraryStyle.chrome)
     let host = PromiseAwareHostingView(rootView: InspirationLibraryView(
       model: session.model, prompts: session.imagePrompts, folders: InspirationFolders(model: session.model)))
     host.workbenchSession = session

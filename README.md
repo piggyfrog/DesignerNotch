@@ -4,7 +4,7 @@
 
 设计岛是基于 [Boring Notch](https://github.com/TheBoredTeam/boring.notch) 的原生 macOS 刘海工作台，面向日常设计素材收集、截图、取色和桌面参考图。
 
-**v0.14.10 是过程版，项目后续会继续更新和维护。** 当前版本适合试用和反馈。
+**v0.14.16 是过程版，项目后续会继续更新和维护。** 当前版本适合试用和反馈。
 
 ## 适配范围
 
@@ -14,7 +14,7 @@
 
 ## 安装与打开
 
-1. 从 [GitHub Releases](https://github.com/piggyfrog/DesignerNotch/releases) 下载 `DesignerNotch-0.14.10-arm64.dmg`，打开后将「设计岛」拖入「应用程序」。
+1. 从 [GitHub Releases](https://github.com/piggyfrog/DesignerNotch/releases) 下载 `DesignerNotch-0.14.16-arm64.dmg`，打开后将「设计岛」拖入「应用程序」。
 2. 从「应用程序」启动。在菜单栏可打开灵感库窗口、启动区域截屏、取色或打开岛内终端。设计岛激活时，按 **⌘L** 打开灵感库窗口。
 3. 安装包采用临时签名，尚未进行 Apple 公证。macOS 可能提示验证失败。请先核对发布来源和 SHA-256，再参考 [Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)。也可以从源码构建。
 
@@ -34,8 +34,12 @@
 
 ## 开发与反馈
 
-见 [构建与安装包说明](BUILDING.md) 和 [v0.14.10 过程版说明](RELEASE_NOTES.md)。反馈请带上版本、macOS 版本、机型和可复现步骤，通过 [Issues](https://github.com/piggyfrog/DesignerNotch/issues) 提交。分享截图或日志前请移除私密信息。
+见 [构建与安装包说明](BUILDING.md) 和 [v0.14.16 过程版说明](RELEASE_NOTES.md)。反馈请带上版本、macOS 版本、机型和可复现步骤，通过 [Issues](https://github.com/piggyfrog/DesignerNotch/issues) 提交。分享截图或日志前请移除私密信息。
 
 ## 许可与上游
 
 设计岛基于 [TheBoredTeam/boring.notch](https://github.com/TheBoredTeam/boring.notch)，以 [GPL-3.0](LICENSE) 提供源代码。原版说明见 [UPSTREAM_README.md](UPSTREAM_README.md)，组件许可见 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) 和 [推理助手组件清单](PromptInferenceWorker/THIRD_PARTY_NOTICES.txt)。
+
+## Chrome 网页收藏
+
+Chrome 扩展需要当前版本的设计岛 Mac App。安装及接收端注册步骤见[本版发布说明](RELEASE_NOTES.md)，数据处理方式见[扩展隐私政策](ChromeExtension/PRIVACY.md)。

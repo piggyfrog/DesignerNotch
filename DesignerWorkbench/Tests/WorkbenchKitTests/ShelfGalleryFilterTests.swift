@@ -4,13 +4,14 @@ import XCTest
 @testable import WorkbenchKit
 
 final class ShelfGalleryFilterTests: XCTestCase {
-  func testClassifiesStoredImagesLinksNotesAndFilesWithoutReadingAssets() {
+  func testClassifiesStoredImagesVideosLinksNotesAndFilesWithoutReadingAssets() {
     let image = ShelfItem(title: "冷色参考", filename: "missing-reference.JPG")
     let link = ShelfItem(title: "设计工具", text: "https://example.invalid/design")
     let note = ShelfItem(title: "sketch", text: "sketch")
     let file = ShelfItem(title: "品牌说明", filename: "outline.pdf")
-    XCTAssertEqual([image, link, note, file].map(ShelfGalleryCategory.kind(of:)), [
-      .images, .links, .notes, .files,
+    let video = ShelfItem(title: "旧视频", filename: "video.MOV")
+    XCTAssertEqual([image, link, note, file, video].map(ShelfGalleryCategory.kind(of:)), [
+      .images, .links, .notes, .files, .videos,
     ])
     XCTAssertNil(ShelfGalleryCategory.webLink(for: note))
     XCTAssertNil(
@@ -43,7 +44,7 @@ final class ShelfGalleryFilterTests: XCTestCase {
     let note = ShelfItem(title: "展览笔记", text: source.absoluteString + "\n入口色调可参考")
     let rows = [link, shortcut, image, note]
 
-    XCTAssertEqual(ShelfGalleryCategory.visibleCategories, [.all, .images, .notes, .files])
+    XCTAssertEqual(ShelfGalleryCategory.visibleCategories, [.all, .images, .videos, .notes, .files])
     XCTAssertEqual(rows.filter { ShelfGalleryCategory.all.matches($0, query: "") }, [image, note])
     XCTAssertEqual(rows.filter { ShelfGalleryCategory.all.matches($0, query: "campaign") }, [image, note])
     XCTAssertEqual(rows.filter { ShelfGalleryCategory.images.matches($0, query: "campaign") }, [image])

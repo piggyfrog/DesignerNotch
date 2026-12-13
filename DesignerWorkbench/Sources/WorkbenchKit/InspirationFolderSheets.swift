@@ -10,19 +10,23 @@ import SwiftUI
   @State private var description = ""
   @State private var failure: String?
   @FocusState private var nameFocused: Bool
+  @FocusState private var descriptionFocused: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(original == nil ? "新建文件夹" : "编辑文件夹").font(.headline)
-      VStack(alignment: .leading, spacing: 6) {
-        Text("名称")
+    VStack(alignment: .leading, spacing: 16) {
+      Text(original == nil ? "新建文件夹" : "编辑文件夹").font(.title3.weight(.semibold))
+      VStack(alignment: .leading, spacing: 7) {
+        Text("名称").font(.caption.weight(.medium)).foregroundStyle(LibraryStyle.muted)
         TextField("文件夹名称", text: $name)
           .accessibilityLabel("文件夹名称").focused($nameFocused)
+          .padding(9).libraryField(focused: nameFocused)
       }
-      VStack(alignment: .leading, spacing: 6) {
-        Text("描述")
+      VStack(alignment: .leading, spacing: 7) {
+        Text("描述").font(.caption.weight(.medium)).foregroundStyle(LibraryStyle.muted)
         TextField("例如：冷色调的几何海报，带圆环和渐变", text: $description, axis: .vertical)
           .accessibilityLabel("文件夹描述").lineLimit(3...5)
+          .padding(9).libraryField(focused: descriptionFocused)
+          .focused($descriptionFocused)
       }
       .font(.callout)
       if let failure { Text(failure).font(.caption).foregroundStyle(.orange) }
@@ -37,8 +41,9 @@ import SwiftUI
         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
     }
-    .textFieldStyle(.roundedBorder)
+    .textFieldStyle(.plain)
     .padding(22).frame(width: 430)
+    .background(LibraryStyle.chrome)
     .onAppear {
       name = original?.name ?? ""
       description = original?.description ?? ""
@@ -68,12 +73,12 @@ import SwiftUI
     let selected = candidateIDs.subtracting(excluded)
 
     VStack(alignment: .leading, spacing: 12) {
-      Text("走查 \(folder.name)").font(.headline)
-      Text(folder.description).font(.callout).foregroundStyle(.secondary)
+      Text("走查 \(folder.name)").font(.title3.weight(.semibold))
+      Text(folder.description).font(.callout).foregroundStyle(LibraryStyle.muted)
         .lineLimit(4).textSelection(.enabled)
-      Divider()
+      LibraryStyle.divider
       if candidates.isEmpty {
-        ContentUnavailableView("未找到匹配图片", systemImage: "magnifyingglass")
+        LibraryEmptyState(title: "未找到匹配图片", symbol: "magnifyingglass")
           .frame(maxWidth: .infinity, minHeight: 160)
       } else {
         HStack {
@@ -84,7 +89,7 @@ import SwiftUI
           }.buttonStyle(.link)
         }
         ScrollView {
-          LazyVStack(spacing: 5) {
+          LazyVStack(spacing: 6) {
             ForEach(candidates) { candidate in
               row(candidate)
             }
@@ -106,7 +111,7 @@ import SwiftUI
         Text(status).font(.caption).foregroundStyle(.secondary)
       }
       if let failure { Text(failure).font(.caption).foregroundStyle(.orange) }
-      Divider()
+      LibraryStyle.divider
       HStack {
         if !selected.isEmpty { Text("已选 \(selected.count) 张").font(.caption).foregroundStyle(.secondary) }
         Spacer()
@@ -122,6 +127,7 @@ import SwiftUI
       }
     }
     .padding(22).frame(width: 620)
+    .background(LibraryStyle.chrome)
     .sheet(item: $previewing) { item in
       PinnedImagePreview(model: model, prompts: prompts, item: item,
         dismissPreview: { previewing = nil }, size: CGSize(width: 580, height: 410))
@@ -142,7 +148,7 @@ import SwiftUI
       Button { previewing = item } label: {
         GalleryThumbnail(file: model.url(for: item), revision: model.assetRevision)
           .frame(width: 56, height: 48)
-          .background(.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 5))
+          .background(LibraryStyle.well, in: RoundedRectangle(cornerRadius: 5))
           .clipShape(RoundedRectangle(cornerRadius: 5))
           .contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel("预览 \(item.title)")
@@ -157,7 +163,7 @@ import SwiftUI
           .foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 115)
       }
     }
-    .padding(6)
-    .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+    .padding(8)
+    .background(LibraryStyle.card, in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
   }
 }

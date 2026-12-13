@@ -7,47 +7,69 @@ import SwiftUI
   @ObservedObject var model: WorkbenchModel
   @ObservedObject var prompts: ImagePromptCoordinator
   let preview: () -> Void
+  let editPhoto: () -> Void
+  let editVideo: () -> Void
   let editTags: () -> Void
   let filter: (String) -> Void
   @State private var metadata: GalleryImageMetadata?
 
   var body: some View {
     let file = model.url(for: item)
-    let isImage = ShelfGalleryCategory.kind(of: item) == .images
+    let kind = ShelfGalleryCategory.kind(of: item)
+    let isImage = kind == .images
     ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        if isImage {
+      VStack(alignment: .leading, spacing: 17) {
+        if isImage || kind == .videos {
           Button(action: preview) {
-            GalleryThumbnail(file: file, revision: model.assetRevision)
-              .frame(height: 138).frame(maxWidth: .infinity)
-              .background(.black.opacity(0.25))
-              .clipShape(RoundedRectangle(cornerRadius: 8))
-              .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LibraryStyle.stroke))
+            Group {
+              if isImage { GalleryThumbnail(file: file, revision: model.assetRevision) }
+              else { LibraryVideoPoster(file: file, revision: model.assetRevision) }
+            }
+            .frame(height: 154).frame(maxWidth: .infinity)
+              .background(LibraryStyle.well)
+              .clipShape(RoundedRectangle(cornerRadius: LibraryStyle.cardCorner))
+              .overlay(RoundedRectangle(cornerRadius: LibraryStyle.cardCorner).strokeBorder(LibraryStyle.stroke)
+                .allowsHitTesting(false))
           }
           .buttonStyle(.plain).disabled(file == nil)
-          .accessibilityLabel("预览图片").help("预览图片")
+          .accessibilityLabel(isImage ? "预览图片" : "预览视频").help(isImage ? "预览图片" : "预览视频")
         }
 
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 10) {
           Text(item.title)
-            .font(.headline).lineLimit(3).textSelection(.enabled)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(LibraryStyle.text).lineLimit(3).textSelection(.enabled)
             .accessibilityAddTraits(.isHeader)
           if let file {
-            fileActions(file, isImage: isImage)
+            if isImage {
+              Button("编辑图片…", systemImage: "slider.horizontal.3", action: editPhoto)
+                .buttonStyle(LibraryButtonStyle(emphasis: .selected))
+            }
+            fileActions(file, kind: kind)
           } else if let text = item.text, text != item.title {
             Text(text).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           }
         }
 
-        Divider()
-        VStack(alignment: .leading, spacing: 8) {
+        LibraryStyle.divider
+        VStack(alignment: .leading, spacing: 10) {
           let date = item.created.formatted(.dateTime.year().month().day().hour().minute())
           property("添加时间", value: date)
           if let origin = item.imageOrigin { property("来源", value: origin.title) }
           if let source = item.sourceURL {
-            Button(source.host ?? "打开来源", systemImage: "arrow.up.right") { model.open(source) }
+            LabeledContent("来源网址") {
+              Button {
+                model.open(source)
+              } label: {
+                HStack(spacing: 4) {
+                  Text(source.host ?? "打开来源").lineLimit(1).truncationMode(.middle)
+                  Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                }
+              }
               .buttonStyle(.plain).foregroundStyle(LibraryStyle.accent)
-              .lineLimit(1).help(source.absoluteString)
+              .help(source.absoluteString)
+            }
+            .font(.caption).foregroundStyle(LibraryStyle.muted)
           }
           if let metadata {
             property("尺寸", value: "\(Int(metadata.pixelWidth)) × \(Int(metadata.pixelHeight)) px")
@@ -55,16 +77,16 @@ import SwiftUI
         }
 
         if isImage {
-          Divider()
+          LibraryStyle.divider
           imageTags
-          Divider()
+          LibraryStyle.divider
           imageDescription
         }
       }
-      .padding(15)
+      .padding(16)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .background(LibraryStyle.chrome)
+    .background(LibraryStyle.panel)
     .task(id: ThumbnailRequest(file: file, revision: model.assetRevision)) {
       metadata = nil
       if isImage, let file {
@@ -74,31 +96,39 @@ import SwiftUI
     }
   }
 
-  private func fileActions(_ file: URL, isImage: Bool) -> some View {
+  private func fileActions(_ file: URL, kind: ShelfGalleryCategory) -> some View {
     HStack(spacing: 7) {
-      if isImage {
+      if kind == .images {
         let pinned = model.isPinned(item.id)
         Button(pinned ? "取消固定" : "固定", systemImage: pinned ? "pin.slash" : "pin") {
           if pinned { model.unpin(item.id) } else { model.pin(item) }
         }
+        .buttonStyle(LibraryButtonStyle(emphasis: pinned ? .selected : .control, height: 26, padding: 7))
         .disabled(!model.mayWrite)
+      } else if kind == .videos {
+        Button("裁剪…", systemImage: "scissors", action: editVideo)
+          .buttonStyle(LibraryButtonStyle(height: 26, padding: 7))
       } else {
         Button("打开", systemImage: "arrow.up.right") { model.open(file) }
+          .buttonStyle(LibraryButtonStyle(height: 26, padding: 7))
       }
       Button("导出…", systemImage: "square.and.arrow.up") { model.export(item, move: false) }
+        .buttonStyle(LibraryButtonStyle(height: 26, padding: 7))
       Menu {
-        if isImage {
+        if kind == .images {
           Button("复制图片") { model.copyImage(item) }
           if model.isPinned(item.id) {
             Button("打开悬浮参考图") { _ = model.openReference(item.id) }
           }
+        } else if kind == .videos {
+          Button("用默认播放器打开") { model.open(file) }
         }
         if let source = item.sourceURL {
           Button("复制来源网址") { ClipboardWriter.write(source.absoluteString) }
         }
         Button("在 Finder 显示") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
       } label: {
-        Image(systemName: "ellipsis").frame(width: 18)
+        Image(systemName: "ellipsis").foregroundStyle(LibraryStyle.muted).frame(width: 18, height: 26)
       }
       .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
       .accessibilityLabel("更多素材操作")
@@ -113,7 +143,7 @@ import SwiftUI
       Text(value).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
     }
     .font(.caption)
-    .foregroundStyle(.secondary)
+    .foregroundStyle(LibraryStyle.muted)
   }
 
   private var imageTags: some View {
@@ -122,7 +152,7 @@ import SwiftUI
         Text("标签").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
         Spacer()
         Button("编辑", systemImage: "pencil", action: editTags)
-          .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+          .labelStyle(.iconOnly).buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 23, padding: 0))
           .accessibilityLabel("编辑标签").help("编辑标签")
           .disabled(!prompts.mayEditTags || !model.canPin(item))
       }
@@ -133,14 +163,14 @@ import SwiftUI
               Text(tag).font(.caption).lineLimit(1).truncationMode(.middle).foregroundStyle(LibraryStyle.accent)
                 .padding(.horizontal, 7)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: 24)
-                .background(LibraryStyle.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                .background(LibraryStyle.selection, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).help(tag)
           }
         }
       } else {
-        Text("暂无标签").font(.caption).foregroundStyle(.secondary)
+        Text("暂无标签").font(.caption).foregroundStyle(LibraryStyle.muted)
       }
     }
   }
@@ -155,11 +185,11 @@ import SwiftUI
         } label: {
           Image(systemName: "pencil")
         }
-        .buttonStyle(.plain).foregroundStyle(.secondary).disabled(!model.canPin(item))
+        .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 23, padding: 0)).disabled(!model.canPin(item))
         .help("打开图片描述").accessibilityLabel("打开图片描述")
       }
       if let description = prompts.savedImageDescriptions[item.id] {
-        Text(description).font(.caption).foregroundStyle(.secondary)
+        Text(description).font(.callout).foregroundStyle(LibraryStyle.muted).lineSpacing(3)
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       } else if prompts.installed {
         Button("生成描述和标签") { prompts.describeGalleryImages([item.id]) }

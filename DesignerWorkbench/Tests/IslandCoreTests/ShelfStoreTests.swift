@@ -89,4 +89,48 @@ final class ShelfStoreTests: XCTestCase {
     try store.add(text: " \n ")
     XCTAssertTrue(store.items.isEmpty)
   }
+
+  func testReplacementReusesCapacityAndKeepsIdentityAndOrigin() throws {
+    let (root, original, _) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let limits = ShelfLimits(maxItems: 1, maxFileBytes: 50, maxTotalBytes: 50)
+    let store = try ShelfStore(root: root.appendingPathComponent("limited"), limits: limits)
+    let origin = try XCTUnwrap(URL(string: "https://example.invalid/reference"))
+    let imported = try store.importCopy(from: original, imageOrigin: .web, sourceURL: origin).item
+    let previous = try XCTUnwrap(store.fileURL(for: imported))
+    let converted = root.appendingPathComponent("converted.jpg")
+    let data = Data(repeating: 42, count: 50)
+    try data.write(to: converted)
+
+    let replacement = try store.replaceOwnedCopy(imported, with: converted, title: "original.jpg")
+    XCTAssertEqual(replacement.item.id, imported.id)
+    XCTAssertEqual(replacement.item.created, imported.created)
+    XCTAssertEqual(replacement.item.imageOrigin, .web)
+    XCTAssertEqual(replacement.item.sourceURL, origin)
+    XCTAssertTrue(replacement.removedPreviousFile)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
+    XCTAssertEqual(try Data(contentsOf: original), Data("temporary test material".utf8))
+    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.fileURL(for: replacement.item))), data)
+    XCTAssertEqual(try ShelfStore(root: store.root, limits: limits).items, [replacement.item])
+  }
+
+  func testReplacementRollsBackCopiedFileWhenManifestCannotCommit() throws {
+    let (root, original, _) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var writable = true
+    let store = try ShelfStore(root: root.appendingPathComponent("failing"), limits: ShelfLimits(),
+      copyIntoShelf: { source, destination in
+        try FileManager.default.copyItem(at: source, to: destination)
+        if source.pathExtension == "png" { writable = false }
+      }, writeAccess: { writable })
+    let item = try store.importCopy(from: original).item
+    let saved = try XCTUnwrap(store.fileURL(for: item))
+    let candidate = root.appendingPathComponent("converted.png")
+    try Data("new data".utf8).write(to: candidate)
+    XCTAssertThrowsError(try store.replaceOwnedCopy(item, with: candidate, title: "original.png"))
+    XCTAssertEqual(try ShelfStore(root: store.root).items, [item])
+    XCTAssertEqual(try Data(contentsOf: saved), try Data(contentsOf: original))
+    let files = try FileManager.default.contentsOfDirectory(atPath: store.root.path)
+    XCTAssertEqual(Set(files), Set(["shelf.json", saved.lastPathComponent]))
+  }
 }

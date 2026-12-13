@@ -8,6 +8,7 @@ swift build --configuration "$build_configuration" --package-path "$fork_root" -
 app_bundle="$workspace_root/build/Designer Notch.app"
 mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources"
 cp "$workspace_root/build/designer-notch/$build_configuration/DesignerNotch" "$app_bundle/Contents/MacOS/DesignerNotch"
+cp "$workspace_root/build/designer-notch/$build_configuration/DesignerNotchChromeHost" "$app_bundle/Contents/MacOS/DesignerNotchChromeHost"
 rm -f "$app_bundle/Contents/Resources/Codex-Hooks.md"
 cp "$fork_root/THIRD_PARTY_LICENSES" "$app_bundle/Contents/Resources/THIRD_PARTY_LICENSES"
 if [[ -f "$fork_root/Assets/Iconeverything/NOTICE.txt" && "${DESIGNER_NOTCH_PUBLIC_BUILD:-0}" != 1 ]]; then
@@ -20,7 +21,7 @@ cp "$fork_root/LICENSE" "$app_bundle/Contents/Resources/LICENSE-BoringNotch"
 python3 - "$app_bundle" "$workspace_root" <<'PY'
 import os,plistlib,sys,pathlib,subprocess
 bundle,root=map(pathlib.Path,sys.argv[1:])
-info={'CFBundleIdentifier':'io.github.piggyfrog.DesignerNotch','CFBundleName':'设计岛','CFBundleDisplayName':'设计岛','CFBundleExecutable':'DesignerNotch','CFBundleIconFile':'DesignerNotch.icns','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.14.10','CFBundleVersion':'94','LSMinimumSystemVersion':'14.0','LSUIElement':True,'NSAppleEventsUsageDescription':'设计岛需要读取当前曲目的封面、进度和歌词，并在你使用播放控件时操作音乐。','NSHighResolutionCapable':True}
+info={'CFBundleIdentifier':'io.github.piggyfrog.DesignerNotch','CFBundleName':'设计岛','CFBundleDisplayName':'设计岛','CFBundleExecutable':'DesignerNotch','CFBundleIconFile':'DesignerNotch.icns','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.14.16','CFBundleVersion':'100','LSMinimumSystemVersion':'14.0','LSUIElement':True,'NSAppleEventsUsageDescription':'设计岛需要读取当前曲目的封面、进度和歌词，并在你使用播放控件时操作音乐。','NSHighResolutionCapable':True}
 if os.environ.get('DESIGNER_NOTCH_PUBLIC_BUILD') != '1':
     info['CFBundleIdentifier'] += '.dev'
     info['DesignerIslandDataRoot'] = str(root/'.local-data')
@@ -33,5 +34,6 @@ except subprocess.SubprocessError:
 with (bundle/'Contents/Info.plist').open('wb') as f:plistlib.dump(info,f)
 PY
 "$fork_root/scripts/package-prompt-worker.sh" "$app_bundle"
+codesign --force --sign - "$app_bundle/Contents/MacOS/DesignerNotchChromeHost"
 codesign --force --sign - "$app_bundle"
 print "Built: $app_bundle"

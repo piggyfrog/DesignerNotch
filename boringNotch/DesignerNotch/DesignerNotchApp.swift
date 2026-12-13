@@ -29,6 +29,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       withTitle: "打开灵感库窗口", action: #selector(openShelf), keyEquivalent: "l", at: 0).target = self
     panel = DesignerNotchPanel(session: session)
     session.startClipboardServices()
+    session.startChromeCapture()
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     item.button?.image = WorkbenchApplicationSupport.statusBarIcon()
     let menu = NSMenu()

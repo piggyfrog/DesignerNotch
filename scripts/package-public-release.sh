@@ -21,7 +21,14 @@ mkdir -p "$layout"
 
 host="$app/Contents/MacOS/DesignerNotch"
 worker="$app/Contents/MacOS/PromptInferenceWorker"
-for binary in "$host" "$worker"; do
+chrome_host="$app/Contents/MacOS/DesignerNotchChromeHost"
+binaries=("$host" "$worker")
+if [[ -f "$chrome_host" ]]; then
+  binaries+=("$chrome_host")
+  script_root="$(cd "$(dirname "$0")" && pwd)"
+  /bin/cp "$script_root/register-designer-chrome-store-host.sh" "$app/Contents/Resources/"
+fi
+for binary in "${binaries[@]}"; do
   [[ "$(/usr/bin/lipo -archs "$binary")" == "arm64" ]]
   /usr/bin/strip -S "$binary"
 done
@@ -63,12 +70,17 @@ resources = app / "Resources"
 self_check = resources / "PromptWorkerSelfCheck.json"
 data = json.loads(self_check.read_text())
 self_check.write_text(json.dumps({key: data[key] for key in ("kind", "message")}) + "\n")
-for file in (metadata, worker, app / "MacOS" / "DesignerNotch"):
+binaries = [worker, app / "MacOS" / "DesignerNotch"]
+chrome_host = app / "MacOS" / "DesignerNotchChromeHost"
+if chrome_host.exists():
+    binaries.append(chrome_host)
+for file in [metadata, *binaries]:
     if re.search(rb"/Users/[^/\0\s]+/|/private/var/folders/[^/\0]+/", file.read_bytes()):
         raise SystemExit("Local machine path in " + file.name)
 PY
 
 /usr/bin/codesign --force --sign - "$worker"
+if [[ -f "$chrome_host" ]]; then /usr/bin/codesign --force --sign - "$chrome_host"; fi
 python3 - "$app" <<'PY'
 import hashlib
 import json

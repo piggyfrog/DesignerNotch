@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 import IslandCore
 import NaturalLanguage
 
@@ -32,7 +33,7 @@ struct ShelfGalleryQuery {
 }
 
 enum ShelfGalleryCategory: String, CaseIterable {
-  case all, images, links, notes, files
+  case all, images, videos, links, notes, files
 
   static var visibleCategories: [Self] { allCases.filter(\.isVisible) }
   var isVisible: Bool { self != .links }
@@ -41,6 +42,7 @@ enum ShelfGalleryCategory: String, CaseIterable {
     switch self {
     case .all: "全部"
     case .images: "图片"
+    case .videos: "视频"
     case .links: "链接"
     case .notes: "文本"
     case .files: "文件"
@@ -51,7 +53,9 @@ enum ShelfGalleryCategory: String, CaseIterable {
     if let filename = item.filename {
       let extensionName = (filename as NSString).pathExtension.lowercased()
       if ["webloc", "inetloc", "url"].contains(extensionName) { return .links }
-      return ThumbnailLoader.supportedExtensions.contains(extensionName) ? .images : .files
+      if ThumbnailLoader.supportedExtensions.contains(extensionName) { return .images }
+      if UTType(filenameExtension: extensionName)?.conforms(to: .movie) == true { return .videos }
+      return .files
     }
     return webLink(for: item) == nil ? .notes : .links
   }
@@ -84,6 +88,7 @@ enum ShelfGalleryCategory: String, CaseIterable {
 
     if query.text.isEmpty || item.title.localizedStandardContains(query.text)
       || item.text?.localizedStandardContains(query.text) == true
+      || (kind == .videos && item.sourceURL?.absoluteString.localizedStandardContains(query.text) == true)
     {
       return true
     }

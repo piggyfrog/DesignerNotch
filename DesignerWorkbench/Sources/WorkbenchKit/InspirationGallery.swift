@@ -89,11 +89,12 @@ import SwiftUI
             } label: {
               Text(filter.title)
                 .font(.subheadline.weight(selected ? .semibold : .medium))
-                .foregroundStyle(selected ? .primary : .secondary)
+                .foregroundStyle(selected ? LibraryStyle.accent : LibraryStyle.muted)
                 .padding(.horizontal, 10)
                 .frame(height: 28)
-                .background(.white.opacity(selected ? 0.14 : 0), in: Capsule())
-                .contentShape(Capsule())
+                .background(selected ? LibraryStyle.selection : .clear,
+                  in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -148,7 +149,7 @@ import SwiftUI
   private var searchField: some View {
     HStack(spacing: 8) {
       WorkbenchGlyph(.search)
-        .foregroundStyle(.secondary).accessibilityHidden(true)
+        .foregroundStyle(LibraryStyle.muted).accessibilityHidden(true)
       TextField("搜索灵感", text: $model.shelfQuery)
         .textFieldStyle(.plain)
         .accessibilityLabel("搜索灵感")
@@ -160,7 +161,7 @@ import SwiftUI
         Button {
           model.shelfQuery = ""
         } label: {
-          WorkbenchGlyph(.closeCircle).foregroundStyle(.secondary)
+          WorkbenchGlyph(.closeCircle).foregroundStyle(LibraryStyle.muted)
         }
         .buttonStyle(.plain).help("清除搜索").accessibilityLabel("清除搜索")
       }
@@ -168,12 +169,16 @@ import SwiftUI
     .font(.subheadline)
     .padding(.horizontal, 10)
     .frame(height: 28)
-    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+    .libraryField(focused: searchFocused, fill: .white.opacity(0.055))
   }
 
   private func grid(_ assets: [Asset], width: CGFloat) -> some View {
-    let ratios = assets.map { asset in
-      asset.kind == .images ? asset.file.flatMap { aspectRatios[$0] } ?? 1 : nil
+    let ratios: [CGFloat?] = assets.map { asset in
+      switch asset.kind {
+      case .images: asset.file.flatMap { aspectRatios[$0] } ?? 1
+      case .videos: CGFloat(16.0 / 9)
+      default: nil
+      }
     }
     let plan = ShelfGalleryLayout.plan(width: width, aspectRatios: ratios)
     let placements = Dictionary(uniqueKeysWithValues: plan.placements.map { (assets[$0.index].id, $0) })
@@ -195,11 +200,12 @@ import SwiftUI
     let item = asset.item
     let pinned = model.isPinned(item.id)
     let canPin = model.canPin(item)
+    let showsCaptionOnHover = asset.kind == .images || asset.kind == .videos
 
     let preview = media(asset, height: mediaHeight)
       .frame(width: width, height: mediaHeight)
       .clipped()
-    return preview.shelfCardCaption(onHoverOnly: asset.kind == .images) {
+    return preview.shelfCardCaption(onHoverOnly: showsCaptionOnHover) {
       HStack(spacing: 6) {
         Text(item.title)
           .font(.caption.weight(.medium))
@@ -230,13 +236,13 @@ import SwiftUI
         .accessibilityLabel("素材操作 · \(item.title)")
       }
       .padding(.horizontal, 9)
-      .frame(height: asset.kind == .images ? 30 : ShelfGalleryLayout.defaultChromeHeight)
+      .frame(height: showsCaptionOnHover ? 30 : ShelfGalleryLayout.defaultChromeHeight)
     }
-    .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
-    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .background(LibraryStyle.card, in: RoundedRectangle(cornerRadius: LibraryStyle.cardCorner))
+    .clipShape(RoundedRectangle(cornerRadius: LibraryStyle.cardCorner))
     .overlay {
-      RoundedRectangle(cornerRadius: 10)
-        .strokeBorder(.white.opacity(0.08), lineWidth: 1)
+      RoundedRectangle(cornerRadius: LibraryStyle.cardCorner)
+        .strokeBorder(LibraryStyle.stroke)
         .allowsHitTesting(false)
     }
     .contextMenu { assetActions(asset) }
@@ -257,6 +263,8 @@ import SwiftUI
         if asset.kind == .images {
           GalleryThumbnail(file: asset.file, revision: model.assetRevision)
             .accessibilityHidden(true)
+        } else if asset.kind == .videos {
+          LibraryVideoPoster(file: asset.file, revision: model.assetRevision, cropsToFill: true)
         } else if asset.kind == .notes {
           VStack(alignment: .leading, spacing: 6) {
             WorkbenchGlyph(.text, size: 15)
@@ -275,8 +283,9 @@ import SwiftUI
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .help(asset.kind == .files ? "打开文件" : "预览")
-    .accessibilityLabel(asset.kind == .files ? "打开 \(asset.item.title)" : "预览 \(asset.item.title)")
+    .help(asset.kind == .files || asset.kind == .videos ? "打开文件" : "预览")
+    .accessibilityLabel(asset.kind == .files || asset.kind == .videos
+      ? "打开 \(asset.item.title)" : "预览 \(asset.item.title)")
 
     if let file = asset.file {
       preview.onDrag { ShelfDragProvider.make(file: file, title: asset.item.title) }

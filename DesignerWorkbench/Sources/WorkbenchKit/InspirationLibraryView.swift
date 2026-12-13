@@ -41,7 +41,8 @@ import SwiftUI
   }
 
   private enum Modal: Hashable, Identifiable {
-    case link, note, preview(UUID), tags(UUID)
+    case link, videoLink, note, preview(UUID), photoStudio(UUID), video(UUID, editing: Bool), tags(UUID)
+    case convertFormat(UUID), removeBackground(UUID)
     case folderEditor(UUID?), folderReview(UUID)
     var id: Self { self }
   }
@@ -75,36 +76,38 @@ import SwiftUI
 
     VStack(spacing: 0) {
       toolbar
-      Divider()
+      LibraryStyle.divider
       HStack(spacing: 0) {
         sidebar(counts: counts, pinned: assets.filter { pinnedIDs.contains($0.id) }.count,
           folderCounts: folderCounts)
-          .frame(width: 175)
-        Divider()
+          .frame(width: 182)
+        LibraryStyle.divider
         VStack(spacing: 0) {
           if let currentFolder {
             folderControls(currentFolder)
-            Divider()
+            LibraryStyle.divider
           }
           gallery(visible, hasAssets: !assets.isEmpty)
-          Divider()
+          LibraryStyle.divider
           footer(visible.count)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onHover { hoveringGallery = $0 }
         if showsInspector {
-          Divider()
+          LibraryStyle.divider
           if let selected {
             InspirationLibraryInspector(
               item: selected, model: model, prompts: prompts,
-              preview: { open(selected) }, editTags: { modal = .tags(selected.id) },
+              preview: { open(selected) }, editPhoto: { editPhoto(selected) },
+              editVideo: { open(selected, editVideo: true) },
+              editTags: { modal = .tags(selected.id) },
               filter: { section = .category(.all); query = $0 })
               .id(selected.id)
-              .frame(width: 252)
+              .frame(width: 260)
           } else {
-            ContentUnavailableView("未选择素材", systemImage: "sidebar.right")
-              .frame(width: 252).frame(maxHeight: .infinity)
-              .background(LibraryStyle.chrome)
+            LibraryEmptyState(title: "未选择素材", symbol: "sidebar.right")
+              .frame(width: 260)
+              .background(LibraryStyle.panel)
           }
         }
       }
@@ -178,127 +181,163 @@ import SwiftUI
 
   private var toolbar: some View {
     HStack(spacing: 12) {
-      Button("导入…", systemImage: "plus") { model.chooseFiles() }
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut("o")
-        .disabled(!model.mayWrite)
-      Menu {
-        Button("粘贴图片") { model.pasteIntoInspiration() }
-          .keyboardShortcut("v", modifiers: [.command, .shift])
-        Button("从图片网址保存…") { draft = ""; modal = .link }
-          .disabled(!model.webImageImports.isEmpty)
-        Button("添加文本…") { draft = ""; modal = .note }
-        Button("区域截图") { model.screenshot(revealShelf: false) }
-          .disabled(model.capturing || model.sampling)
-      } label: {
-        Image(systemName: "chevron.down").frame(width: 15)
-      }
-      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      .accessibilityLabel("导入方式").disabled(!model.mayWrite)
-      Spacer(minLength: 5)
-      search
-      Spacer(minLength: 5)
-      Menu {
-        Picker("排序", selection: $order) {
-          ForEach(Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      HStack(spacing: 4) {
+        Button("导入…", systemImage: "plus") { model.chooseFiles() }
+          .buttonStyle(LibraryButtonStyle(emphasis: .primary, height: 32, padding: 11))
+          .keyboardShortcut("o")
+        Menu {
+          Button("粘贴图片") { model.pasteIntoInspiration() }
+            .keyboardShortcut("v", modifiers: [.command, .shift])
+          Button("从图片网址保存…") { draft = ""; modal = .link }
+            .disabled(!model.webImageImports.isEmpty)
+          Button("从视频网址导入…") { draft = ""; modal = .videoLink }
+            .disabled(!model.webVideoImports.isEmpty)
+          Button("添加文本…") { draft = ""; modal = .note }
+          Button("区域截图") { model.screenshot(revealShelf: false) }
+            .disabled(model.capturing || model.sampling)
+        } label: {
+          toolbarMenuLabel("chevron.down", height: 32)
         }
-      } label: {
-        Label(order.rawValue, systemImage: "arrow.up.arrow.down")
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("导入方式").accessibilityLabel("导入方式")
       }
-      .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("排序")
-      Button {
-        showsInspector.toggle()
-      } label: {
-        Image(systemName: "sidebar.right")
-          .foregroundStyle(showsInspector ? LibraryStyle.accent : Color.secondary)
-          .frame(width: 26, height: 26)
+      .disabled(!model.mayWrite)
+      Spacer(minLength: 8)
+      search
+      Spacer(minLength: 8)
+      HStack(spacing: 7) {
+        Menu {
+          Picker("排序", selection: $order) {
+            ForEach(Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+          }
+        } label: {
+          toolbarMenuLabel("arrow.up.arrow.down", title: order.rawValue, height: 32)
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .help("排序").accessibilityLabel("排序").accessibilityValue(order.rawValue)
+        Button {
+          showsInspector.toggle()
+        } label: {
+          Image(systemName: "sidebar.right")
+        }
+        .buttonStyle(LibraryButtonStyle(emphasis: showsInspector ? .selected : .quiet, height: 32, padding: 0))
+        .help(showsInspector ? "隐藏详情" : "显示详情")
+        .accessibilityLabel(showsInspector ? "隐藏详情" : "显示详情")
       }
-      .buttonStyle(.plain)
-      .help(showsInspector ? "隐藏详情" : "显示详情")
-      .accessibilityLabel(showsInspector ? "隐藏详情" : "显示详情")
     }
-    .padding(.horizontal, 16)
-    .frame(height: 49)
+    .padding(.horizontal, 18)
+    .frame(height: 54)
     .background(LibraryStyle.chrome)
   }
 
-  private var search: some View {
-    HStack(spacing: 8) {
-      Button { searchFocused = true } label: {
-        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-      }
-      .buttonStyle(.plain).keyboardShortcut("f").accessibilityLabel("聚焦搜索")
-      TextField("搜索名称、标签或图片描述", text: $query)
-        .textFieldStyle(.plain).focused($searchFocused).accessibilityLabel("搜索灵感")
-      if !query.isEmpty {
-        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-          .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除搜索")
+  private func toolbarMenuLabel(_ icon: String, title: String? = nil, height: CGFloat = 28) -> some View {
+    HStack(spacing: 7) {
+      Image(systemName: icon).foregroundStyle(LibraryStyle.muted)
+      if let title {
+        Text(title).foregroundStyle(LibraryStyle.text)
+        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(LibraryStyle.muted)
       }
     }
-    .padding(.horizontal, 10)
-    .frame(minWidth: 200, idealWidth: 330, maxWidth: 380)
-    .frame(height: 28)
-    .background(.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 7))
-    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(LibraryStyle.stroke).allowsHitTesting(false))
+    .font(.subheadline.weight(.medium))
+    .padding(.horizontal, title == nil ? 0 : 10)
+    .frame(minWidth: height, minHeight: height)
+    .background(LibraryStyle.card, in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
+    .overlay(RoundedRectangle(cornerRadius: LibraryStyle.corner).strokeBorder(LibraryStyle.stroke)
+      .allowsHitTesting(false))
+  }
+
+  private var search: some View {
+    HStack(spacing: 9) {
+      Button { searchFocused = true } label: {
+        Image(systemName: "magnifyingglass").foregroundStyle(LibraryStyle.muted)
+      }
+      .buttonStyle(.plain).keyboardShortcut("f").accessibilityLabel("聚焦搜索")
+      TextField("搜索灵感", text: $query, prompt: Text(""))
+        .textFieldStyle(.plain).focused($searchFocused)
+        .accessibilityLabel("搜索灵感").accessibilityHint("可按名称、标签或图片描述搜索")
+        .overlay(alignment: .leading) {
+          if query.isEmpty {
+            Text("搜索名称、标签或图片描述")
+              .foregroundStyle(LibraryStyle.muted).lineLimit(1)
+              .allowsHitTesting(false).accessibilityHidden(true)
+          }
+        }
+      if !query.isEmpty {
+        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+          .buttonStyle(.plain).foregroundStyle(LibraryStyle.muted)
+          .help("清除搜索").accessibilityLabel("清除搜索")
+      }
+    }
+    .font(.subheadline)
+    .padding(.horizontal, 11)
+    .frame(minWidth: 200, idealWidth: 350, maxWidth: 420)
+    .frame(height: 32)
+    .libraryField(focused: searchFocused)
   }
 
   private func sidebar(counts: [ShelfGalleryCategory: Int], pinned: Int, folderCounts: [UUID: Int]) -> some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 3) {
+      LazyVStack(alignment: .leading, spacing: 4) {
         sidebarRow("全部素材", icon: "square.grid.2x2", count: counts.values.reduce(0, +), target: .category(.all))
         sidebarRow("已固定", icon: "pin.fill", count: pinned, target: .pinned)
-        Divider().padding(.vertical, 8)
+        LibraryStyle.divider.padding(.horizontal, 8).padding(.vertical, 8)
         ForEach(ShelfGalleryCategory.visibleCategories.dropFirst(), id: \.self) { category in
           sidebarRow(category.title, icon: category.librarySymbol, count: counts[category] ?? 0,
             target: .category(category))
         }
         HStack {
-          Text("文件夹").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+          Text("文件夹").font(.caption.weight(.semibold)).foregroundStyle(LibraryStyle.muted)
             .accessibilityAddTraits(.isHeader)
           Spacer()
           Button { modal = .folderEditor(nil) } label: {
-            Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
+            Image(systemName: "plus")
           }
-          .buttonStyle(.plain).help("新建文件夹").accessibilityLabel("新建文件夹")
+          .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24, padding: 0))
+          .help("新建文件夹").accessibilityLabel("新建文件夹")
           .disabled(!folders.canEdit)
         }
-        .padding(.leading, 8).padding(.top, 12)
+        .padding(.leading, 9).padding(.top, 14)
         if !folders.readable {
           Text("无法读取文件夹").font(.caption).foregroundStyle(.secondary).padding(.leading, 8)
         }
         ForEach(folders.folders) { folder in
-          sidebarRow(folder.name, icon: "folder", count: folderCounts[folder.id] ?? 0,
+          sidebarRow(folder.name, icon: section == .folder(folder.id) ? "folder.fill" : "folder",
+            count: folderCounts[folder.id] ?? 0,
             target: .folder(folder.id))
           .contextMenu { folderMenu(folder) }
         }
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 14)
+      .padding(.horizontal, 11)
+      .padding(.vertical, 16)
     }
     .frame(maxHeight: .infinity)
-    .background(LibraryStyle.chrome)
+    .background(LibraryStyle.panel)
   }
 
   private func folderControls(_ folder: InspirationFolder) -> some View {
-    HStack(spacing: 10) {
-      if folder.description.isEmpty {
-        Button("添加文件夹描述") { modal = .folderEditor(folder.id) }
-          .buttonStyle(.link).disabled(!folders.canEdit)
-      } else {
-        Text(folder.description).foregroundStyle(.secondary).lineLimit(2).help(folder.description)
+    HStack(spacing: 8) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(folder.name).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+        if folder.description.isEmpty {
+          Button("添加文件夹描述") { modal = .folderEditor(folder.id) }
+            .buttonStyle(.link).disabled(!folders.canEdit)
+        } else {
+          Text(folder.description).foregroundStyle(LibraryStyle.muted).lineLimit(2).help(folder.description)
+        }
       }
       Spacer(minLength: 4)
-      Button("走查图库…", systemImage: "magnifyingglass") { modal = .folderReview(folder.id) }
-        .buttonStyle(.bordered).fixedSize()
+      Button("走查图库…", systemImage: "checklist") { modal = .folderReview(folder.id) }
+        .buttonStyle(LibraryButtonStyle()).fixedSize()
         .disabled(folder.description.isEmpty)
       Menu { folderMenu(folder) } label: {
-        Image(systemName: "ellipsis").frame(width: 20)
+        toolbarMenuLabel("ellipsis")
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .accessibilityLabel("文件夹选项")
     }
-    .font(.callout).padding(.horizontal, 14).padding(.vertical, 8)
-    .background(LibraryStyle.chrome)
+    .font(.caption).padding(.horizontal, 18).padding(.vertical, 11)
+    .background(LibraryStyle.panel)
   }
 
   @ViewBuilder private func folderMenu(_ folder: InspirationFolder) -> some View {
@@ -311,21 +350,18 @@ import SwiftUI
     return Button {
       section = target
     } label: {
-      HStack(spacing: 8) {
+      HStack(spacing: 9) {
         Image(systemName: icon).frame(width: 16)
-          .foregroundStyle(active ? LibraryStyle.accent : Color.secondary)
+          .foregroundStyle(active ? LibraryStyle.accent : LibraryStyle.muted)
           .accessibilityHidden(true)
         Text(title).lineLimit(1)
         Spacer(minLength: 3)
         Text(count, format: .number).font(.caption.monospacedDigit())
-          .foregroundStyle(.secondary).accessibilityHidden(true)
+          .foregroundStyle(active ? LibraryStyle.accent : LibraryStyle.muted).accessibilityHidden(true)
       }
-      .font(.subheadline)
-      .padding(.horizontal, 8).frame(height: 30)
-      .background(active ? LibraryStyle.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 7))
-      .contentShape(Rectangle())
+      .padding(.horizontal, 9)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(LibraryButtonStyle(emphasis: active ? .selected : .quiet, height: 33, padding: 0))
     .accessibilityLabel(title)
     .accessibilityValue(Text(count, format: .number))
     .accessibilityAddTraits(active ? .isSelected : [])
@@ -334,23 +370,18 @@ import SwiftUI
   private func gallery(_ items: [ShelfItem], hasAssets: Bool) -> some View {
     GeometryReader { geometry in
       if items.isEmpty {
-        if currentFolder != nil, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          ContentUnavailableView("文件夹为空", systemImage: "folder")
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-          ContentUnavailableView(hasAssets ? "未找到素材" : "灵感库为空",
-            systemImage: hasAssets ? "magnifyingglass" : "photo.on.rectangle",
-            description: hasAssets ? nil : Text("拖入图片或使用导入按钮"))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+        emptyGallery(hasAssets: hasAssets)
       } else {
         let files = items.map { model.url(for: $0) }
         let aspects: [CGFloat?] = items.indices.map { index in
-          guard ShelfGalleryCategory.kind(of: items[index]) == .images else { return nil }
-          return files[index].flatMap { ratios[$0] } ?? 1
+          switch ShelfGalleryCategory.kind(of: items[index]) {
+          case .images: files[index].flatMap { ratios[$0] } ?? 1
+          case .videos: 16.0 / 9
+          default: nil
+          }
         }
-        let spacing: CGFloat = 13
-        let padding: CGFloat = 16
+        let spacing: CGFloat = 14
+        let padding: CGFloat = 18
         let plan = ShelfGalleryLayout.plan(width: max(1, geometry.size.width - 2 * padding),
           aspectRatios: aspects, minimumColumnWidth: thumbnailWidth,
           spacing: spacing, maximumColumns: 10, chromeHeight: 32)
@@ -375,25 +406,50 @@ import SwiftUI
     .onDrop(of: WorkbenchSession.acceptedDropTypes, isTargeted: $targeted) {
       WorkbenchDropReceiver.accept($0, model: model)
     }
-    .overlay(Rectangle().strokeBorder(targeted ? LibraryStyle.accent : .clear, lineWidth: 2)
-      .allowsHitTesting(false))
+    .overlay {
+      if targeted {
+        RoundedRectangle(cornerRadius: LibraryStyle.cardCorner)
+          .strokeBorder(LibraryStyle.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+          .padding(5).allowsHitTesting(false)
+      }
+    }
+  }
+
+  @ViewBuilder private func emptyGallery(hasAssets: Bool) -> some View {
+    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      LibraryEmptyState(title: "未找到匹配的素材", symbol: "magnifyingglass")
+    } else {
+      switch section {
+      case .folder:
+        LibraryEmptyState(title: "文件夹为空", symbol: "folder")
+      case .pinned:
+        LibraryEmptyState(title: "暂无固定素材", symbol: "pin")
+      case .category(.all) where !hasAssets:
+        LibraryEmptyState(title: "灵感库为空", symbol: "photo.on.rectangle", detail: "拖入图片或使用导入按钮")
+      default:
+        LibraryEmptyState(title: "暂无素材", symbol: "square.grid.2x2")
+      }
+    }
   }
 
   private func card(_ item: ShelfItem, file: URL?, height: CGFloat) -> some View {
     let kind = ShelfGalleryCategory.kind(of: item)
     let selected = selectedID == item.id
     let pinned = model.isPinned(item.id)
-    let shape = RoundedRectangle(cornerRadius: 8)
+    let showsCaptionOnHover = kind == .images || kind == .videos
+    let shape = RoundedRectangle(cornerRadius: LibraryStyle.cardCorner)
     let content = ZStack {
-      Color.black.opacity(0.28)
+      LibraryStyle.well
       if kind == .images {
         GalleryThumbnail(file: file, revision: model.assetRevision)
+      } else if kind == .videos {
+        LibraryVideoPoster(file: file, revision: model.assetRevision, cropsToFill: true)
       } else {
-        Image(systemName: kind.librarySymbol).font(.system(size: 21)).foregroundStyle(.secondary)
+        Image(systemName: kind.librarySymbol).font(.system(size: 23)).foregroundStyle(LibraryStyle.muted)
       }
     }
     .frame(height: height)
-    .shelfCardCaption(onHoverOnly: kind == .images) {
+    .shelfCardCaption(onHoverOnly: showsCaptionOnHover) {
       HStack(spacing: 5) {
         Text(item.title).lineLimit(1).truncationMode(.middle)
         Spacer(minLength: 0)
@@ -402,12 +458,12 @@ import SwiftUI
         }
       }
       .font(.caption.weight(.medium))
-      .padding(.horizontal, 8).frame(height: 32)
-      .background(kind == .images ? .clear : selected ? LibraryStyle.accent.opacity(0.16) : LibraryStyle.card)
+      .padding(.horizontal, 10).frame(height: 32)
+      .background(showsCaptionOnHover ? .clear : selected ? LibraryStyle.selection : LibraryStyle.card)
     }
     .clipShape(shape)
     .overlay(shape.strokeBorder(selected ? LibraryStyle.accent : LibraryStyle.stroke,
-      lineWidth: selected ? 1.5 : 1).allowsHitTesting(false))
+      lineWidth: selected ? 2 : 1).allowsHitTesting(false))
     .contentShape(shape)
     .onTapGesture(count: 2) { selectedID = item.id; open(item) }
     .onTapGesture { selectedID = item.id }
@@ -418,8 +474,19 @@ import SwiftUI
     .accessibilityAction(named: Text("预览")) { open(item) }
     .help(item.title)
     .contextMenu {
-      Button(kind == .images ? "预览图片" : "打开") { open(item) }
+      if kind == .videos {
+        Button("预览视频") { open(item) }
+        Button("裁剪视频…") { open(item, editVideo: true) }
+      } else {
+        Button(kind == .images ? "预览图片" : "打开") { open(item) }
+      }
+      if kind == .images || kind == .videos {
+        Button("转换格式…") { modal = .convertFormat(item.id) }
+          .disabled(file == nil || !model.mayWrite)
+      }
       if kind == .images {
+        Button("编辑图片…") { editPhoto(item) }.disabled(file == nil)
+        Button("去除背景…") { modal = .removeBackground(item.id) }.disabled(file == nil)
         Button(pinned ? "取消固定" : "固定到图钉栏") {
           if pinned { model.unpin(item.id) } else { model.pin(item) }
         }.disabled(!model.mayWrite || !model.canPin(item))
@@ -451,6 +518,7 @@ import SwiftUI
     HStack(spacing: 8) {
       Text("\(count) 项素材").monospacedDigit()
         .opacity(hoveringGallery ? 1 : 0)
+        .accessibilityHidden(!hoveringGallery)
       if model.pendingImports > 0 || prompts.isBusy || model.capturing {
         ProgressView().controlSize(.small)
         Text(model.pendingImports > 0 ? "导入中" : model.capturing ? "截图中" : "识图中")
@@ -462,20 +530,32 @@ import SwiftUI
         .accessibilityLabel("缩略图大小")
       Image(systemName: "square.grid.2x2").accessibilityHidden(true)
     }
-    .font(.caption).foregroundStyle(.secondary)
-    .padding(.horizontal, 14).frame(height: 34)
-    .background(LibraryStyle.chrome)
+    .font(.caption).foregroundStyle(LibraryStyle.muted)
+    .padding(.horizontal, 17).frame(height: 36)
+    .background(LibraryStyle.panel)
   }
 
-  private func open(_ item: ShelfItem) {
-    if ShelfGalleryCategory.kind(of: item) == .images { modal = .preview(item.id) }
-    else if let url = model.url(for: item) { model.open(url) }
-    else { showsInspector = true }
+  private func open(_ item: ShelfItem, editVideo: Bool = false) {
+    switch ShelfGalleryCategory.kind(of: item) {
+    case .images:
+      modal = .preview(item.id)
+    case .videos:
+      if model.url(for: item) != nil { modal = .video(item.id, editing: editVideo) }
+      else { model.error = "找不到视频文件。" }
+    default:
+      if let url = model.url(for: item) { model.open(url) }
+      else { showsInspector = true }
+    }
   }
 
   private func move(_ item: ShelfItem, into folder: InspirationFolder?) {
     do { try folders.move([item.id], into: folder) }
     catch { model.error = error.localizedDescription }
+  }
+
+  private func editPhoto(_ item: ShelfItem) {
+    if model.url(for: item) != nil { modal = .photoStudio(item.id) }
+    else { model.error = "找不到图片文件。" }
   }
 
   @ViewBuilder private func sheet(_ mode: Modal) -> some View {
@@ -484,6 +564,52 @@ import SwiftUI
       if let item = model.items.first(where: { $0.id == id }) {
         PinnedImagePreview(model: model, prompts: prompts, item: item, dismissPreview: { modal = nil },
           size: CGSize(width: 664, height: 470))
+      }
+    case .photoStudio(let id):
+      if let item = model.items.first(where: { $0.id == id }), let file = model.url(for: item) {
+        PhotoStudioView(item: item, file: file, model: model) {
+          modal = nil
+        } didSave: { copy in
+          section = .category(.images)
+          query = ""
+          selectedID = copy.id
+          modal = nil
+        }
+      }
+    case .removeBackground(let id):
+      if let item = model.items.first(where: { $0.id == id }), let file = model.url(for: item) {
+        PhotoBackgroundRemovalSheet(item: item, file: file, model: model) {
+          modal = nil
+        } didSave: { copy in
+          section = .category(.images)
+          query = ""
+          selectedID = copy.id
+          modal = nil
+        }
+      }
+    case .video(let id, let editing):
+      if let item = model.items.first(where: { $0.id == id }), let file = model.url(for: item) {
+        LibraryVideoEditor(item: item, file: file, model: model, startsEditing: editing) {
+          modal = nil
+        } didSave: { clip in
+          section = .category(.videos)
+          query = ""
+          selectedID = clip.id
+          modal = nil
+        }
+      }
+    case .convertFormat(let id):
+      if let item = model.items.first(where: { $0.id == id }), let file = model.url(for: item) {
+        MediaFormatConversionSheet(item: item, file: file, model: model) {
+          modal = nil
+        } didConvert: { converted, destination in
+          if destination == .copy {
+            section = .category(ShelfGalleryCategory.kind(of: converted))
+          }
+          query = ""
+          selectedID = converted.id
+          modal = nil
+        }
       }
     case .tags(let id):
       if let item = model.items.first(where: { $0.id == id }) {
@@ -505,18 +631,26 @@ import SwiftUI
           modal = nil
         } cancel: { modal = nil }
       }
-    case .link, .note:
-      let isLink = mode == .link
+    case .link, .videoLink, .note:
+      let isLink = mode != .note
+      let isVideo = mode == .videoLink
+      let title = isVideo ? "从视频网址导入" : isLink ? "从图片网址保存" : "添加文本"
+      let placeholder = isVideo ? "MP4、MOV 或 M4V 直链" : isLink ? "图片网址" : "文本"
       VStack(alignment: .leading, spacing: 14) {
-        Text(isLink ? "从图片网址保存" : "添加文本").font(.headline)
-        TextField(isLink ? "图片网址" : "文本", text: $draft, axis: isLink ? .horizontal : .vertical)
+        Text(title).font(.title3.weight(.semibold))
+        TextField(placeholder, text: $draft, axis: isLink ? .horizontal : .vertical)
           .textFieldStyle(.roundedBorder).lineLimit(isLink ? 1...1 : 3...6)
         if let error = model.error { Text(error).font(.caption).foregroundStyle(.orange) }
         HStack {
           Spacer()
           Button("取消") { modal = nil; model.error = nil }.keyboardShortcut(.cancelAction)
-          Button("保存") {
-            if isLink, let address { modal = nil; model.saveWebImage(address) }
+          Button(isVideo ? "导入" : "保存") {
+            if isVideo, let address {
+              modal = nil
+              section = .category(.videos)
+              query = ""
+              model.saveWebVideo(address)
+            } else if isLink, let address { modal = nil; model.saveWebImage(address) }
             else if !isLink, model.addText(draft) { modal = nil }
           }
           .keyboardShortcut(.defaultAction)
@@ -524,16 +658,9 @@ import SwiftUI
         }
       }
       .padding(22).frame(width: 400)
+      .background(LibraryStyle.chrome)
     }
   }
-}
-
-enum LibraryStyle {
-  static let chrome = Color(red: 0.131, green: 0.132, blue: 0.153)
-  static let canvas = Color(red: 0.094, green: 0.096, blue: 0.112)
-  static let card = Color(red: 0.152, green: 0.155, blue: 0.183)
-  static let accent = Color(red: 0.74, green: 0.66, blue: 0.99)
-  static let stroke = Color.white.opacity(0.10)
 }
 
 extension ShelfGalleryCategory {
@@ -541,6 +668,7 @@ extension ShelfGalleryCategory {
     switch self {
     case .all: "square.grid.2x2"
     case .images: "photo.on.rectangle"
+    case .videos: "film"
     case .links: "link"
     case .notes: "text.alignleft"
     case .files: "doc"

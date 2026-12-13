@@ -29,6 +29,7 @@ import IslandCore
   private var screenObserver: NSObjectProtocol?
   private var subscriptions = Set<AnyCancellable>()
   private var inspirationLibrary: InspirationLibraryWindow?
+  private var chromeCapture: ChromeCaptureImport?
 
   public init(root: URL) {
     let obtainedLease = try? DirectoryLease(root: root)
@@ -135,8 +136,14 @@ import IslandCore
     terminal.open()
   }
   public func startClipboardServices() { model.startClipboardServices() }
+  public func startChromeCapture() {
+    if chromeCapture == nil { chromeCapture = ChromeCaptureImport(model: model) }
+    chromeCapture?.start()
+  }
   public func shutdown() {
     inspirationLibrary?.close()
+    chromeCapture?.stop()
+    chromeCapture = nil
     model.stopClipboardServices()
     imagePrompts.shutdown()
     terminal.end()
