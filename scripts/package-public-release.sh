@@ -1,6 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 
+script_root="$(cd "$(dirname "$0")" && pwd)"
 source_app="${1:?Pass the built app bundle}"
 destination="${2:?Pass an output directory}"
 source_info="$source_app/Contents/Info.plist"
@@ -16,7 +17,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 layout="$scratch/image"
 app="$layout/设计岛.app"
 mkdir -p "$layout"
-/usr/bin/ditto "$source_app" "$app"
+/usr/bin/ditto --norsrc --noextattr --noacl "$source_app" "$app"
 /bin/ln -s /Applications "$layout/Applications"
 
 host="$app/Contents/MacOS/DesignerNotch"
@@ -25,7 +26,6 @@ chrome_host="$app/Contents/MacOS/DesignerNotchChromeHost"
 binaries=("$host" "$worker")
 if [[ -f "$chrome_host" ]]; then
   binaries+=("$chrome_host")
-  script_root="$(cd "$(dirname "$0")" && pwd)"
   /bin/cp "$script_root/register-designer-chrome-store-host.sh" "$app/Contents/Resources/"
 fi
 for binary in "${binaries[@]}"; do
@@ -33,8 +33,7 @@ for binary in "${binaries[@]}"; do
   /usr/bin/strip -S "$binary"
 done
 
-python3 - "$app" "${DESIGNER_NOTCH_LEGACY_WORKER_ROOT:-}" "${DESIGNER_NOTCH_SOURCE_REVISION:-}" <<'PY'
-import hashlib
+python3 - "$app" "${DESIGNER_NOTCH_LEGACY_WORKER_ROOT:-$(cd "$script_root/.." && pwd)}" "${DESIGNER_NOTCH_SOURCE_REVISION:-}" <<'PY'
 import json
 import pathlib
 import plistlib
@@ -46,9 +45,10 @@ metadata = app / "Info.plist"
 info = plistlib.loads(metadata.read_bytes())
 info["CFBundleIdentifier"] = "io.github.piggyfrog.DesignerNotch"
 info.pop("DesignerIslandDataRoot", None)
-if sys.argv[3]:
-    assert re.fullmatch(r"[0-9a-f]{7,40}", sys.argv[3])
-    info["DesignerSourceRevision"] = sys.argv[3]
+info.pop("DesignerValidationMode", None)
+revision = sys.argv[3] or info.get("DesignerSourceRevision", "")
+if re.fullmatch(r"[0-9a-f]{7,40}", revision):
+    info["DesignerSourceRevision"] = revision
 else:
     info.pop("DesignerSourceRevision", None)
 metadata.write_bytes(plistlib.dumps(info))

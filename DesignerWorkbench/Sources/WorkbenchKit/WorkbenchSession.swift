@@ -7,6 +7,7 @@ import IslandCore
   public let terminal = EmbeddedTerminalSession()
   public let imagePrompts: ImagePromptCoordinator
   let model: WorkbenchModel
+  let inspirationFolders: InspirationFolders
   private let lease: DirectoryLease?
   @Published public private(set) var isCapturing = false
   @Published public private(set) var captureFeedback: ScreenshotFeedback?
@@ -37,6 +38,7 @@ import IslandCore
     model = WorkbenchModel(
       root: root, storageWritable: obtainedLease != nil,
       writeAccess: { obtainedLease?.isValid == true })
+    inspirationFolders = InspirationFolders(model: model)
     imagePrompts = ImagePromptCoordinator(
       model: model, root: root.appendingPathComponent("LocalModels"),
       writeAccess: { obtainedLease?.isValid == true })
@@ -137,7 +139,7 @@ import IslandCore
   }
   public func startClipboardServices() { model.startClipboardServices() }
   public func startChromeCapture() {
-    if chromeCapture == nil { chromeCapture = ChromeCaptureImport(model: model) }
+    if chromeCapture == nil { chromeCapture = ChromeCaptureImport(model: model, folders: inspirationFolders, prompts: imagePrompts) }
     chromeCapture?.start()
   }
   public func shutdown() {

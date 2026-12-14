@@ -26,9 +26,15 @@ import IslandCore
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 12) {
-        GalleryThumbnail(file: file, revision: revision)
-          .frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 8))
-          .accessibilityHidden(true)
+        Group {
+          if ShelfGalleryCategory.kind(of: item) == .videos {
+            LibraryVideoPoster(file: file, revision: revision)
+          } else {
+            GalleryThumbnail(file: file, revision: revision)
+          }
+        }
+        .frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 4) {
           Text("素材标签").font(.headline)
           Text(item.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -94,7 +100,7 @@ import IslandCore
       return
     }
     guard tags.count < PinnedImageDescriptionStore.maximumTags else {
-      error = "每张图片最多可保存 \(PinnedImageDescriptionStore.maximumTags) 个标签。"
+      error = "每项素材最多可保存 \(PinnedImageDescriptionStore.maximumTags) 个标签。"
       return
     }
     tags.append(label)

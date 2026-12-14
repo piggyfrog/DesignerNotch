@@ -162,14 +162,17 @@ import UniformTypeIdentifiers
     return Array(Set((formats + promises).map { NSPasteboard.PasteboardType($0) } + [.fileURL]))
   }()
 
-  static let imageTypes: [NSPasteboard.PasteboardType] = imageFileTypes + [.URL, .html]
+  // Chrome uses this flavor instead of public.html when it also exposes image bytes.
+  private static let chromiumImageHTML = NSPasteboard.PasteboardType("org.chromium.image-html")
+  static let imageTypes: [NSPasteboard.PasteboardType] = imageFileTypes + [.URL, .html, chromiumImageHTML]
   public static var types: [NSPasteboard.PasteboardType] { imageTypes + [.string] }
 
   static func canReceiveImage(_ sender: any NSDraggingInfo, model: WorkbenchModel?) -> Bool {
     let board = sender.draggingPasteboard
     guard model?.mayWrite == true, board.availableType(from: [.init(PinnedImageDrag.typeIdentifier)]) == nil
     else { return false }
-    if PromisedFileImport.canRead(board) || board.availableType(from: imageFileTypes + [.html]) != nil {
+    if PromisedFileImport.canRead(board)
+      || board.availableType(from: imageFileTypes + [.html, chromiumImageHTML]) != nil {
       return true
     }
     return board.data(forType: .URL).flatMap { WorkbenchDropReceiver.decodedURL($0 as NSData) }
@@ -178,7 +181,8 @@ import UniformTypeIdentifiers
 
   static func pinImage(_ sender: any NSDraggingInfo, model: WorkbenchModel?) -> Bool {
     guard let model, canReceiveImage(sender, model: model) else { return false }
-    return accept(sender.draggingPasteboard, model: model, pinImages: true, imagesOnly: true)
+    return accept(sender.draggingPasteboard, model: model, pinImages: true,
+      imagesOnly: true, chromeNotchTarget: true)
   }
 
   public static func canRead(_ board: NSPasteboard) -> Bool {
@@ -186,14 +190,40 @@ import UniformTypeIdentifiers
     return PromisedFileImport.canRead(board)
       || board.availableType(from: types) != nil
   }
-  public static func accept(_ board: NSPasteboard, session: WorkbenchSession, pinImages: Bool) -> Bool {
-    accept(board, model: session.model, pinImages: pinImages)
+  public static func accept(
+    _ board: NSPasteboard, session: WorkbenchSession, pinImages: Bool, chromeNotchTarget: Bool = false
+  ) -> Bool {
+    accept(board, model: session.model, pinImages: pinImages, chromeNotchTarget: chromeNotchTarget)
+  }
+
+  private static func chromeNotchToken(_ board: NSPasteboard) -> UUID? {
+    for type in [chromiumImageHTML, .html] where board.types?.contains(type) == true {
+      if let data = board.data(forType: type), let token = ChromeNotchDrag.token(in: data) {
+        return token
+      }
+      if let text = board.string(forType: type),
+        let token = ChromeNotchDrag.token(in: Data(text.utf8.prefix(BrowserImageDrop.htmlLimit))) {
+        return token
+      }
+    }
+    return nil
   }
 
   private static func accept(
-    _ board: NSPasteboard, model: WorkbenchModel, pinImages: Bool, imagesOnly: Bool = false
+    _ board: NSPasteboard, model: WorkbenchModel, pinImages: Bool, imagesOnly: Bool = false,
+    chromeNotchTarget: Bool = false
   ) -> Bool {
     WorkbenchInteractionLog.record("external-drop native pin=\(pinImages) strip=\(imagesOnly)")
+    if chromeNotchTarget, canRead(board), let token = chromeNotchToken(board) {
+      guard model.mayWrite else { return false }
+      do {
+        try ChromeNotchDrag(root: model.root).claim(token)
+        return true
+      } catch {
+        model.error = error.localizedDescription
+        return false
+      }
+    }
     if PromisedFileImport.canRead(board) {
       return PromisedFileImport.accept(board, model: model, pinImages: pinImages, imagesOnly: imagesOnly)
     }
@@ -231,6 +261,7 @@ import UniformTypeIdentifiers
   public var didAcceptPromise: (() -> Void)?
   public var didEnterExternalDrag: (() -> Void)?
   public var pinsDroppedImages = false
+  public var acceptsChromeNotchDrag = false
   public override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     registerForDraggedTypes(Array(Set(registeredDraggedTypes + NativeWorkbenchDrop.types)))
@@ -263,7 +294,8 @@ import UniformTypeIdentifiers
     else {
       return super.performDragOperation(sender)
     }
-    let accepted = NativeWorkbenchDrop.accept(sender.draggingPasteboard, session: session, pinImages: pinsDroppedImages)
+    let accepted = NativeWorkbenchDrop.accept(sender.draggingPasteboard, session: session,
+      pinImages: pinsDroppedImages, chromeNotchTarget: acceptsChromeNotchDrag)
     if accepted || session.model.error != nil { didAcceptPromise?() }
     return accepted
   }

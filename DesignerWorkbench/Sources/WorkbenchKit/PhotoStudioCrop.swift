@@ -1,8 +1,22 @@
 import SwiftUI
 
 enum PhotoCropPreset: String, CaseIterable, Identifiable {
-  case free = "自由", original = "原比例", square = "1:1", portrait = "4:5", photo = "3:2", wide = "16:9"
+  case free = "自由", original = "原比例", square = "1:1"
+  case portrait = "4:5", landscape = "5:4", portraitPhoto = "2:3", photo = "3:2"
+  case vertical = "9:16", wide = "16:9"
   var id: Self { self }
+
+  var rotated: Self {
+    switch self {
+    case .portrait: .landscape
+    case .landscape: .portrait
+    case .portraitPhoto: .photo
+    case .photo: .portraitPhoto
+    case .vertical: .wide
+    case .wide: .vertical
+    default: self
+    }
+  }
 
   func normalizedRatio(for pixels: CGSize) -> CGFloat? {
     let ratio: CGFloat
@@ -11,7 +25,10 @@ enum PhotoCropPreset: String, CaseIterable, Identifiable {
     case .original: return 1
     case .square: ratio = 1
     case .portrait: ratio = 4.0 / 5
+    case .landscape: ratio = 5.0 / 4
+    case .portraitPhoto: ratio = 2.0 / 3
     case .photo: ratio = 3.0 / 2
+    case .vertical: ratio = 9.0 / 16
     case .wide: ratio = 16.0 / 9
     }
     return ratio * pixels.height / pixels.width
@@ -41,6 +58,16 @@ enum PhotoCrop {
   static func move(_ rect: CGRect, by delta: CGSize) -> CGRect {
     CGRect(x: min(max(0, rect.minX + delta.width), max(0, 1 - rect.width)),
       y: min(max(0, rect.minY + delta.height), max(0, 1 - rect.height)),
+      width: rect.width, height: rect.height)
+  }
+
+  static func rotated(_ rect: CGRect, clockwise: Bool) -> CGRect {
+    CGRect(x: clockwise ? 1 - rect.maxY : rect.minY, y: clockwise ? rect.minX : 1 - rect.maxX,
+      width: rect.height, height: rect.width)
+  }
+
+  static func flipped(_ rect: CGRect, horizontal: Bool) -> CGRect {
+    CGRect(x: horizontal ? 1 - rect.maxX : rect.minX, y: horizontal ? rect.minY : 1 - rect.maxY,
       width: rect.width, height: rect.height)
   }
 
@@ -79,6 +106,7 @@ struct PhotoCropOverlay: View {
   @Binding var crop: CGRect
   let size: CGSize
   let ratio: CGFloat?
+  let onEditingChanged: (Bool) -> Void
   @State private var dragStart: CGRect?
 
   var body: some View {
@@ -129,13 +157,19 @@ struct PhotoCropOverlay: View {
   private func drag(corner: PhotoCrop.Corner?) -> some Gesture {
     DragGesture(minimumDistance: 1, coordinateSpace: .named("photo-crop-canvas"))
       .onChanged { value in
-        let original = dragStart ?? crop
-        dragStart = original
+        if dragStart == nil {
+          dragStart = crop
+          onEditingChanged(true)
+        }
+        guard let original = dragStart else { return }
         let delta = CGSize(width: value.translation.width / size.width,
           height: value.translation.height / size.height)
         crop = corner.map { PhotoCrop.resize(original, corner: $0, by: delta, ratio: ratio) }
           ?? PhotoCrop.move(original, by: delta)
       }
-      .onEnded { _ in dragStart = nil }
+      .onEnded { _ in
+        dragStart = nil
+        onEditingChanged(false)
+      }
   }
 }

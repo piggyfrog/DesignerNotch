@@ -32,16 +32,19 @@ public struct ShelfItem: Codable, Identifiable, Equatable, Sendable {
   public let created: Date
   public let recoveryID: UUID?
   public fileprivate(set) var autoDescribeImage: Bool?
+  public let autoDescribeVideo: Bool?
   public fileprivate(set) var imageOrigin: ShelfImageOrigin?
   public fileprivate(set) var sourceURL: URL?
   public fileprivate(set) var imageNamePending: Bool?
   public fileprivate(set) var originalImageTitle: String?
+  public fileprivate(set) var videoNamePending: Bool?
+  public fileprivate(set) var originalVideoTitle: String?
   public var needsImageContentTitle: Bool {
     imageNamePending ?? ImageContentTitle.needsReplacement(title)
   }
   public init(
     id: UUID = UUID(), title: String, filename: String? = nil, text: String? = nil,
-    recoveryID: UUID? = nil, autoDescribeImage: Bool = false,
+    recoveryID: UUID? = nil, autoDescribeImage: Bool = false, autoDescribeVideo: Bool = false,
     imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil
   ) {
     self.id = id
@@ -51,6 +54,7 @@ public struct ShelfItem: Codable, Identifiable, Equatable, Sendable {
     self.created = Date()
     self.recoveryID = recoveryID
     self.autoDescribeImage = autoDescribeImage ? true : nil
+    self.autoDescribeVideo = autoDescribeVideo ? true : nil
     self.imageOrigin = imageOrigin
     self.sourceURL = sourceURL.flatMap(ShelfImageOrigin.webURL)
   }
@@ -84,7 +88,7 @@ public struct ShelfLimits: Sendable {
 public enum ShelfError: LocalizedError {
   case tooManyItems, fileTooLarge, storageFull, noteTooLarge, invalidFile, invalidMetadata
   case cleanupIncomplete(Int)
-  case partialMove, staleItem
+  case partialMove, staleItem, invalidImageTitle, invalidVideoTitle
   public var errorDescription: String? {
     switch self {
     case .tooManyItems: return "灵感库已达条目上限。"
@@ -96,6 +100,8 @@ public enum ShelfError: LocalizedError {
     case .cleanupIncomplete(let count): return "有 \(count) 个副本未能删除。"
     case .staleItem: return "素材已变更。请重新选择。"
     case .partialMove: return "文件已另存。灵感库副本移除失败。"
+    case .invalidImageTitle: return "未生成有效的图片名称。"
+    case .invalidVideoTitle: return "未生成有效的视频名称。"
     }
   }
 }
@@ -172,6 +178,7 @@ public final class ShelfStore {
   }
   @discardableResult public func importCopy(
     from source: URL, title: String? = nil, recoveryID: UUID? = nil, autoDescribeImage: Bool = false,
+    autoDescribeVideo: Bool = false,
     imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil, editedCopy: Bool = false
   ) throws -> ShelfImportResult {
     guard writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
@@ -199,7 +206,11 @@ public final class ShelfStore {
       }
       try checkCapacity(bytes: copiedSize)
       var item = ShelfItem(title: String(label.prefix(160)), filename: name, recoveryID: recoveryID,
-        autoDescribeImage: autoDescribeImage, imageOrigin: imageOrigin, sourceURL: sourceURL)
+        autoDescribeImage: autoDescribeImage, autoDescribeVideo: autoDescribeVideo,
+        imageOrigin: imageOrigin, sourceURL: sourceURL)
+      if autoDescribeVideo && !editedCopy {
+        item.videoNamePending = true
+      }
       if autoDescribeImage {
         item.imageNamePending = !editedCopy
         if !editedCopy && ImageContentTitle.needsReplacement(item.title) {
@@ -275,12 +286,25 @@ public final class ShelfStore {
     if basename.isEmpty { basename = "file" }
     return root.appendingPathComponent(UUID().uuidString + "-" + basename + fileSuffix(of: source))
   }
-  public func applyImageContentTitles(_ proposed: [UUID: String]) throws {
-    let updated = items.map { item in
-      guard item.needsImageContentTitle, let name = proposed[item.id].flatMap(ImageContentTitle.clean),
-        let file = fileURL(for: item),
-        item.imageOrigin != nil || UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true
-      else { return item }
+  public func applyImageContentTitles(_ proposed: [UUID: String], replacingExisting: Bool = false) throws {
+    var applied = 0
+    let updated = try items.map { item in
+      guard let proposal = proposed[item.id], replacingExisting || item.needsImageContentTitle else { return item }
+      guard let name = ImageContentTitle.clean(proposal) else {
+        if replacingExisting { throw ShelfError.invalidImageTitle }
+        return item
+      }
+      guard let file = fileURL(for: item) else {
+        if replacingExisting { throw ShelfError.staleItem }
+        return item
+      }
+      let acceptsExtension = replacingExisting
+        ? ImageContentTitle.imageExtensions.contains(file.pathExtension.lowercased())
+        : item.imageOrigin != nil
+      guard acceptsExtension || UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true else {
+        if replacingExisting { throw ShelfError.staleItem }
+        return item
+      }
       var renamed = item
       let suffix = file.pathExtension
       renamed.title = suffix.isEmpty ? name : name + "." + suffix
@@ -288,10 +312,30 @@ public final class ShelfStore {
       if renamed.originalImageTitle == nil, item.title != renamed.title {
         renamed.originalImageTitle = item.title
       }
+      applied += 1
       return renamed
     }
+    if replacingExisting && applied != proposed.count { throw ShelfError.staleItem }
     if updated != items { try persist(updated) }
   }
+
+  public func applyVideoContentTitle(_ proposed: String, to item: ShelfItem) throws {
+    let current = try currentRecord(item)
+    guard let file = fileURL(for: current),
+      UTType(filenameExtension: file.pathExtension.lowercased())?.conforms(to: .movie) == true
+    else { throw ShelfError.staleItem }
+    guard let name = ImageContentTitle.cleanVideo(proposed) else { throw ShelfError.invalidVideoTitle }
+    let title = name + "." + file.pathExtension
+    guard title != current.title || current.videoNamePending == true else { return }
+    var renamed = current
+    renamed.videoNamePending = false
+    if title != current.title {
+      renamed.title = title
+      renamed.originalVideoTitle = current.originalVideoTitle ?? current.title
+    }
+    try persist(items.map { $0.id == current.id ? renamed : $0 })
+  }
+
   private func duplicateImage(of source: URL, byteCount: Int) -> ShelfItem? {
     items.first { item in
       guard let file = fileURL(for: item),

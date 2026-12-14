@@ -5,6 +5,7 @@ enum NotchPresentation {
   case compact, pinnedStrip, expanded, musicCard, musicCompact
   var isMusic: Bool { self == .musicCard || self == .musicCompact }
   var showsPinStrip: Bool { self == .pinnedStrip || self == .expanded }
+  var usesMenuBarSeam: Bool { self == .pinnedStrip || self == .musicCompact }
 
   func showsToolbarCollapse(playback: AppleMusicPlayback?) -> Bool {
     switch self {
@@ -22,6 +23,7 @@ struct NotchLayout {
   let hardwareWidth: CGFloat
   var hardwareMidX: CGFloat? = nil
   var backingScale: CGFloat = 1
+  var virtualNotchSize: CGSize? = nil
 
   var showsRecentColor = false
   var showsPaste = false
@@ -42,32 +44,46 @@ struct NotchLayout {
         x: centerX - hardwareWidth / 2, y: screen.maxY - safeTop,
         width: hardwareWidth, height: safeTop)
     }
-    let width = min(96, max(1, screen.width - 24))
-    let x = min(max(centerX - width / 2, screen.minX + 12), screen.maxX - width - 12)
+    if let size = virtualRegionSize {
+      return CGRect(x: screen.midX - size.width / 2, y: contentTop, width: size.width, height: size.height)
+    }
+    let width = min(96, availableWidth)
     return CGRect(
-      x: x, y: min(contentTop, visible.maxY) - Self.recoveryBand, width: width,
+      x: clampedX(width: width), y: min(contentTop, visible.maxY) - Self.recoveryBand, width: width,
       height: Self.recoveryBand)
   }
   var recoveryBandHeight: CGFloat { max(0, contentTop - toggleHandleFrame.minY) }
   var hasNotch: Bool { safeTop > 0 && hardwareWidth > 0 }
-  var centerX: CGFloat { hardwareMidX ?? screen.midX }
+  var hasNotchRegion: Bool { hasNotch || virtualRegionSize != nil }
+  var notchWidth: CGFloat { hasNotch ? hardwareWidth : virtualRegionSize?.width ?? 0 }
+  var notchHeight: CGFloat { hasNotch ? safeTop : virtualRegionSize?.height ?? 0 }
+  var centerX: CGFloat { virtualRegionSize == nil ? hardwareMidX ?? screen.midX : screen.midX }
   var topInset: CGFloat { hasNotch ? safeTop : 0 }
-  var toolbarHeight: CGFloat { hasNotch ? safeTop : 32 }
+  var toolbarHeight: CGFloat { hasNotchRegion ? notchHeight : 32 }
+  private var virtualTop: CGFloat { min(screen.maxY, visible.maxY) }
+  private var virtualRegionSize: CGSize? {
+    guard !hasNotch, let size = virtualNotchSize, size.width.isFinite, size.height.isFinite,
+      size.width > 0, size.height > 0, screen.width >= 1, virtualTop > screen.minY
+    else { return nil }
+    let height = min(size.height, virtualTop - screen.minY)
+    let wing = min(height, availableWidth / 4)
+    return CGSize(width: min(size.width, availableWidth - 2 * wing), height: height)
+  }
   private var toolbarSurfaceHeight: CGFloat {
     guard hasNotch && alignsWithMenuBar else { return toolbarHeight }
     return max(toolbarHeight, screen.maxY - visible.maxY)
   }
   // The overlap uses the empty space above the thumbnails, not the thumbnail itself.
   var compactPinStripInset: CGFloat { max(0, toolbarHeight - 8) }
-  /// Keep the original square primary actions beside the hardware; only their outer margin grows.
+  /// Keep the square primary actions beside the notch; only their outer margin grows.
   var toolbarActionWidth: CGFloat {
-    let gap = hasNotch ? hardwareWidth / 2 : 0
-    let availableWing = min(centerX - screen.minX, screen.maxX - centerX) - gap - 12
+    let availableWing = min(centerX - screen.minX, screen.maxX - centerX) - notchWidth / 2 - horizontalMargin
     let reservesTwoActions = showsFoldControl || showsPausedMusicWithPins
     let availableAction = reservesTwoActions ? (availableWing - NotchToolbarAction.spacing) / 2 : availableWing
     return min(toolbarHeight, max(0, availableAction))
   }
-  private var availableWidth: CGFloat { max(1, screen.width - 24) }
+  private var horizontalMargin: CGFloat { min(12, max(0, (screen.width - 1) / 2)) }
+  private var availableWidth: CGFloat { max(1, screen.width - 2 * horizontalMargin) }
   private var fullCompactToolbarWidth: CGFloat {
     let wing = showsMusicActivity || showsFoldControl ? 2 * toolbarActionWidth + NotchToolbarAction.spacing + 4
       : toolbarActionWidth
@@ -75,10 +91,10 @@ struct NotchLayout {
       availableWidth,
       max(
         PinnedStripMetrics.preferredWidth(imageCount: 0),
-        (hasNotch ? hardwareWidth : 0) + 2 * wing))
+        notchWidth + 2 * wing))
   }
   private var pausedMusicRightWingTrim: CGFloat {
-    guard hasNotch && showsPausedMusicWithPins else { return 0 }
+    guard hasNotchRegion && showsPausedMusicWithPins else { return 0 }
     let spaceOutsidePinStrip = fullCompactToolbarWidth - PinnedStripMetrics.preferredWidth(imageCount: 0)
     return min(musicActionSpacing, max(0, spaceOutsidePinStrip))
   }
@@ -90,7 +106,8 @@ struct NotchLayout {
         expandedPinStrip ? PinnedStripMetrics.preferredWidth(imageCount: pinnedCount) : 0))
   }
   private func clampedX(width: CGFloat, midpoint: CGFloat? = nil) -> CGFloat {
-    min(max((midpoint ?? centerX) - width / 2, screen.minX + 12), screen.maxX - width - 12)
+    min(max((midpoint ?? centerX) - width / 2, screen.minX + horizontalMargin),
+      screen.maxX - width - horizontalMargin)
   }
   var wingWidth: CGFloat { toolbarFrame(left: true).width }
   var rightWingWidth: CGFloat { toolbarFrame(left: false).width }
@@ -100,18 +117,22 @@ struct NotchLayout {
   }
 
   func musicActionFrame(in header: CGRect, trailingInset: CGFloat) -> CGRect {
-    let leftWingEnd = hasNotch ? max(header.minX, toggleHandleFrame.minX) : header.midX
+    let leftWingEnd = hasNotchRegion ? max(header.minX, toggleHandleFrame.minX) : header.midX
     return CGRect(x: leftWingEnd - toolbarActionWidth - trailingInset, y: header.minY,
       width: toolbarActionWidth, height: header.height)
   }
 
   var toolbarWidth: CGFloat { toolbarContainerFrame.width }
   var usesHorizontalMusicCard: Bool { toolbarWidth >= 300 }
-  var contentTop: CGFloat { hasNotch ? screen.maxY - toolbarSurfaceHeight : visible.maxY - toolbarHeight }
+  var contentTop: CGFloat { toolbarTop - toolbarSurfaceHeight }
+  private var toolbarTop: CGFloat {
+    if hasNotch { return screen.maxY }
+    return virtualRegionSize != nil ? virtualTop : visible.maxY
+  }
   func toolbarFrame(left: Bool) -> CGRect {
     let surface = toolbarContainerFrame
-    let split = hasNotch ? centerX : surface.midX
-    let gap = hasNotch ? hardwareWidth / 2 : 0
+    let split = hasNotchRegion ? centerX : surface.midX
+    let gap = notchWidth / 2
     let x = left ? surface.minX : split + gap
     let right = left ? split - gap : surface.maxX
     return CGRect(x: x, y: contentTop, width: max(0, right - x), height: toolbarHeight)
@@ -131,7 +152,7 @@ struct NotchLayout {
       width: width, height: toolbarSurfaceHeight)
   }
   var idleMusicHeaderFrame: CGRect {
-    let width = min(availableWidth, (hasNotch ? hardwareWidth : 0) + 2 * (toolbarActionWidth + 4))
+    let width = min(availableWidth, notchWidth + 2 * (toolbarActionWidth + 4))
     return CGRect(x: clampedX(width: width), y: contentTop, width: width, height: toolbarHeight)
   }
   var musicToolsHoverRegion: CGRect {
@@ -218,8 +239,8 @@ struct NotchLayout {
   }
   var compactSize: CGSize {
     CGSize(
-      width: min(hasNotch ? hardwareWidth + 96 : 218, max(1, screen.width - 24)),
-      height: hasNotch ? safeTop + 3 : 32)
+      width: min(hasNotchRegion ? notchWidth + 96 : 218, availableWidth),
+      height: hasNotchRegion ? notchHeight + 3 : 32)
   }
   var expandedSize: CGSize {
     CGSize(
@@ -259,7 +280,7 @@ struct NotchLayout {
       let width = panelWidth(PinnedStripMetrics.preferredWidth(imageCount: pinnedCount))
       size = CGSize(width: width, height: PinnedStripMetrics.height + recoveryBandHeight)
     }
-    let top = presentation == .compact ? (hasNotch ? screen.maxY : visible.maxY) : contentTop
+    let top = presentation == .compact ? toolbarTop : contentTop
     let x = clampedX(width: size.width)
     return CGRect(x: x, y: top - size.height, width: size.width, height: size.height)
   }

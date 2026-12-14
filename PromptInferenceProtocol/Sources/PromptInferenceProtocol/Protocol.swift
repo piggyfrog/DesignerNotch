@@ -12,15 +12,17 @@ public struct PromptImageInput: Codable, Sendable {
   public let path: String
   public let width: Int
   public let height: Int
-  public init(id: String, path: String, width: Int, height: Int) {
+  public let additionalVideoFramePaths: [String]?
+  public init(id: String, path: String, width: Int, height: Int, additionalVideoFramePaths: [String]? = nil) {
     self.id = id
     self.path = path
     self.width = width
     self.height = height
+    self.additionalVideoFramePaths = additionalVideoFramePaths
   }
 }
 public enum PromptWorkerPurpose: String, Codable, Sendable {
-  case pinnedDescription, imageMetadata
+  case pinnedDescription, imageMetadata, videoMetadata
 }
 public struct PromptWorkerRequest: Codable, Sendable {
   public let schema: Int
@@ -32,7 +34,7 @@ public struct PromptWorkerRequest: Codable, Sendable {
   public var maxTokens: Int {
     switch purpose {
     case .pinnedDescription: 64
-    case .imageMetadata: ImageMetadataRecipe.maxTokens
+    case .imageMetadata, .videoMetadata: ImageMetadataRecipe.maxTokens
     case nil: PromptRecipe.maxTokens
     }
   }
@@ -40,8 +42,15 @@ public struct PromptWorkerRequest: Codable, Sendable {
     switch purpose {
     case .pinnedDescription: OpenImageTagRecipe.instruction
     case .imageMetadata: ImageMetadataRecipe.instruction
+    case .videoMetadata: ImageMetadataRecipe.namedVideoInstruction
     case nil: PromptRecipe.instruction
     }
+  }
+  public func instruction(for image: PromptImageInput) -> String {
+    if purpose == .imageMetadata && image.additionalVideoFramePaths != nil {
+      return ImageMetadataRecipe.namedVideoInstruction
+    }
+    return instruction
   }
   public init(
     model: PromptModelID, modelDirectory: String, images: [PromptImageInput], repeats: Int = 3,

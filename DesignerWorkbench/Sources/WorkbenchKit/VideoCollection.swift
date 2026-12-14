@@ -1,15 +1,18 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import IslandCore
+import UniformTypeIdentifiers
 
 enum LibraryVideoError: LocalizedError {
-  case unplayable, invalidRange, cannotExport, notVideoFile, tooLarge, missingSource
+  case unplayable, invalidRange, cannotExport, cannotCaptureFrame, notVideoFile, tooLarge, missingSource
 
   var errorDescription: String? {
     switch self {
     case .unplayable: "无法播放此视频。请检查文件或转换为 MP4。"
     case .invalidRange: "请选择有效的裁剪范围。"
     case .cannotExport: "无法生成视频片段。"
+    case .cannotCaptureFrame: "无法提取当前视频帧。"
     case .notVideoFile: "此网址未返回 MP4、MOV 或 M4V 视频文件。"
     case .tooLarge: "视频超过 100 MB。"
     case .missingSource: "原视频已不在灵感库中。"
@@ -18,6 +21,12 @@ enum LibraryVideoError: LocalizedError {
 }
 
 enum LibraryVideo {
+  enum FrameStepTarget: Equatable {
+    case time(CMTime)
+    case boundary
+    case unsupported
+  }
+
   static func loadDuration(of asset: AVURLAsset) async throws -> CMTime {
     let (playable, duration) = try await asset.load(.isPlayable, .duration)
     guard playable, duration.seconds.isFinite, duration.seconds > 0,
@@ -25,6 +34,139 @@ enum LibraryVideo {
       try await !asset.loadTracks(withMediaType: .video).isEmpty
     else { throw LibraryVideoError.unplayable }
     return duration
+  }
+
+  static func frameStepTarget(from time: CMTime, count: Int, in asset: AVURLAsset) async throws
+    -> FrameStepTarget
+  {
+    guard time.isNumeric, count != 0 else { return .boundary }
+    guard let track = try await asset.loadTracks(withMediaType: .video).first else { return .unsupported }
+    let mappings = try await track.load(.segments).filter { !$0.isEmpty }.map(\.timeMapping)
+      .filter {
+        $0.source.start.isNumeric && $0.source.duration.isNumeric && $0.source.duration > .zero
+          && $0.target.start.isNumeric && $0.target.duration.isNumeric && $0.target.duration > .zero
+      }
+      .sorted { $0.target.start < $1.target.start }
+    guard !mappings.isEmpty else { return .unsupported }
+
+    var position = time
+    var result = FrameStepTarget.boundary
+    for _ in 0..<count.magnitude {
+      try Task.checkCancellation()
+      let next = adjacentFrame(from: position, forward: count > 0, track: track, mappings: mappings)
+      switch next {
+      case let .time(target):
+        position = target
+        result = next
+      case .boundary:
+        return result
+      case .unsupported:
+        return next
+      }
+    }
+    return result
+  }
+
+  private static func adjacentFrame(
+    from time: CMTime, forward: Bool, track: AVAssetTrack, mappings: [CMTimeMapping]
+  ) -> FrameStepTarget {
+    let index: Int
+    let position: CMTime
+    if let active = mappings.firstIndex(where: { CMTimeRangeContainsTime($0.target, time: time) }) {
+      index = active
+      position = time
+    } else if let next = mappings.firstIndex(where: { $0.target.start > time }) {
+      if forward { return .time(mappings[next].target.start) }
+      guard next > 0 else { return .boundary }
+      return lastFrame(in: mappings[next - 1], track: track)
+    } else {
+      guard !forward else { return .boundary }
+      index = mappings.count - 1
+      position = justBeforeEnd(of: mappings[index].target)
+    }
+
+    // Sample cursors use media time, which can differ from the playhead after a trim.
+    let mapping = mappings[index]
+    let sourceTime = CMTimeMapTimeFromRangeToRange(position, fromRange: mapping.target, toRange: mapping.source)
+    guard let cursor = track.makeSampleCursor(presentationTimeStamp: sourceTime),
+      cursor.presentationTimeStamp.isNumeric else { return .unsupported }
+    let currentSample = cursor.presentationTimeStamp
+    while cursor.stepInPresentationOrder(byCount: forward ? 1 : -1) != 0 {
+      let sample = cursor.presentationTimeStamp
+      guard sample.isNumeric else { return .unsupported }
+      if sample == currentSample { continue }
+      if CMTimeRangeContainsTime(mapping.source, time: sample) {
+        return .time(CMTimeMapTimeFromRangeToRange(sample, fromRange: mapping.source, toRange: mapping.target))
+      }
+      if !forward && currentSample > mapping.source.start && sample < mapping.source.start {
+        // A trim can begin within a frame, so its first visible instant is the edit boundary.
+        return .time(mapping.target.start)
+      }
+      break
+    }
+
+    let next = index + (forward ? 1 : -1)
+    guard mappings.indices.contains(next) else { return .boundary }
+    return forward ? .time(mappings[next].target.start) : lastFrame(in: mappings[next], track: track)
+  }
+
+  private static func lastFrame(in mapping: CMTimeMapping, track: AVAssetTrack) -> FrameStepTarget {
+    guard let cursor = track.makeSampleCursor(presentationTimeStamp: justBeforeEnd(of: mapping.source)),
+      cursor.presentationTimeStamp.isNumeric else { return .unsupported }
+    let source = CMTimeMaximum(cursor.presentationTimeStamp, mapping.source.start)
+    return .time(CMTimeMapTimeFromRangeToRange(source, fromRange: mapping.source, toRange: mapping.target))
+  }
+
+  private static func justBeforeEnd(of range: CMTimeRange) -> CMTime {
+    let end = CMTimeRangeGetEnd(range)
+    let tick = CMTime(value: 1, timescale: max(600_000, end.timescale))
+    return CMTimeMaximum(range.start, CMTimeSubtract(end, tick))
+  }
+
+  static func framePNG(at time: CMTime, in asset: AVURLAsset) async throws -> Data {
+    let (frame, _) = try await frameImage(at: time, in: asset)
+    let data = NSMutableData()
+    guard let output = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+    else { throw LibraryVideoError.cannotCaptureFrame }
+    CGImageDestinationAddImage(output, frame, nil)
+    guard CGImageDestinationFinalize(output) else { throw LibraryVideoError.cannotCaptureFrame }
+    return data as Data
+  }
+
+  static func timelinePreview(at time: CMTime, in asset: AVURLAsset) async throws
+    -> (image: CGImage, time: CMTime)
+  {
+    try await frameImage(at: time, in: asset, maximumSize: CGSize(width: 256, height: 144))
+  }
+
+  private static func frameImage(at time: CMTime, in asset: AVURLAsset, maximumSize: CGSize = .zero) async throws
+    -> (image: CGImage, time: CMTime)
+  {
+    try Task.checkCancellation()
+    guard time.isNumeric, let track = try await asset.loadTracks(withMediaType: .video).first
+    else { throw LibraryVideoError.cannotCaptureFrame }
+    let range = try await track.load(.timeRange)
+    let end = CMTimeRangeGetEnd(range)
+    guard range.start.isNumeric, end.isNumeric, end > range.start
+    else { throw LibraryVideoError.cannotCaptureFrame }
+
+    // At the end of playback, the playhead can sit just beyond the last displayed frame.
+    let lastTime = justBeforeEnd(of: range)
+    let position = time < end ? CMTimeMaximum(time, range.start) : lastTime
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = maximumSize
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    try Task.checkCancellation()
+    var frames = generator.images(for: [position]).makeAsyncIterator()
+    let frame = await frames.next()
+    try Task.checkCancellation()
+    guard let frame else { throw LibraryVideoError.cannotCaptureFrame }
+    if case let .failure(_, error) = frame { throw error }
+    guard case let .success(_, image, frameTime) = frame else { throw LibraryVideoError.cannotCaptureFrame }
+    let actualTime = frameTime.isNumeric ? CMTimeMinimum(CMTimeMaximum(frameTime, range.start), lastTime) : position
+    return (image, actualTime)
   }
 
   static func trimRange(start: Double, end: Double, duration: CMTime) throws -> CMTimeRange {

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本地导入 AES-128 视频</title>
+<link rel="stylesheet" href="local-hls.css">
+<main>
+  <h1>本地导入 AES-128 视频</h1>
+  <p>选择你有权导出的 HLS 文件夹和内容方提供的 16 字节密钥。密钥只在本页用于解密。</p>
+  <form>
+    <label>HLS 文件夹
+      <input type="file" id="folder" webkitdirectory required>
+    </label>
+    <label>播放清单
+      <select id="playlist" required disabled></select>
+    </label>
+    <label>密钥文件
+      <input type="file" id="key" required>
+    </label>
+    <button type="submit" id="save" disabled>导入灵感库</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<script src="port-rpc.js"></script>
+<script src="protection.js"></script>
+<script src="capture-transfer.js"></script>
+<script src="vendor/mux-mp4.min.js"></script>
+<script src="hls.js"></script>
+<script type="module" src="local-hls.js"></script>
+</html>

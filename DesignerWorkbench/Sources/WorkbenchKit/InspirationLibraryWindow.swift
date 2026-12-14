@@ -22,7 +22,7 @@ import SwiftUI
     window.titlebarSeparatorStyle = .none
     window.backgroundColor = NSColor(LibraryStyle.chrome)
     let host = PromiseAwareHostingView(rootView: InspirationLibraryView(
-      model: session.model, prompts: session.imagePrompts, folders: InspirationFolders(model: session.model)))
+      model: session.model, prompts: session.imagePrompts, folders: session.inspirationFolders))
     host.workbenchSession = session
     host.sizingOptions = []
     window.contentView = host

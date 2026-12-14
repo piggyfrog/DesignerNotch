@@ -21,13 +21,13 @@ struct IslandVisualState: Equatable {
   init(
     layout: NotchLayout, presentation: NotchPresentation, pinnedCount: Int,
     toolbarShown: Bool, actionsShown: Bool, idleMusicShown: Bool = false,
-    compactPinsVisible: Bool = false
+    compactPinsVisible: Bool = false, showsBlackEntry: Bool = false
   ) {
     let header = layout.toolbarContainerFrame
     let visibleBody = presentation != .compact
     let toolsVisible = visibleBody || toolbarShown
     let toolbarVisible = toolsVisible || idleMusicShown
-    let folded = layout.hasNotch ? layout.toggleHandleFrame :
+    let folded = layout.hasNotchRegion ? layout.toggleHandleFrame :
       CGRect(x: header.midX, y: header.minY, width: 0, height: header.height)
     let renderedHeader = toolsVisible ? header : idleMusicShown ? layout.idleMusicHeaderFrame : folded
     let body = visibleBody
@@ -36,8 +36,9 @@ struct IslandVisualState: Equatable {
     outline = IslandOutlineGeometry(
       header: renderedHeader, body: body, flare: toolbarVisible ? layout.toolbarFlareInset : 0,
       bottomRadius: presentation == .expanded || presentation == .musicCard ? 24 : visibleBody ? 14 : 8,
-      cameraFrame: layout.hasNotch ? layout.toggleHandleFrame : nil,
-      raisedShoulders: presentation == .musicCompact ? 1 : 0)
+      cameraFrame: layout.hasNotchRegion ? layout.toggleHandleFrame : nil,
+      raisedShoulders: presentation.usesMenuBarSeam ? 1 : 0,
+      blackEntryBlend: showsBlackEntry && !toolbarVisible ? 1 : 0)
     toolbarOpacity = toolbarVisible ? 1 : 0
     toolsOpacity = toolsVisible ? 1 : 0
     musicOpacity = presentation.isMusic ? 1 : 0
@@ -98,7 +99,8 @@ struct IslandVisualState: Equatable {
     return value
   }
 
-  func duration(to target: Self) -> TimeInterval {
+  func duration(to target: Self, hoverRetraction: Bool = false) -> TimeInterval {
+    if hoverRetraction { return target.duration(to: self) }
     if mainOpacity != target.mainOpacity { return target.mainOpacity > mainOpacity ? 0.38 : 0.30 }
     if stripOpacity != target.stripOpacity { return target.stripOpacity > stripOpacity ? 0.31 : 0.26 }
     if pinStripOpacity != target.pinStripOpacity { return target.pinStripOpacity > pinStripOpacity ? 0.28 : 0.24 }

@@ -100,7 +100,9 @@ import PromptInferenceProtocol
       await model.perform { context in eval(context.model) }
       try emit(.init(kind: .loaded, loadMs: ms(loadStart)))
       for image in request.images {
-        guard image.path.hasPrefix("/"), image.width > 0, image.height > 0, image.width <= 1280,
+        let framePaths = [image.path] + (image.additionalVideoFramePaths ?? [])
+        guard framePaths.count <= 4, framePaths.allSatisfy({ $0.hasPrefix("/") }),
+          image.width > 0, image.height > 0, image.width <= 1280,
           image.height <= 1280
         else { throw CocoaError(.coderInvalidValue) }
         for round in 1...request.repeats {
@@ -118,7 +120,7 @@ import PromptInferenceProtocol
                 width: PromptRecipe.processingEdge, height: PromptRecipe.processingEdge)),
             additionalContext: ["enable_thinking": false])
           for try await event in session.streamDetails(
-            to: request.instruction, images: [.url(URL(fileURLWithPath: image.path))])
+            to: request.instruction(for: image), images: framePaths.map { .url(URL(fileURLWithPath: $0)) })
           {
             try Task.checkCancellation()
             switch event {

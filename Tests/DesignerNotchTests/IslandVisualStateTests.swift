@@ -55,4 +55,37 @@ final class IslandVisualStateTests: XCTestCase {
     XCTAssertEqual(progress[10], 0.5, accuracy: 0.001)
     XCTAssertGreaterThan(progress[16], 0.94, "The final fifth is reserved for settling")
   }
+
+  func testHoverRetractionMatchesTheCorrespondingOpenDuration() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let layout = NotchLayout(screen: screen, visible: screen.insetBy(dx: 0, dy: 32),
+      safeTop: 32, hardwareWidth: 185)
+    let strip = IslandVisualState(layout: layout, presentation: .pinnedStrip,
+      pinnedCount: 9, toolbarShown: true, actionsShown: false)
+    let folded = IslandVisualState(layout: layout, presentation: .compact,
+      pinnedCount: 9, toolbarShown: false, actionsShown: false)
+    let toolbar = IslandVisualState(layout: layout, presentation: .compact,
+      pinnedCount: 0, toolbarShown: true, actionsShown: false)
+    let workbench = IslandVisualState(layout: layout, presentation: .expanded,
+      pinnedCount: 9, toolbarShown: true, actionsShown: false)
+    let lyrics = IslandVisualState(layout: layout, presentation: .musicCompact,
+      pinnedCount: 9, toolbarShown: false, actionsShown: false)
+    let lyricsWithPins = IslandVisualState(layout: layout, presentation: .musicCompact,
+      pinnedCount: 9, toolbarShown: true, actionsShown: false, compactPinsVisible: true)
+
+    for (closed, opened, openingDuration) in [
+      (folded, toolbar, 0.22), (folded, strip, 0.31),
+      (lyrics, lyricsWithPins, 0.28), (folded, workbench, 0.38),
+    ] {
+      XCTAssertEqual(closed.duration(to: opened), openingDuration, accuracy: 0.001)
+      XCTAssertEqual(opened.duration(to: closed, hoverRetraction: true), openingDuration, accuracy: 0.001)
+    }
+
+    let duration = strip.duration(to: folded, hoverRetraction: true)
+    let progress = IslandVisualState.easedProgress(duration / 2, duration: duration)
+    let midway = strip.interpolated(to: folded, progress: progress)
+    XCTAssertEqual(midway.pinStripOpacity, 0.5, accuracy: 0.001)
+    XCTAssertGreaterThan(midway.bodyCanvas.height, folded.bodyCanvas.height)
+    XCTAssertLessThan(midway.bodyCanvas.height, strip.bodyCanvas.height)
+  }
 }

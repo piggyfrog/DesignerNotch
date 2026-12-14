@@ -15,7 +15,7 @@ struct NotchUnifiedToolbar: View {
     HStack(spacing: 0) {
       NotchFunctionWing(panel: panel, session: session, music: panel.music, left: true)
       Color.clear
-        .frame(width: panel.layout.hasNotch ? min(panel.layout.hardwareWidth, outline.header.width) : 0)
+        .frame(width: min(panel.layout.notchWidth, outline.header.width))
         .allowsHitTesting(false).accessibilityHidden(true)
       NotchFunctionWing(panel: panel, session: session, music: panel.music, left: false)
     }
@@ -81,7 +81,6 @@ struct NotchFunctionWing: View {
       if accepted || session.isPresentingDialog { panel.revealForDrop() }
       return accepted
     }
-    .overlay(Rectangle().stroke(dropTargeted ? Color.purple : .clear, lineWidth: 1))
   }
 
   private var musicButton: some View {

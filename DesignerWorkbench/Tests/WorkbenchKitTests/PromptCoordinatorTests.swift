@@ -13,6 +13,7 @@ import XCTest
   var started = false
   var requests: [PromptWorkerRequest] = []
   var beforeResult: (() throws -> Void)?
+  var resultText: String?
   init(_ mode: Mode) { self.mode = mode }
   func cancel() {}
   func run(
@@ -44,7 +45,7 @@ import XCTest
         .init(
           kind: .result,
           result: .init(
-            imageID: image.id, round: 1, text: generated,
+            imageID: image.id, round: 1, text: resultText ?? generated,
             outputTokens: 50, promptTokens: 10, generationMs: 3, stopReason: "stop", processingMs: 4,
             firstOutputMs: 1, residentBytes: 100, processPeakResidentBytes: 200, mlxPeakBytes: 100,
             loadAverage: [1])))
@@ -55,7 +56,8 @@ import XCTest
 
 final class PromptCoordinatorTests: XCTestCase {
   @MainActor private func setup(
-    _ mode: TestPromptRunner.Mode, installedModels: [PromptModelID] = [.qwen352b4bit]
+    _ mode: TestPromptRunner.Mode, installedModels: [PromptModelID] = [.qwen352b4bit],
+    prepareLibrary: ((WorkbenchModel) throws -> Void)? = nil
   ) throws -> (
     URL, WorkbenchModel, ImagePromptCoordinator, TestPromptRunner
   ) {
@@ -67,6 +69,7 @@ final class PromptCoordinatorTests: XCTestCase {
     XCTAssertTrue(model.attempt {
       try XCTUnwrap(model.store).importCopy(from: source)
     })
+    try prepareLibrary?(model)
     let data = Data("TEST fixture, not weights".utf8)
     let file = PromptModelFile(
       name: "model.safetensors", size: Int64(data.count),
@@ -227,6 +230,66 @@ final class PromptCoordinatorTests: XCTestCase {
     XCTAssertEqual(model.filteredItems(in: .images).map(\.id), [renamed.id])
   }
 
+  @MainActor func testVideoImportPersistsContentNameAndSearchableMetadataWithoutReplacingManualTags() async throws {
+    let editedTags = ["手工标签", "片段", "参考", "创意", "存档", "收藏", "草稿"]
+    for manualTags in [nil, editedTags] as [[String]?] {
+      let (root, model, coordinator, runner) = try setup(.complete)
+      defer {
+        coordinator.shutdown()
+        try? FileManager.default.removeItem(at: root)
+      }
+      let video = root.appendingPathComponent("视频原名.mov")
+      try await TestVideo.write(to: video)
+      runner.resultText = """
+        名称：灰阶明暗过渡.mp4
+        中文：一段前半灰暗、后半逐渐明亮的测试视频。
+        English prompt: A test video with a dark first half and a bright second half.
+        Tags: 灰阶、由暗到亮
+        """
+      let imported = try XCTUnwrap(model.saveImportedFile(video)?.item)
+      let id = imported.id
+      XCTAssertEqual(imported.title, video.lastPathComponent)
+      XCTAssertEqual(imported.videoNamePending, true)
+      if let manualTags {
+        runner.beforeResult = { [weak coordinator] in
+          try XCTUnwrap(coordinator).saveEditedTags(manualTags, for: id, expected: nil)
+        }
+      }
+
+      let until = ContinuousClock.now.advanced(by: .seconds(5))
+      while coordinator.savedImageDescriptions[id] == nil && ContinuousClock.now < until {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      try await finish(coordinator)
+
+      let request = try XCTUnwrap(runner.requests.first)
+      let input = try XCTUnwrap(request.images.first)
+      XCTAssertEqual(runner.requests.count, 1)
+      XCTAssertEqual(request.purpose, .imageMetadata)
+      XCTAssertEqual(request.images.map(\.id), [id.uuidString])
+      XCTAssertEqual(input.additionalVideoFramePaths?.count, 3)
+      XCTAssertTrue(request.instruction(for: input).contains("视频"))
+      XCTAssertTrue(request.instruction(for: input).contains("名称："))
+      let renamed = try XCTUnwrap(model.items.first { $0.id == id })
+      XCTAssertEqual(renamed.title, "灰阶明暗过渡.mov")
+      XCTAssertEqual(renamed.originalVideoTitle, video.lastPathComponent)
+      XCTAssertEqual(renamed.videoNamePending, false)
+      XCTAssertEqual(renamed.filename, imported.filename)
+      let reopenedShelf = try ShelfStore(root: try XCTUnwrap(model.store?.root), createIfMissing: false)
+      XCTAssertEqual(reopenedShelf.items.first { $0.id == id }, renamed)
+
+      let reopened = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+      XCTAssertEqual(reopened.tagsByImage[id], manualTags ?? ["灰阶", "由暗到亮"])
+      XCTAssertTrue(reopened.descriptionsByImage[id]?.contains("后半逐渐明亮") == true)
+      XCTAssertEqual(reopened.titlesByImage[id], "灰阶明暗过渡")
+      for query in [renamed.title, video.lastPathComponent, "后半逐渐明亮"] {
+        model.shelfQuery = query
+        XCTAssertEqual(model.filteredItems(in: .videos, imageTags: reopened.tagsByImage,
+          imageDescriptions: reopened.descriptionsByImage).map(\.id), [id])
+      }
+    }
+  }
+
   @MainActor func testImportRemainsQueuedAcrossReopeningUntilModelIsInstalled() async throws {
     let (root, model, coordinator, runner) = try setup(.complete, installedModels: [])
     defer {
@@ -236,11 +299,51 @@ final class PromptCoordinatorTests: XCTestCase {
     let newImage = root.appendingPathComponent("TEST-offline.png")
     try TestRaster.writePNG(to: newImage, variant: 1)
     XCTAssertTrue(model.importFile(newImage, title: "离线导入"))
+    let newVideo = root.appendingPathComponent("离线视频.mov")
+    try await TestVideo.write(to: newVideo)
+    let video = try XCTUnwrap(model.saveImportedFile(newVideo)?.item)
     let reopened = WorkbenchModel(root: model.root)
     XCTAssertEqual(reopened.items.filter { $0.autoDescribeImage == true }.map(\.title), ["离线导入"])
+    let reopenedVideo = try XCTUnwrap(reopened.items.first { $0.id == video.id })
+    XCTAssertEqual(reopenedVideo.title, newVideo.lastPathComponent)
+    XCTAssertEqual(reopenedVideo.videoNamePending, true)
     try await finish(coordinator)
     XCTAssertTrue(runner.requests.isEmpty)
     XCTAssertTrue(coordinator.savedImageDescriptions.isEmpty)
+  }
+
+  @MainActor func testPendingVideoTitleReplaysFromSavedMetadataOnStartup() async throws {
+    let fixtures = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: fixtures) }
+    let movie = fixtures.appendingPathComponent("视频原名.mov")
+    try await TestVideo.write(to: movie)
+    var importedID: UUID?
+
+    let (root, model, coordinator, runner) = try setup(.complete, installedModels: []) { model in
+      let video = try XCTUnwrap(model.saveImportedFile(movie)?.item)
+      XCTAssertEqual(video.videoNamePending, true)
+      importedID = video.id
+      let metadata = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+      try metadata.merge([video.id: ["灰阶"]], descriptions: [video.id: "暗部逐渐亮起。"],
+        titles: [video.id: "灰阶明暗过渡"], eligibleIDs: [video.id], existingFiles: nil)
+    }
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+
+    let id = try XCTUnwrap(importedID)
+    let until = ContinuousClock.now.advanced(by: .seconds(5))
+    while model.items.first(where: { $0.id == id })?.videoNamePending == true && ContinuousClock.now < until {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let reopened = try ShelfStore(root: try XCTUnwrap(model.store?.root), createIfMissing: false)
+    let renamed = try XCTUnwrap(reopened.items.first { $0.id == id })
+    XCTAssertEqual(renamed.title, "灰阶明暗过渡.mov")
+    XCTAssertEqual(renamed.originalVideoTitle, movie.lastPathComponent)
+    XCTAssertEqual(renamed.videoNamePending, false)
+    XCTAssertTrue(runner.requests.isEmpty)
   }
 
   @MainActor func testPinnedDescriptionsUseOnePassAndPersistWithoutRenamingImage() async throws {
@@ -310,6 +413,212 @@ final class PromptCoordinatorTests: XCTestCase {
     model.shelfQuery = "暖黄 插画"
     XCTAssertEqual(model.filteredItems(in: .images, imageTags: coordinator.imageTags,
       requiredTag: "插画").map(\.id), [item.id])
+  }
+
+  @MainActor func testGalleryRegenerationReplacesSavedInformationForOnlyTheSelectedImage() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let item = try XCTUnwrap(model.items.first)
+    let source = try XCTUnwrap(model.url(for: item))
+    let siblingSource = root.appendingPathComponent("TEST-sibling.png")
+    try TestRaster.writePNG(to: siblingSource, variant: 1)
+    XCTAssertTrue(model.attempt {
+      try XCTUnwrap(model.store).importCopy(from: siblingSource, title: "其他图片")
+    })
+    let sibling = try XCTUnwrap(model.items.first { $0.id != item.id })
+    coordinator.describeGalleryImages([item.id, sibling.id])
+    try await finish(coordinator)
+    coordinator.present(item)
+    coordinator.draft = "原来的手工描述"
+    coordinator.saveDraft()
+    try coordinator.saveEditedTags(["旧标签"], for: item.id, expected: coordinator.imageTags[item.id])
+    coordinator.dismiss()
+    XCTAssertTrue(model.pin(item))
+    let previous = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+    runner.requests.removeAll()
+
+    coordinator.regenerateGalleryAsset(item.id)
+    XCTAssertTrue(coordinator.isRegeneratingAsset(item.id))
+    coordinator.regenerateGalleryAsset(sibling.id)
+    try await finish(coordinator)
+
+    XCTAssertEqual(runner.requests.count, 1)
+    XCTAssertEqual(runner.requests.first?.images.map(\.id), [item.id.uuidString])
+    XCTAssertFalse(coordinator.isRegeneratingAsset(item.id))
+    let stored = try XCTUnwrap(model.items.first { $0.id == item.id })
+    XCTAssertEqual(stored.title, "暖黄底上的蓝色玻璃圆形.png")
+    XCTAssertEqual(stored.id, item.id)
+    XCTAssertEqual(model.url(for: stored), source)
+    XCTAssertEqual(model.pinnedImages.first?.title, stored.title)
+    XCTAssertEqual(model.items.first { $0.id == sibling.id }, sibling)
+    let reopened = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+    XCTAssertEqual(reopened.tagsByImage[item.id], ["插画", "平面几何", "圆角玻璃", "反光", "暖黄"])
+    XCTAssertTrue(reopened.descriptionsByImage[item.id]?.contains("蓝色圆形") == true)
+    XCTAssertEqual(reopened.tagsByImage[sibling.id], previous.tagsByImage[sibling.id])
+    XCTAssertEqual(reopened.descriptionsByImage[sibling.id], previous.descriptionsByImage[sibling.id])
+    let reopenedShelf = try ShelfStore(root: try XCTUnwrap(model.store?.root), createIfMissing: false)
+    XCTAssertEqual(reopenedShelf.items.first { $0.id == item.id }, stored)
+  }
+
+  @MainActor func testGalleryRegenerationRenamesAnExistingVideoAndReplacesItsMetadata() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let sibling = try XCTUnwrap(model.items.first)
+    try coordinator.saveEditedTags(["其他标签"], for: sibling.id, expected: nil)
+    let video = root.appendingPathComponent("视频原名.mov")
+    try await TestVideo.write(to: video)
+    XCTAssertTrue(model.attempt {
+      try XCTUnwrap(model.store).importCopy(from: video)
+    })
+    let item = try XCTUnwrap(model.items.first { $0.title == video.lastPathComponent })
+    let storedFile = try XCTUnwrap(model.url(for: item))
+    XCTAssertNil(item.autoDescribeVideo)
+
+    runner.resultText = "名称：原来的视频名称\n中文：原来的视频描述。\n标签：原标签"
+    coordinator.regenerateGalleryAsset(item.id)
+    try await finish(coordinator)
+    XCTAssertEqual(coordinator.savedImageDescriptions[item.id], "原来的视频描述。")
+    runner.requests.removeAll()
+    runner.resultText = "名称：暗灰过渡短片.mp4\n中文：画面从灰暗逐渐变亮。\n标签：灰阶、光线变化"
+    runner.beforeResult = { [weak runner] in
+      let request = try XCTUnwrap(runner?.requests.last)
+      let input = try XCTUnwrap(request.images.first)
+      XCTAssertTrue(request.instruction(for: input).contains("名称："))
+      let extraPaths = try XCTUnwrap(input.additionalVideoFramePaths)
+      XCTAssertEqual(extraPaths.count, 3)
+      for path in [input.path] + extraPaths {
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+      }
+    }
+    coordinator.regenerateGalleryAsset(item.id)
+    XCTAssertTrue(coordinator.isRegeneratingAsset(item.id))
+    try await finish(coordinator)
+
+    XCTAssertEqual(runner.requests.map { $0.images.map(\.id) }, [[item.id.uuidString]])
+    XCTAssertEqual(runner.requests.first?.purpose, .videoMetadata)
+    XCTAssertFalse(coordinator.isRegeneratingAsset(item.id))
+    XCTAssertNil(model.error)
+    let renamed = try XCTUnwrap(model.items.first { $0.id == item.id })
+    XCTAssertEqual(renamed.title, "暗灰过渡短片.mov")
+    XCTAssertEqual(renamed.originalVideoTitle, video.lastPathComponent)
+    XCTAssertEqual(renamed.filename, item.filename)
+    XCTAssertEqual(model.url(for: renamed), storedFile)
+    XCTAssertEqual(try Data(contentsOf: storedFile), try Data(contentsOf: video))
+    XCTAssertEqual(model.items.first { $0.id == sibling.id }, sibling)
+    let reopenedShelf = try ShelfStore(root: try XCTUnwrap(model.store?.root), createIfMissing: false)
+    XCTAssertEqual(reopenedShelf.items.first { $0.id == item.id }, renamed)
+    for query in ["暗灰过渡短片", video.lastPathComponent] {
+      model.shelfQuery = query
+      XCTAssertEqual(model.filteredItems(in: .videos).map(\.id), [item.id])
+    }
+    let reopened = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+    XCTAssertEqual(reopened.tagsByImage[item.id], ["灰阶", "光线变化"])
+    XCTAssertEqual(reopened.descriptionsByImage[item.id], "画面从灰暗逐渐变亮。")
+    XCTAssertEqual(reopened.titlesByImage[item.id], "暗灰过渡短片")
+    XCTAssertEqual(reopened.tagsByImage[sibling.id], ["其他标签"])
+    XCTAssertNil(reopened.descriptionsByImage[sibling.id])
+  }
+
+  @MainActor func testGalleryRegenerationWithIncompleteOutputKeepsSavedInformation() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let item = try XCTUnwrap(model.items.first)
+    coordinator.describeGalleryImages([item.id])
+    try await finish(coordinator)
+    let before = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+    runner.resultText = "名称：新生成的名称\n中文：新生成的图片描述。"
+
+    coordinator.regenerateGalleryAsset(item.id)
+    try await finish(coordinator)
+
+    XCTAssertNotNil(model.error)
+    XCTAssertEqual(model.items.first, item)
+    let after = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+    XCTAssertEqual(after.tagsByImage, before.tagsByImage)
+    XCTAssertEqual(after.descriptionsByImage, before.descriptionsByImage)
+    XCTAssertEqual(after.titlesByImage, before.titlesByImage)
+  }
+
+  @MainActor func testRegenerationRollsBackImageMetadataWhenWritingTitleFails() throws {
+    let (root, model, coordinator, _) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let id = try XCTUnwrap(model.items.first?.id)
+    let store = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+    try store.merge([id: ["原标签"]], descriptions: [id: "原描述"],
+      titles: [id: "原始名称"], eligibleIDs: [id], existingFiles: [id])
+
+    XCTAssertThrowsError(try store.replaceGeneratedMetadata(
+      tags: ["新标签"], description: "新描述", title: "新名称", for: id,
+      expectedTags: ["原标签"], expectedDescription: "原描述"
+    ) { throw CocoaError(.fileWriteNoPermission) })
+
+    let reopened = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+    XCTAssertEqual(store.tagsByImage[id], ["原标签"])
+    XCTAssertEqual(reopened.tagsByImage[id], ["原标签"])
+    XCTAssertEqual(reopened.descriptionsByImage[id], "原描述")
+    XCTAssertEqual(reopened.titlesByImage[id], "原始名称")
+  }
+
+  @MainActor func testGalleryRegenerationPreservesTagsEditedWhileInferenceRuns() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let item = try XCTUnwrap(model.items.first)
+    runner.beforeResult = { [weak coordinator] in
+      try coordinator?.saveEditedTags(["手工标签"], for: item.id, expected: nil)
+    }
+
+    coordinator.regenerateGalleryAsset(item.id)
+    try await finish(coordinator)
+
+    XCTAssertNotNil(model.error)
+    XCTAssertEqual(model.items.first, item)
+    XCTAssertEqual(coordinator.imageTags[item.id], ["手工标签"])
+    XCTAssertNil(coordinator.savedImageDescriptions[item.id])
+  }
+
+  @MainActor func testVideoRegenerationKeepsSavedNameAndDescriptionWhenTagsChangeDuringInference() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let video = root.appendingPathComponent("视频原名.mov")
+    try await TestVideo.write(to: video)
+    let item = try XCTUnwrap(model.saveImportedFile(video, editedCopy: true)?.item)
+    runner.resultText = "名称：原来的视频名称\n中文：原来的视频描述。\n标签：原标签"
+    coordinator.regenerateGalleryAsset(item.id)
+    try await finish(coordinator)
+    let original = try XCTUnwrap(model.items.first { $0.id == item.id })
+    XCTAssertEqual(original.title, "原来的视频名称.mov")
+
+    runner.resultText = "名称：暗灰过渡短片\n中文：画面从灰暗逐渐变亮。\n标签：灰阶、光线变化"
+    runner.beforeResult = { [weak coordinator] in
+      try XCTUnwrap(coordinator).saveEditedTags(["手工标签"], for: item.id, expected: ["原标签"])
+    }
+    coordinator.regenerateGalleryAsset(item.id)
+    try await finish(coordinator)
+
+    XCTAssertNotNil(model.error)
+    XCTAssertEqual(model.items.first { $0.id == item.id }, original)
+    let reopened = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
+    XCTAssertEqual(reopened.tagsByImage[item.id], ["手工标签"])
+    XCTAssertEqual(reopened.descriptionsByImage[item.id], "原来的视频描述。")
+    XCTAssertEqual(reopened.titlesByImage[item.id], "原来的视频名称")
   }
 
   @MainActor func testSourceReplacedDuringInferenceDoesNotGetOldTags() async throws {

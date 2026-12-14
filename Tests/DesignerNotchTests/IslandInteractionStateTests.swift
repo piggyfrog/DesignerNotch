@@ -3,12 +3,16 @@ import XCTest
 @testable import DesignerNotch
 
 final class IslandInteractionStateTests: XCTestCase {
-  func testEmptyFoldedHoverRevealsOnlyIconsAndHidesImmediatelyOnExit() {
+  func testEmptyFoldedHoverRevealsOnlyIconsUntilTheExitDeadline() {
     var state = IslandInteractionState()
     state.pointerEntered()
     XCTAssertEqual(state.mode, .closed)
     XCTAssertTrue(state.toolbarShown)
     state.pointerExited(at: 10)
+    XCTAssertEqual(state.exitDeadline, 10.15)
+    XCTAssertFalse(state.advance(to: 10.149))
+    XCTAssertTrue(state.toolbarShown)
+    XCTAssertTrue(state.advance(to: 10.15))
     XCTAssertFalse(state.toolbarShown)
     XCTAssertNil(state.exitDeadline)
     XCTAssertFalse(state.needsIdleTransition)
@@ -22,14 +26,14 @@ final class IslandInteractionStateTests: XCTestCase {
     XCTAssertEqual(state.mode, .strip)
     XCTAssertTrue(state.toolbarShown)
     state.pointerExited(at: 10)
-    state.pointerExited(at: 11)
-    XCTAssertEqual(state.exitDeadline, 11.5)
-    XCTAssertFalse(state.advance(to: 11.499))
+    state.pointerExited(at: 10.1)
+    XCTAssertEqual(state.exitDeadline, 10.15)
+    XCTAssertFalse(state.advance(to: 10.149))
     state.pointerEntered()
     XCTAssertFalse(state.advance(to: 12))
     XCTAssertEqual(state.mode, .strip)
     state.pointerExited(at: 20)
-    XCTAssertTrue(state.advance(to: 21.5))
+    XCTAssertTrue(state.advance(to: 20.15))
     XCTAssertEqual(state.mode, .closed)
     XCTAssertFalse(state.toolbarShown)
     XCTAssertTrue(state.hasImages)
@@ -41,7 +45,7 @@ final class IslandInteractionStateTests: XCTestCase {
     XCTAssertEqual(state.mode, .strip)
     state.imageAdded(hasImages: true)
     state.pointerExited(at: 0)
-    XCTAssertTrue(state.advance(to: 1.5))
+    XCTAssertTrue(state.advance(to: 0.15))
     XCTAssertEqual(state.mode, .closed)
     XCTAssertFalse(state.toolbarShown)
     XCTAssertTrue(state.hasImages)
@@ -54,8 +58,8 @@ final class IslandInteractionStateTests: XCTestCase {
       var state = IslandInteractionState(hasImages: images)
       state.openMain()
       state.pointerExited(at: 20)
-      XCTAssertFalse(state.advance(to: 21.499))
-      XCTAssertTrue(state.advance(to: 21.5))
+      XCTAssertFalse(state.advance(to: 20.149))
+      XCTAssertTrue(state.advance(to: 20.15))
       XCTAssertEqual(state.mode, .closed)
       XCTAssertFalse(state.toolbarShown)
       XCTAssertFalse(state.needsIdleTransition)
@@ -107,7 +111,7 @@ final class IslandInteractionStateTests: XCTestCase {
     XCTAssertFalse(state.showsStripActions)
     state.cameraSingleClick()
     state.pointerExited(at: 0)
-    XCTAssertTrue(state.advance(to: 1.5))
+    XCTAssertTrue(state.advance(to: 0.15))
     XCTAssertFalse(state.showsStripActions)
   }
 
@@ -132,7 +136,7 @@ final class IslandInteractionStateTests: XCTestCase {
     var state = IslandInteractionState()
     state.dragEntered()
     state.pointerExited(at: 0)
-    XCTAssertTrue(state.advance(to: 1.5))
+    XCTAssertTrue(state.advance(to: 0.15))
     XCTAssertEqual(state.mode, .closed)
     state.pointerEntered()
     XCTAssertEqual(state.mode, .closed)
@@ -171,7 +175,8 @@ final class IslandInteractionStateTests: XCTestCase {
     state.pointerExited(at: 0.1)
     state.pointerEntered()
     state.pointerExited(at: 0.8)
-    XCTAssertTrue(state.advance(to: 2.3))
+    XCTAssertFalse(state.advance(to: 0.949))
+    XCTAssertTrue(state.advance(to: 0.8 + IslandInteractionState.exitDelay))
   }
 
   func testSettleAndRestoreRespectDisplayedStrip() {
@@ -188,7 +193,7 @@ final class IslandInteractionStateTests: XCTestCase {
     XCTAssertTrue(state.toolbarShown)
     state.hasImages = false
     state.pointerExited(at: 5)
-    XCTAssertTrue(state.advance(to: 6.5))
+    XCTAssertTrue(state.advance(to: 5.15))
     XCTAssertEqual(state.mode, .closed)
   }
 }

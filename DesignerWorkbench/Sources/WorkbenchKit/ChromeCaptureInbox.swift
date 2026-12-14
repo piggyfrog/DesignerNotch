@@ -2,7 +2,7 @@ import Foundation
 import IslandCore
 
 enum ChromeCaptureError: LocalizedError {
-  case protocolError, tooLarge, unsupported, stale, appMissing, timeout, busy
+  case protocolError, tooLarge, unsupported, stale, appMissing, timeout, busy, dropTimeout
 
   var errorDescription: String? {
     switch self {
@@ -13,6 +13,7 @@ enum ChromeCaptureError: LocalizedError {
     case .appMissing: "请安装并打开支持 Chrome 收藏的设计岛。"
     case .timeout: "设计岛未返回保存结果，请先检查灵感库。"
     case .busy: "有多项收藏正在处理，请稍后重试。"
+    case .dropTimeout: "未在设计岛刘海处放下素材。"
     }
   }
 }
@@ -26,13 +27,24 @@ struct ChromeCaptureRequest: Codable, Sendable {
   let referer: URL?
   let mime: String?
   let byteCount: Int?
+  var audioByteCount: Int? = nil
+  var folderID: UUID? = nil
+  var tags: [String]? = nil
+  var pinAfterNotchDrop: Bool? = nil
   var sourceURL: URL? { referer.flatMap(ShelfImageOrigin.webURL) ?? source.flatMap(ShelfImageOrigin.webURL) }
+}
+
+struct ChromeFolderChoice: Codable, Sendable {
+  let id: UUID
+  let name: String
 }
 
 struct ChromeCaptureReply: Codable, Sendable {
   let ok: Bool
   var title: String?
   var error: String?
+  var warning: String?
+  var folders: [ChromeFolderChoice]?
 
   static func failure(_ error: any Error) -> Self {
     .init(ok: false, error: String(error.localizedDescription.prefix(350)))

@@ -241,6 +241,66 @@ final class NotchLayoutTests: XCTestCase {
     XCTAssertEqual(layout.frame(expanded: true).midX, -960)
     XCTAssertEqual(layout.frame(expanded: true).maxY, 1024)
   }
+  func testVirtualNotchMatchesHardwareBelowTheExternalMenuBar() {
+    let hardwareDisplay = NotchLayout(
+      screen: CGRect(x: 0, y: 0, width: 1512, height: 982),
+      visible: CGRect(x: 0, y: 25, width: 1512, height: 919),
+      safeTop: 38, hardwareWidth: 188)
+    let external = NotchLayout(
+      screen: CGRect(x: -1920, y: 180, width: 1920, height: 1080),
+      visible: CGRect(x: -1920, y: 230, width: 1920, height: 1006), safeTop: 0, hardwareWidth: 0,
+      backingScale: 2, virtualNotchSize: hardwareDisplay.toggleHandleFrame.size)
+    let handle = external.toggleHandleFrame
+    let toolbar = external.toolbarContainerFrame
+    XCTAssertFalse(external.hasNotch)
+    XCTAssertTrue(external.hasNotchRegion)
+    XCTAssertEqual(handle, CGRect(x: -1054, y: 1198, width: 188, height: 38))
+    XCTAssertEqual(external.notchWidth, hardwareDisplay.hardwareWidth)
+    XCTAssertEqual(external.notchHeight, hardwareDisplay.safeTop)
+    XCTAssertEqual(external.topInset, 0)
+    XCTAssertEqual(external.recoveryBandHeight, 0)
+    XCTAssertEqual(toolbar.maxY, external.visible.maxY)
+    XCTAssertEqual(toolbar.minY, handle.minY)
+    XCTAssertEqual(external.outlinePaintFrame.maxY, external.visible.maxY)
+    XCTAssertFalse(external.toolbarContainsControl(at: CGPoint(x: handle.midX, y: handle.midY)))
+    XCTAssertEqual(external.primaryActionFrame(left: true).maxX, handle.minX)
+    XCTAssertEqual(external.primaryActionFrame(left: false).minX, handle.maxX)
+
+    let closed = IslandVisualState(
+      layout: external, presentation: .compact, pinnedCount: 12, toolbarShown: false, actionsShown: false)
+    let open = IslandVisualState(
+      layout: external, presentation: .pinnedStrip, pinnedCount: 12, toolbarShown: true, actionsShown: false)
+    XCTAssertEqual(closed.outline.header, handle)
+    XCTAssertEqual(open.outline.cameraFrame, handle)
+    XCTAssertEqual(open.pinStripFrame(in: external, pinnedCount: 12).maxY, handle.minY)
+    let path = open.outline.path(relativeTo: .zero)
+    XCTAssertFalse(path.contains(CGPoint(x: handle.midX, y: handle.maxY + 0.25)))
+    XCTAssertTrue(path.contains(CGPoint(x: open.bodyCanvas.minX + 20, y: handle.minY - 0.25)))
+  }
+
+  func testVirtualNotchLeavesRoomForWingsOnNarrowDisplays() {
+    for width: CGFloat in [12, 140] {
+      let screen = CGRect(x: -260, y: -380, width: width, height: 260)
+      let visible = CGRect(x: screen.minX, y: screen.minY, width: width, height: 236)
+      var layout = NotchLayout(screen: screen, visible: visible, safeTop: 0, hardwareWidth: 0,
+        virtualNotchSize: CGSize(width: 188, height: 38))
+      let handle = layout.toggleHandleFrame
+      XCTAssertTrue(visible.contains(handle))
+      XCTAssertEqual(handle.midX, screen.midX)
+      XCTAssertLessThan(handle.width, screen.width)
+      for left in [true, false] {
+        let wing = layout.primaryActionFrame(left: left)
+        XCTAssertGreaterThan(wing.width, 0)
+        XCTAssertTrue(visible.contains(wing))
+        XCTAssertEqual(left ? wing.maxX : wing.minX, left ? handle.minX : handle.maxX)
+      }
+
+      layout.virtualNotchSize = CGSize(width: CGFloat.infinity, height: 32)
+      XCTAssertFalse(layout.hasNotchRegion)
+      XCTAssertEqual(layout.toggleHandleFrame.height, NotchLayout.recoveryBand)
+    }
+  }
+
   func testSmallScreenFitsWithinAvailableWidth() {
     let layout = NotchLayout(
       screen: CGRect(x: 100, y: 200, width: 500, height: 500),

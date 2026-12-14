@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>设计岛网页收藏</title>
+<link rel="stylesheet" href="popup.css">
+<main>
+  <div id="commands">
+    <button type="button" id="pick">点选图片或视频</button>
+    <button type="button" id="crop">截取可见图片</button>
+    <button type="button" id="batch">批量收藏本页素材</button>
+    <button type="button" id="importPinterest" hidden>导入本页 Pinterest 图片到灵感库</button>
+    <button type="button" id="importLocalHLS">本地导入 AES-128 视频</button>
+  </div>
+  <section id="batchReview" aria-label="选择素材" hidden>
+    <header>
+      <button type="button" id="batchBack">返回</button>
+      <p id="batchCount" aria-live="polite"></p>
+      <button type="button" id="batchSelectAll">全选</button>
+    </header>
+    <ul id="batchList" aria-label="可收藏素材"></ul>
+    <p id="batchEmpty" hidden></p>
+    <button type="button" id="batchConfirm" disabled>添加选中素材</button>
+  </section>
+  <p id="notice" role="status" hidden></p>
+</main>
+<script type="module" src="popup.js"></script>
+</html>

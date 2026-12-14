@@ -1,15 +1,55 @@
 {
   "manifest_version": 3,
   "name": "设计岛 · 网页收藏",
-  "description": "用右键或拖拽把网页图片和视频文件收藏到 Mac 上的设计岛灵感库。",
-  "version": "0.1.0",
+  "description": "把网页图片拖到 Mac 刘海的设计岛，或用右键、点选和批量收藏保存素材。支持 Pinterest 图片直接入库。",
+  "version": "0.3.6",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs900KbXpNL3VBdOBa+i2OjhzzdZ/NBrlfdRlfIZ82Y9oNDPkA7IBQaRVzRD/epH0lxt+gNmXtYBXZXjIO8UVAgDYYC9LO0H+RFHMfmirjlPU7kgAIMxbo48Z+tVQr/nGOVtNs7GEexvxs2LnlpS8klWibPgvlc8V0EpvSJKR2aFmarOVDm5dYjp3vLm0u+EXQFbvdRBImER2t/7yGQv1kPgWDXXA48H/BvAKr//7IRKW3ek2yxUzRnVs9AlSAT4WrVkR+k1gNJjRscSTMGczTUYl3wsY/x57zZO/N3MORm6DQQqxH0yIzIf2AYL0hb9W2gbA6UD14xjC+G+3zTrfEwIDAQAB",
-  "permissions": ["activeTab", "scripting", "contextMenus", "nativeMessaging"],
-  "background": { "service_worker": "background.js", "type": "module" },
-  "action": {
-    "default_title": "设计岛 · 开启或关闭本页拖拽收藏",
-    "default_icon": { "16": "icons/16.png", "48": "icons/48.png" }
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "contextMenus",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
   },
-  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" }
+  "action": {
+    "default_title": "设计岛 · 网页收藏",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png"
+    },
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "port-rpc.js",
+        "browser-media.js",
+        "protection.js",
+        "capture-transfer.js",
+        "vendor/mux-mp4.min.js",
+        "hls.js",
+        "dash.js",
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true
+    }
+  ],
+  "host_permissions": [
+    "https://i.pinimg.com/*"
+  ]
 }

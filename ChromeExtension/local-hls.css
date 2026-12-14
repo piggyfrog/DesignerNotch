@@ -1,0 +1,37 @@
+:root {
+  color-scheme: dark;
+  background: #18151f;
+  color: #f1edf8;
+  font: 15px -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; padding: 72px 20px 30px; }
+main {
+  max-width: 490px;
+  margin-inline: auto;
+  padding: 26px;
+  border-radius: 14px;
+  background: #211e2b;
+}
+h1 { font-size: 21px; margin: 0 0 12px; }
+p { color: #cbc2d9; line-height: 1.5; margin: 0; }
+form, label { display: grid; }
+form { margin-top: 24px; gap: 16px; }
+label { gap: 8px; }
+input, select, button { width: 100%; font: inherit; min-height: 34px; }
+input, select { color: inherit; }
+input::file-selector-button, select, button {
+  border: 0;
+  border-radius: 6px;
+  background: #352f42;
+  color: inherit;
+  padding: 6px 10px;
+}
+button { justify-self: start; width: auto; min-height: 36px; }
+button:enabled { background: #54416f; cursor: pointer; }
+button:enabled:hover { background: #675184; }
+button:disabled, select:disabled { color: #aaa0b6; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline-color: #baabf5; }
+#status { margin-top: 14px; overflow-wrap: anywhere; }
+#status:empty { display: none; }

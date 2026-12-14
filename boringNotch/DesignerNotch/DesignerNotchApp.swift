@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import IslandCore
+import QuartzCore
 import SwiftUI
 import WorkbenchKit
 
@@ -171,6 +172,8 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   @Published private(set) var expandedToolbarLayout: NotchLayout?
   private var visualTarget: IslandVisualState
   private var motionTask: Task<Void, Never>?
+  private var hoverMotionLink: CADisplayLink?
+  private var isAnimating: Bool { motionTask != nil || hoverMotionLink != nil }
   private var outlinePanel: BoringNotchWindow?
   private var outlineView: IslandOutlineView?
   private var requestedOutlineFrame: CGRect?
@@ -196,7 +199,10 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   var canToggleVisibility: Bool {
     isConcealed ? !locked && !session.isScreenInteracting : canConceal
   }
-  private var togglePanel: BoringNotchWindow?
+  private var displays: NotchDisplaySet
+  private var activeDisplayID: CGDirectDisplayID?
+  private var togglePanels: [CGDirectDisplayID: BoringNotchWindow] = [:]
+  private var activeTogglePanel: BoringNotchWindow? { activeDisplayID.flatMap { togglePanels[$0] } }
   private var colorHistoryPanel: BoringNotchWindow?
   private var captureFeedbackPanel: NSPanel?
   private var colorHistoryTask: Task<Void, Never>?
@@ -207,36 +213,20 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     (presentation == .pinnedStrip || interaction.compactPinsVisible) && canConceal && !isConcealed
   }
 
-  private static func initialScreen() -> NSScreen? {
-    NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main
-      ?? NSScreen.screens.first
-  }
-  private static func makeLayout(_ screen: NSScreen?) -> NotchLayout {
-    guard let screen else {
-      return NotchLayout(
-        screen: CGRect(x: 0, y: 0, width: 1440, height: 900),
-        visible: CGRect(x: 0, y: 0, width: 1440, height: 875), safeTop: 0, hardwareWidth: 0)
-    }
-    let gap: CGFloat
-    if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-      gap = max(0, right.minX - left.maxX)
-    } else {
-      gap = 0
-    }
-    return NotchLayout(
-      screen: screen.frame, visible: screen.visibleFrame, safeTop: screen.safeAreaInsets.top,
-      hardwareWidth: gap,
-      hardwareMidX: screen.auxiliaryTopLeftArea.flatMap { left in
-        screen.auxiliaryTopRightArea.map { (left.maxX + $0.minX) / 2 }
-      }, backingScale: screen.backingScaleFactor)
-  }
   init(session: WorkbenchSession) {
-    let initialLayout = Self.makeLayout(Self.initialScreen())
+    let configuration = NotchDisplaySet.current()
+    displays = configuration
+    let preferred = configuration.preferredDisplay(retaining: nil)
+    activeDisplayID = preferred?.id
+    let initialLayout = preferred?.layout ?? NotchLayout(
+      screen: CGRect(x: 0, y: 0, width: 1440, height: 900),
+      visible: CGRect(x: 0, y: 0, width: 1440, height: 875), safeTop: 0, hardwareWidth: 0)
     self.session = session
     interaction = IslandInteractionState(hasImages: session.pinnedImageCount > 0)
     layout = initialLayout
     let folded = IslandVisualState(layout: initialLayout, presentation: .compact,
-      pinnedCount: session.pinnedImageCount, toolbarShown: false, actionsShown: false)
+      pinnedCount: session.pinnedImageCount, toolbarShown: false, actionsShown: false,
+      showsBlackEntry: preferred?.showsBlackNotch == true)
     visual = folded
     visualTarget = folded
     super.init(
@@ -260,6 +250,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       rootView: DesignerNotchRoot(panel: self, session: session))
     hosting.workbenchSession = session
     hosting.pinsDroppedImages = true
+    hosting.acceptsChromeNotchDrag = true
     hosting.didAcceptPromise = { [weak self] in self?.revealForDrop() }
     hosting.didEnterExternalDrag = { [weak self] in self?.revealForDrop() }
     contentView = hosting
@@ -273,29 +264,13 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
         rootView: NotchUnifiedToolbar(panel: self, session: session))
       wingHosting.workbenchSession = session
       wingHosting.pinsDroppedImages = true
+      wingHosting.acceptsChromeNotchDrag = true
       wingHosting.didAcceptPromise = { [weak self] in self?.revealForDrop() }
       wingHosting.didEnterExternalDrag = { [weak self] in self?.revealForDrop() }
       wing.contentView = wingHosting
       toolbarPanels.append(wing)
     }
-    let trigger = BoringNotchWindow(
-      contentRect: initialLayout.toggleHandleFrame,
-      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    WorkbenchAppearance.apply(to: trigger)
-    trigger.title = "刘海控制"
-    let handle = NotchToggleHandle { [weak self] in self?.toggleFullyFolded() ?? false }
-    handle.usesHardwareRegion = initialLayout.hasNotch
-    handle.hoverChanged = { [weak self] in self?.hover($0) }
-    handle.canSingleClick = { [weak self] in self?.canToggleStripActions == true }
-    handle.singleClick = { [weak self] in self?.toggleStripActions() == true }
-    handle.musicCard = { [weak self] in self?.openMusicCard() ?? false }
-    handle.workbenchSession = session
-    handle.dropEntered = { [weak self] in
-      self?.restoreVisibility()
-      self?.revealForDrop()
-    }
-    trigger.contentView = handle
-    togglePanel = trigger
+    refreshTogglePanels()
     for left in [true, false] {
       let tools = BoringNotchWindow(
         contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
@@ -391,7 +366,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
         self.interaction.cancelExit()
         if value {
           self.closeCaptureFeedback()
-          (self.togglePanel?.contentView as? NotchToggleHandle)?.cancelPendingClick()
+          self.cancelToggleClicks()
         }
         // Capture completion returns to the previous presentation, without expanding it.
         self.updateFrame(animated: false)
@@ -399,6 +374,118 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     }.store(in: &subscriptions)
   }
   override var canBecomeKey: Bool { expanded }
+
+  private func refreshTogglePanels() {
+    let connected = Set(displays.displays.map(\.id))
+    for id in togglePanels.keys.filter({ !connected.contains($0) }) {
+      if let panel = togglePanels.removeValue(forKey: id) {
+        (panel.contentView as? NotchToggleHandle)?.cancelPendingClick()
+        panel.orderOut(nil)
+      }
+    }
+
+    for display in displays.displays {
+      let panel = togglePanels[display.id] ?? makeTogglePanel(for: display)
+      let frame = display.layout.toggleHandleFrame
+      if panel.frame != frame { panel.setFrame(frame, display: true) }
+      panel.title = display.showsBlackNotch ? "设计岛入口" : "刘海控制"
+      (panel.contentView as? NotchToggleHandle)?.showsBlackNotch = display.showsBlackNotch
+      togglePanels[display.id] = panel
+    }
+  }
+
+  private func makeTogglePanel(for display: NotchDisplay) -> BoringNotchWindow {
+    let id = display.id
+    let trigger = BoringNotchWindow(
+      contentRect: display.layout.toggleHandleFrame,
+      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    WorkbenchAppearance.apply(to: trigger)
+    trigger.identifier = NSUserInterfaceItemIdentifier("designer-notch-entry-\(id)")
+    trigger.hidesOnDeactivate = false
+    let handle = NotchToggleHandle { [weak self] in
+      guard let self, self.selectDisplay(id) else { return false }
+      if self.isVirtualDisplay(id), self.presentation == .pinnedStrip, self.canConceal {
+        self.expand(pinned: false)
+        return true
+      }
+      return self.toggleFullyFolded()
+    }
+    handle.hoverChanged = { [weak self] hovering in
+      guard let self else { return }
+      if hovering {
+        guard self.selectDisplay(id) else { return }
+      } else if self.activeDisplayID != id {
+        return
+      }
+      self.hover(hovering)
+    }
+    handle.canSingleClick = { [weak self] in
+      guard let self else { return false }
+      return self.canToggleStripActions || self.canOpenVirtualStrip(id)
+    }
+    handle.singleClick = { [weak self] in
+      guard let self, self.selectDisplay(id) else { return false }
+      if self.canOpenVirtualStrip(id) {
+        self.togglePinStrip()
+        return true
+      }
+      return self.toggleStripActions()
+    }
+    handle.musicCard = { [weak self] in
+      guard let self, self.selectDisplay(id) else { return false }
+      return self.openMusicCard()
+    }
+    handle.workbenchSession = session
+    handle.dropEntered = { [weak self] in
+      guard let self, self.selectDisplay(id) else { return }
+      self.restoreVisibility()
+      self.revealForDrop()
+    }
+    trigger.contentView = handle
+    return trigger
+  }
+
+  private func isVirtualDisplay(_ id: CGDirectDisplayID) -> Bool {
+    displays.displays.first(where: { $0.id == id })?.layout.hasNotch == false
+  }
+
+  private func canOpenVirtualStrip(_ id: CGDirectDisplayID) -> Bool {
+    isVirtualDisplay(id) && canConceal && !isConcealed && interaction.mode == .closed
+  }
+
+  @discardableResult private func selectDisplay(_ id: CGDirectDisplayID) -> Bool {
+    if activeDisplayID == id { return true }
+    guard canConceal, !menuTracking,
+      let display = displays.displays.first(where: { $0.id == id })
+    else { return false }
+    cancelToggleClicks()
+    hoverTask?.cancel()
+    hoverTask = nil
+    if interaction.waitsForPointerExit {
+      interaction.pointerExited(at: ProcessInfo.processInfo.systemUptime)
+    }
+    interaction.cancelExit()
+    hideColorHistory()
+    activeDisplayID = id
+    layout = display.layout
+    layout.showsRecentColor = !session.recentColors.isEmpty
+    updateFrame(animated: false)
+    return true
+  }
+
+  private func cancelToggleClicks() {
+    for panel in togglePanels.values {
+      (panel.contentView as? NotchToggleHandle)?.cancelPendingClick()
+    }
+  }
+
+  private func updateToggleVisibility() {
+    let visible = !locked && !session.isScreenInteracting && visibility.hasTrigger
+    for panel in togglePanels.values where panel.isVisible != visible {
+      if visible { panel.orderFrontRegardless() } else { panel.orderOut(nil) }
+    }
+  }
+
   func show() {
     guard !locked else { return }
     music.start()
@@ -417,7 +504,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       NSApp.activate(ignoringOtherApps: true)
       if isVisible { makeKey() }
     }
-    togglePanel?.orderFrontRegardless()
+    activeTogglePanel?.orderFrontRegardless()
   }
   func openEmbeddedTerminal() {
     guard !locked, !session.isScreenInteracting, !session.isPresentingDialog, !session.isImporting
@@ -461,7 +548,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   }
   func foldFromToolbar() {
     guard canConceal, interaction.foldFromToolbar() else { return }
-    (togglePanel?.contentView as? NotchToggleHandle)?.cancelPendingClick()
+    cancelToggleClicks()
     hoverTask?.cancel()
     hoverTask = nil
     hideColorHistory()
@@ -477,7 +564,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       hoverTask?.cancel(); hoverTask = nil
       interaction.dragEntered()
       updateFrame(animated: false)
-    } else if motionTask != nil {
+    } else if isAnimating {
       // An external drag should land on a stable target even if it arrives during hover reveal.
       updateFrame(animated: false)
     }
@@ -549,7 +636,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       !menuTracking, !isInsideIsland(point),
       interaction.closeOnOutsideClick()
     else { return }
-    (togglePanel?.contentView as? NotchToggleHandle)?.cancelPendingClick()
+    cancelToggleClicks()
     hoverTask?.cancel(); hoverTask = nil
     hideColorHistory()
     updateFrame(animated: true)
@@ -597,14 +684,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     guard !session.isDraggingPinnedImage else { return }
     // Crossing between the island's windows does not start the exit timer.
     guard !pointerInsideIsland, !pointerInMusicToolsHoverRegion else { return }
-    let immediate = interaction.mode == .closed
     interaction.pointerExited(at: ProcessInfo.processInfo.systemUptime)
-    if immediate {
-      hoverTask?.cancel(); hoverTask = nil
-      hideColorHistory()
-      updateFrame(animated: true)
-      return
-    }
     guard hoverTask == nil, let deadline = interaction.exitDeadline else { return }
     hoverRevision &+= 1
     let revision = hoverRevision
@@ -616,12 +696,12 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       guard !Task.isCancelled, !self.locked, !self.isConcealed, !self.menuTracking,
         !self.session.isScreenInteracting, !self.session.isPresentingDialog,
         !self.session.isImporting, !self.session.isDraggingPinnedImage,
-        !self.pointerInsideIsland, NSEvent.pressedMouseButtons == 0
+        !self.pointerInsideIsland, !self.pointerInMusicToolsHoverRegion, NSEvent.pressedMouseButtons == 0
       else { self.interaction.cancelExit(); return }
       if self.interaction.advance(to: ProcessInfo.processInfo.systemUptime) {
         self.hideColorHistory()
-        WorkbenchInteractionLog.record("island-idle-1.5s images=\(self.interaction.hasImages)")
-        self.updateFrame(animated: true)
+        WorkbenchInteractionLog.record("island-hover-retracted images=\(self.interaction.hasImages)")
+        self.updateFrame(animated: true, hoverRetraction: true)
       }
     }
   }
@@ -635,8 +715,8 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
 
   private func isInsideIsland(_ point: CGPoint) -> Bool {
     if session.pinStripAccessoryContains(point) { return true }
-    let windows: [NSWindow] = [self] + [togglePanel, colorHistoryPanel].compactMap { $0 }
-      + stripActionPanels
+    if displayEntry(at: point) != nil { return true }
+    let windows: [NSWindow] = [self] + [colorHistoryPanel].compactMap { $0 } + stripActionPanels
     if windows.contains(where: {
       $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(point)
     }) { return true }
@@ -645,11 +725,22 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       $0.isVisible && !$0.ignoresMouseEvents && visual.outline.header.contains(point)
     })
   }
+
+  private func displayEntry(at point: CGPoint) -> CGDirectDisplayID? {
+    togglePanels.first {
+      $0.value.isVisible && !$0.value.ignoresMouseEvents && $0.value.frame.contains(point)
+    }?.key
+  }
+
   private func reconcilePointer() {
     revealClipboardOfferIfNeeded()
     guard !locked, !isConcealed, !session.isScreenInteracting,
       !session.isPresentingDialog, !session.isImporting, !menuTracking,
       !session.isDraggingPinnedImage, NSEvent.pressedMouseButtons == 0 else { return }
+    if let id = displayEntry(at: NSEvent.mouseLocation), id != activeDisplayID, selectDisplay(id) {
+      hover(true)
+      return
+    }
     if pointerInsideIsland || pointerInMusicToolsHoverRegion {
       let needsReveal = !interaction.toolbarShown || interaction.exitDeadline != nil
         || (compactMusicShown && !pinStripVisible)
@@ -732,15 +823,16 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
     localMouseMonitor = nil
     globalMouseMonitor = nil
-    (togglePanel?.contentView as? NotchToggleHandle)?.cancelPendingClick()
+    cancelToggleClicks()
     hideColorHistory()
     hoverTask?.cancel(); hoverTask = nil
     hideAnimatedWindows()
-    togglePanel?.orderOut(nil)
+    updateToggleVisibility()
   }
   func hideForLock() {
     displayGeneration = UUID()
     locked = true
+    cancelToggleClicks()
     music.stop()
     closeCaptureFeedback()
     hideColorHistory()
@@ -749,7 +841,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     session.cancelColorSample()
     session.cancelScreenshot()
     hideAnimatedWindows()
-    togglePanel?.orderOut(nil)
+    updateToggleVisibility()
   }
   func restoreAfterLock() {
     displayGeneration = UUID()
@@ -767,14 +859,20 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   @objc private func menuEnded() {
     menuTracking = false
     let pointer = NSEvent.mouseLocation
-    if !frame.contains(pointer) && !toolbarPanels.contains(where: { $0.frame.contains(pointer) }) {
+    if !isInsideIsland(pointer) {
       hover(false)
     }
   }
   @objc private func screenChanged() {
     hideColorHistory()
-    layout = Self.makeLayout(Self.initialScreen())
-    layout.showsRecentColor = !session.recentColors.isEmpty
+    displays = NotchDisplaySet.current()
+    let display = displays.preferredDisplay(retaining: activeDisplayID)
+    activeDisplayID = display?.id
+    if let display {
+      layout = display.layout
+      layout.showsRecentColor = !session.recentColors.isEmpty
+    }
+    refreshTogglePanels()
     updateFrame(animated: false)
   }
   @objc private func displayAccessibilityChanged() {
@@ -813,11 +911,11 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   func visualWingWidth(left: Bool) -> CGFloat {
     let header = visual.outline.header
     let hardware = layout.toggleHandleFrame
-    if !layout.hasNotch { return header.width / 2 }
+    if !layout.hasNotchRegion { return header.width / 2 }
     return max(0, left ? hardware.minX - header.minX : header.maxX - hardware.maxX)
   }
 
-  private func updateFrame(animated: Bool) {
+  private func updateFrame(animated: Bool, hoverRetraction: Bool = false) {
     var updated = layout
     updated.terminalExpanded = expanded && session.selectedTab == 3
     updated.expandedPinStrip = expanded
@@ -828,43 +926,34 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       || compactMusicShown
     updated.showsPausedMusicWithPins = presentation == .pinnedStrip && music.state.playback == .paused
     updated.musicCommandFailed = music.commandFailed
-    updated.alignsWithMenuBar = compactMusicShown
+    updated.alignsWithMenuBar = presentation.usesMenuBarSeam
     layout = updated
     if expanded { expandedToolbarLayout = updated }
 
     // The image strip owns its drop area, including when the terminal is selected.
     (contentView as? PromiseAwareHostingView<DesignerNotchRoot>)?.workbenchSession =
       expanded && session.selectedTab != 3 ? session : nil
-    let suspended = locked || isConcealed || session.isScreenInteracting
+    let suspended = locked || isConcealed || session.isScreenInteracting || activeDisplayID == nil
     music.setDetailsVisible(musicCardShown && !suspended, includesLyrics: compactMusicShown)
     if !interaction.toolbarShown || suspended { hideColorHistory() }
-    if let togglePanel {
-      if togglePanel.frame != layout.toggleHandleFrame {
-        togglePanel.setFrame(layout.toggleHandleFrame, display: true)
-      }
-      (togglePanel.contentView as? NotchToggleHandle)?.usesHardwareRegion = layout.hasNotch
-      if !locked && !session.isScreenInteracting && visibility.hasTrigger {
-        togglePanel.orderFrontRegardless()
-      } else {
-        togglePanel.orderOut(nil)
-      }
-    }
+    updateToggleVisibility()
     if suspended {
       hideAnimatedWindows()
       return
     }
 
+    let showsBlackEntry = displays.displays.first { $0.id == activeDisplayID }?.showsBlackNotch == true
     let target = IslandVisualState(layout: updated, presentation: presentation,
       pinnedCount: session.pinnedImageCount, toolbarShown: interaction.toolbarShown,
       actionsShown: interaction.showsStripActions,
       idleMusicShown: music.state.showsActivity && !interaction.waitsForPointerExit,
-      compactPinsVisible: interaction.compactPinsVisible)
+      compactPinsVisible: interaction.compactPinsVisible, showsBlackEntry: showsBlackEntry)
     let closing = target.toolbarOpacity == 0 && target.stripOpacity == 0
     let canAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
       && (closing || (!session.isImporting && NSEvent.pressedMouseButtons == 0))
-    if target == visualTarget && motionTask != nil && animated { return }
-    motionTask?.cancel()
-    motionTask = nil
+    if target == visualTarget && isAnimating && animated { return }
+    let followsDisplay = hoverRetraction || hoverMotionLink != nil
+    cancelMotion()
     visualTarget = target
 
     // Dismissed controls stop receiving clicks at the start of the motion, not at its last frame.
@@ -877,22 +966,60 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       return
     }
 
-    let duration = start.duration(to: target)
-    let time = ProcessInfo.processInfo.systemUptime
-    motionTask = Task { @MainActor [weak self] in
-      while !Task.isCancelled {
-        guard let self else { return }
-        let elapsed = ProcessInfo.processInfo.systemUptime - time
-        let progress = IslandVisualState.easedProgress(elapsed, duration: duration)
-        if elapsed >= duration {
-          self.motionTask = nil
-          self.applyVisual(target)
-          return
-        }
-        self.applyVisual(start.interpolated(to: target, progress: progress))
+    let duration = start.duration(to: target, hoverRetraction: hoverRetraction)
+    let startedAt = CACurrentMediaTime()
+    let renderFrame: @MainActor (CFTimeInterval) -> Bool = { [weak self] timestamp in
+      guard let self else { return false }
+      let elapsed = timestamp - startedAt
+      if elapsed >= duration {
+        self.motionTask = nil
+        self.hoverMotionLink = nil
+        self.applyVisual(target)
+        return false
+      }
+      let progress = IslandVisualState.easedProgress(elapsed, duration: duration)
+      self.applyVisual(start.interpolated(to: target, progress: progress))
+      return true
+    }
+
+    if followsDisplay, let screen = activeTogglePanel?.screen {
+      // The entry stays on the active display while the animated body is resized and hidden.
+      let driver = HoverMotionFrames(renderFrame: renderFrame)
+      let link = screen.displayLink(target: driver, selector: #selector(HoverMotionFrames.update(_:)))
+      let maximumRate = Float(screen.maximumFramesPerSecond)
+      if maximumRate > 0 {
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maximumRate),
+          maximum: maximumRate, preferred: maximumRate)
+      }
+      hoverMotionLink = link
+      link.add(to: .main, forMode: .common)
+      return
+    }
+
+    motionTask = Task { @MainActor in
+      while !Task.isCancelled && renderFrame(CACurrentMediaTime()) {
         do { try await Task.sleep(for: .milliseconds(11)) } catch { return }
       }
     }
+  }
+
+  private final class HoverMotionFrames: NSObject {
+    private let renderFrame: @MainActor (CFTimeInterval) -> Bool
+
+    init(renderFrame: @escaping @MainActor (CFTimeInterval) -> Bool) {
+      self.renderFrame = renderFrame
+    }
+
+    @MainActor @objc func update(_ link: CADisplayLink) {
+      if !renderFrame(link.targetTimestamp) { link.invalidate() }
+    }
+  }
+
+  private func cancelMotion() {
+    motionTask?.cancel()
+    motionTask = nil
+    hoverMotionLink?.invalidate()
+    hoverMotionLink = nil
   }
 
   private func applyVisual(_ value: IslandVisualState) {
@@ -900,6 +1027,9 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     if !expanded && value.extraToolbarOpacity == 0 { expandedToolbarLayout = nil }
     let outlineVisible = value.toolbarOpacity > 0 || value.stripOpacity > 0
     if outlineVisible, let outlinePanel, let outlineView {
+      // Fade the nearly coincident paint before hiding the window so the shared edge
+      // doesn't darken from antialiasing twice as the shapes come together.
+      outlinePanel.alphaValue = min(1, (1 - value.outline.blackEntryBlend) / 0.05)
       let canvas = layout.outlinePaintFrame
       if requestedOutlineFrame != canvas {
         outlinePanel.setFrame(canvas, display: false)
@@ -952,14 +1082,13 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       ? PinStripAccessoryPolicy.frame(strip: stripArea, screen: layout.screen,
         avoiding: value.actionsOpacity > 0 ? [frames[1]] : []) : nil
     session.configurePinStripAccessory(frame: accessoryFrame, level: level.rawValue + 2)
-    if togglePanel?.isVisible == true { togglePanel?.orderFrontRegardless() }
+    if activeTogglePanel?.isVisible == true { activeTogglePanel?.orderFrontRegardless() }
     if colorHistoryPanel?.isVisible == true { colorHistoryPanel?.orderFrontRegardless() }
   }
 
   private func hideAnimatedWindows() {
     session.configurePinStripAccessory(frame: nil, level: level.rawValue + 2)
-    motionTask?.cancel()
-    motionTask = nil
+    cancelMotion()
     // Reappearing after capture or a display lock uses the current logical state directly.
     orderOut(nil)
     outlinePanel?.orderOut(nil)
@@ -1035,11 +1164,6 @@ private struct DesignerNotchRoot: View {
       .accessibilityHidden(!panel.pinStripVisible)
     }
     .foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .overlay {
-      if dropTargeted {
-        Rectangle().strokeBorder(.purple, lineWidth: 1).allowsHitTesting(false)
-      }
-    }
     .clipShape(IslandOutlineSlice(outline: panel.visual.outline, canvas: panel.visual.bodyCanvas))
     .onChange(of: dropTargeted) { _, targeted in if targeted { panel.revealForDrop() } }
     .onDrop(

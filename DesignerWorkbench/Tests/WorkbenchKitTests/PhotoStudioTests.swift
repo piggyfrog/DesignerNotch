@@ -84,6 +84,112 @@ import XCTest
     XCTAssertFalse(edited.item.needsImageContentTitle)
   }
 
+  func testRotationAndFlipApplyBeforeTheCrop() async throws {
+    let source = try bitmap(width: 80, height: 40) {
+      $0.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+      $0.fill(CGRect(x: 0, y: 0, width: 80, height: 20))
+      $0.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+      $0.fill(CGRect(x: 0, y: 20, width: 80, height: 20))
+    }
+    var edits = PhotoStudioEdits()
+    edits.quarterTurns = 1
+    edits.flipHorizontal = true
+    edits.crop = CGRect(x: 0, y: 0, width: 0.5, height: 1)
+
+    let renderer = PhotoStudioRenderer()
+    let preview = try await renderer.preview(source, edits: edits)
+    XCTAssertEqual(edits.orientedSize(CGSize(width: 80, height: 40)), CGSize(width: 40, height: 80))
+    XCTAssertEqual(CGSize(width: preview.width, height: preview.height), CGSize(width: 20, height: 80))
+    let color = try pixel(in: preview, x: 10, y: 40)
+    XCTAssertGreaterThan(color[0], 250)
+    XCTAssertLessThan(color[2], 5)
+
+    edits.straighten = 15
+    let level = try await renderer.preview(source, edits: edits.withoutCrop)
+    XCTAssertEqual(CGSize(width: level.width, height: level.height), CGSize(width: 40, height: 80))
+    XCTAssertEqual(try pixel(in: level, x: 0, y: 0)[3], 255)
+    XCTAssertEqual(try pixel(in: level, x: 39, y: 79)[3], 255)
+  }
+
+  func testWhiteBalanceAndHighlightsRespondInBothDirections() async throws {
+    let source = try bitmap(width: 64, height: 64) {
+      $0.setFillColor(red: 0.7, green: 0.7, blue: 0.7, alpha: 1)
+      $0.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+    }
+    let renderer = PhotoStudioRenderer()
+    let neutral = try pixel(in: source, x: 32, y: 32)
+    var edits = PhotoStudioEdits()
+    edits.temperature = 70
+    let warm = try await renderer.preview(source, edits: edits)
+    let warmPixel = try pixel(in: warm, x: 32, y: 32)
+    XCTAssertGreaterThan(warmPixel[0], warmPixel[2] + 10)
+    edits.temperature = -70
+    let cool = try await renderer.preview(source, edits: edits)
+    let coolPixel = try pixel(in: cool, x: 32, y: 32)
+    XCTAssertGreaterThan(coolPixel[2], coolPixel[0] + 10)
+
+    edits.temperature = 0
+    edits.tint = 75
+    let pink = try await renderer.preview(source, edits: edits)
+    let pinkPixel = try pixel(in: pink, x: 32, y: 32)
+    XCTAssertGreaterThan(min(pinkPixel[0], pinkPixel[2]), pinkPixel[1] + 5)
+
+    edits.tint = 0
+    edits.highlights = 100
+    let raised = try await renderer.preview(source, edits: edits)
+    XCTAssertGreaterThan(try pixel(in: raised, x: 32, y: 32)[1], neutral[1] + 8)
+    edits.highlights = -100
+    let recovered = try await renderer.preview(source, edits: edits)
+    XCTAssertLessThan(try pixel(in: recovered, x: 32, y: 32)[1], neutral[1] - 8)
+  }
+
+  func testTextureAndVignetteChangePixelsWithoutChangingAlpha() async throws {
+    let source = try bitmap(width: 80, height: 60) {
+      $0.setFillColor(red: 0.45, green: 0.45, blue: 0.45, alpha: 0.5)
+      $0.fill(CGRect(x: 0, y: 0, width: 80, height: 60))
+      $0.setBlendMode(.copy)
+      $0.setFillColor(red: 0.7, green: 0.7, blue: 0.7, alpha: 0.5)
+      $0.fill(CGRect(x: 0, y: 0, width: 40, height: 60))
+    }
+    let renderer = PhotoStudioRenderer()
+    var edits = PhotoStudioEdits()
+    edits.texture = -100
+    let softer = try await renderer.preview(source, edits: edits)
+    let nearEdge = try pixel(in: source, x: 41, y: 30)
+    let softPixel = try pixel(in: softer, x: 41, y: 30)
+    XCTAssertGreaterThan(softPixel[1], nearEdge[1] + 3)
+    XCTAssertEqual(Double(softPixel[3]), Double(nearEdge[3]), accuracy: 1)
+
+    edits.texture = 0
+    let corner = try pixel(in: source, x: 76, y: 3)
+    edits.vignette = -80
+    let darkEdges = try await renderer.preview(source, edits: edits)
+    let darkPixel = try pixel(in: darkEdges, x: 76, y: 3)
+    XCTAssertLessThan(darkPixel[1], corner[1] - 8)
+    XCTAssertEqual(Double(darkPixel[3]), Double(corner[3]), accuracy: 1)
+    edits.vignette = 80
+    let lightEdges = try await renderer.preview(source, edits: edits)
+    XCTAssertGreaterThan(try pixel(in: lightEdges, x: 76, y: 3)[1], corner[1] + 8)
+  }
+
+  private func bitmap(width: Int, height: Int, paint: (CGContext) -> Void) throws -> CGImage {
+    let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    paint(context)
+    return try XCTUnwrap(context.makeImage())
+  }
+
+  private func pixel(in image: CGImage, x: Int, y: Int) throws -> [Int] {
+    let sample = try XCTUnwrap(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+    let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+      bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+    return (0..<4).map { Int(bytes[$0]) }
+  }
+
   private func temporaryFolder() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)

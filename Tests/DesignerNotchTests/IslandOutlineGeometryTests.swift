@@ -1,8 +1,36 @@
 import XCTest
+import IslandCore
 
 @testable import DesignerNotch
 
 final class IslandOutlineGeometryTests: XCTestCase {
+  func testPinnedStripMeetsTheMenuBarAndKeepsEvenThumbnailInsets() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let presentation = NotchPresentation.pinnedStrip
+    for menuBarHeight: CGFloat in [32, 34] {
+      let visible = CGRect(x: 0, y: 24, width: screen.width, height: screen.height - 24 - menuBarHeight)
+      var layout = NotchLayout(screen: screen, visible: visible, safeTop: 32, hardwareWidth: 185)
+      layout.alignsWithMenuBar = presentation.usesMenuBarSeam
+
+      let state = IslandVisualState(layout: layout, presentation: presentation, pinnedCount: 12,
+        toolbarShown: true, actionsShown: false)
+      let strip = state.pinStripFrame(in: layout, pinnedCount: 12)
+      let inset = (strip.height - PinnedStripMetrics.thumbnail) / 2
+      let thumbnailTop = strip.maxY - inset
+      let thumbnailBottom = strip.minY + inset
+      let path = state.outline.path(relativeTo: .zero)
+
+      XCTAssertEqual(state.outline.header.minY, visible.maxY)
+      XCTAssertEqual(strip.maxY, visible.maxY)
+      XCTAssertEqual(visible.maxY - thumbnailTop, PinnedStripMetrics.inset)
+      XCTAssertEqual(thumbnailBottom - state.outline.body.minY, PinnedStripMetrics.inset)
+      for x in [strip.minX + 24, strip.maxX - 24] {
+        XCTAssertTrue(path.contains(CGPoint(x: x, y: visible.maxY - 0.25)))
+        XCTAssertFalse(path.contains(CGPoint(x: x, y: visible.maxY + 0.25)))
+      }
+    }
+  }
+
   func testCompactMusicUsesTheMenuBarEdgeWhenItDiffersFromTheNotchInset() {
     let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
     let visible = CGRect(x: 0, y: 24, width: screen.width, height: screen.height - 24 - 34)
@@ -112,6 +140,41 @@ final class IslandOutlineGeometryTests: XCTestCase {
         for x in [hardware.minX - 0.25, hardware.maxX + 0.25] {
           XCTAssertTrue(path.contains(CGPoint(x: x, y: hardware.minY + 0.25)))
           XCTAssertFalse(path.contains(CGPoint(x: x, y: hardware.minY - 0.25)))
+        }
+      }
+    }
+  }
+
+  func testClosingOutlineMeetsThePermanentBlackEntryWithOrWithoutPins() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let visible = CGRect(x: 0, y: 0, width: screen.width, height: screen.height - 34)
+    let external = NotchLayout(screen: screen, visible: visible, safeTop: 0, hardwareWidth: 0,
+      virtualNotchSize: CGSize(width: 185, height: 32))
+    let mirrored = NotchLayout(screen: screen, visible: visible, safeTop: 32, hardwareWidth: 185,
+      backingScale: 2)
+
+    for layout in [external, mirrored] {
+      let frame = layout.toggleHandleFrame
+      let entry = IslandOutlineGeometry.blackEntryPath(in: frame)
+      let folded = IslandVisualState(layout: layout, presentation: .compact, pinnedCount: 0,
+        toolbarShown: false, actionsShown: false, showsBlackEntry: true)
+      XCTAssertEqual(folded.outline.path(relativeTo: .zero), entry)
+
+      for presentation: NotchPresentation in [.compact, .pinnedStrip] {
+        var openLayout = layout
+        openLayout.alignsWithMenuBar = presentation.usesMenuBarSeam
+        let opened = IslandVisualState(layout: openLayout, presentation: presentation, pinnedCount: 12,
+          toolbarShown: true, actionsShown: false, showsBlackEntry: true)
+        let nearEnd = opened.interpolated(to: folded, progress: 0.999)
+        if presentation == .pinnedStrip { XCTAssertGreaterThan(nearEnd.outline.body.height, 0) }
+
+        let path = nearEnd.outline.path(relativeTo: .zero, topBleed: layout.outlineTopBleed)
+        for offset: CGFloat in [1, 2, 4, 6] {
+          for x in [frame.minX + offset, frame.maxX - offset] {
+            let point = CGPoint(x: x, y: frame.minY + offset)
+            XCTAssertEqual(path.contains(point), entry.contains(point),
+              "The lower corner must match before the animated outline disappears")
+          }
         }
       }
     }

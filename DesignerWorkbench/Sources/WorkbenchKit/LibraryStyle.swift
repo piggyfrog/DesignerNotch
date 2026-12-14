@@ -23,9 +23,11 @@ struct LibraryButtonStyle: ButtonStyle {
   var emphasis: Emphasis = .control
   var height: CGFloat = 28
   var padding: CGFloat = 9
+  var cornerRadius: CGFloat = LibraryStyle.corner
 
   func makeBody(configuration: Configuration) -> some View {
-    LibraryButtonFace(configuration: configuration, emphasis: emphasis, height: height, padding: padding)
+    LibraryButtonFace(configuration: configuration, emphasis: emphasis, height: height, padding: padding,
+      cornerRadius: cornerRadius)
   }
 }
 
@@ -36,9 +38,10 @@ private struct LibraryButtonFace: View {
   let emphasis: LibraryButtonStyle.Emphasis
   let height: CGFloat
   let padding: CGFloat
+  let cornerRadius: CGFloat
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: LibraryStyle.corner)
+    let shape = RoundedRectangle(cornerRadius: cornerRadius)
     let active = enabled && (hovered || configuration.isPressed)
     configuration.label
       .font(.subheadline.weight(.medium))

@@ -1,8 +1,8 @@
 # 构建与打包
 
-## 本地编译
+需要 Apple 芯片的 Mac、支持 Swift 6.2 或更新版本的 Xcode、Xcode Metal Toolchain 和 Python 3。推理助手依赖由 [Package.resolved](PromptInferenceWorker/Package.resolved) 锁定，模型权重在应用内按需下载。
 
-需要 Apple 芯片的 Mac、支持 Swift 6.2 或更新版本的 Xcode，以及 Xcode 的 Metal Toolchain。推理助手的依赖版本记录在 [Package.resolved](PromptInferenceWorker/Package.resolved)，模型权重独立下载。
+## 编译与测试
 
 ```sh
 swift build -c release
@@ -11,14 +11,17 @@ swift test --package-path DesignerWorkbench
 DESIGNER_NOTCH_PUBLIC_BUILD=1 scripts/build-designer-app.sh release
 ```
 
-最后一条命令生成 `build/Designer Notch.app`。普通本地开发构建可省略 `DESIGNER_NOTCH_PUBLIC_BUILD`，数据保存在工程里的 `.local-data`。旧的 `boringNotch.xcodeproj` 用于上游应用。
+最后一条命令生成 `build/Designer Notch.app`。公开配置使用标准用户数据目录。省略 `DESIGNER_NOTCH_PUBLIC_BUILD` 可构建开发版，数据保存在工程的 `.local-data` 目录。上游 Xcode 工程对应 Boring Notch 目标。
 
-## 构建发布镜像
+## 制作公开版 DMG
+
+在发行标签对应的干净检出中构建，再运行以下命令。
 
 ```sh
-/bin/zsh scripts/package-public-release.sh 'build/Designer Notch.app' build/release
+DESIGNER_NOTCH_SOURCE_REVISION="$(git rev-parse HEAD)" \
+  /bin/zsh scripts/package-public-release.sh 'build/Designer Notch.app' build/release
 ```
 
-产物包括可读的 DMG 和 SHA-256 校验文件。脚本复制应用包，使用公共应用标识和默认数据目录，移除调试符号并重新做临时签名。它保留可执行文件所需的 Metal 和许可证资源。首个发布包使用同一依赖锁定版本下已验证的推理助手，并对它的 C++ 诊断路径做了去标识处理。
+脚本生成 arm64 DMG 和 SHA-256 校验文件。打包时移除调试符号和开发数据路径，保留 Metal 资源和许可证，将临时签名、推理助手自检结果和 DMG 校验纳入检查。发布时把 DMG、校验文件和对应版本的 Git 标签放在同一个发布页。
 
-公开分发时请把安装包及相同版本源码放在同一个发布页。安装包首次启动路径和系统权限随 macOS 与机器型号而异，工具链与安装说明见 [README](README.md)。
+安装与 macOS 打开说明见 [README](README.md)。

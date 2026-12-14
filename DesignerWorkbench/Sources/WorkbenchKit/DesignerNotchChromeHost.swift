@@ -36,10 +36,11 @@ struct ChromeNativeFraming {
 
 @MainActor public enum DesignerNotchChromeHost {
   private struct Message: Decodable {
-    enum Operation: String, Decodable { case begin, chunk, finish, url }
+    enum Operation: String, Decodable { case begin, beginTracks, chunk, finish, url, folders, awaitDrop }
     let op: Operation
     let request: ChromeCaptureRequest?
     let data: String?
+    let token: UUID?
   }
 
   private final class Transfer {
@@ -70,6 +71,7 @@ struct ChromeNativeFraming {
     let output = FileHandle.standardOutput
     let arguments = CommandLine.arguments
     var transfer: Transfer?
+    var didNotchDrop = false
     defer { transfer?.discard() }
     do {
       guard arguments.count > 1, arguments[1].range(of: "^chrome-extension://[a-p]{32}/?$",
@@ -78,17 +80,35 @@ struct ChromeNativeFraming {
       let executable = URL(fileURLWithPath: arguments[0]).resolvingSymlinksInPath()
       let appURL = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       guard appURL.pathExtension == "app", let app = Bundle(url: appURL) else { throw ChromeCaptureError.appMissing }
-      let inbox = ChromeCaptureInbox(root: WorkbenchSession.dataRoot(bundle: app))
+      let root = WorkbenchSession.dataRoot(bundle: app)
+      let inbox = ChromeCaptureInbox(root: root)
+      let notchDrag = ChromeNotchDrag(root: root)
 
       while let bytes = try ChromeNativeFraming.read(from: input) {
         do {
           let message = try JSONDecoder().decode(Message.self, from: bytes)
           var reply = ChromeCaptureReply(ok: true)
           switch message.op {
-          case .begin:
-            guard transfer == nil, let request = message.request, let size = request.byteCount, size > 0
+          case .awaitDrop:
+            guard transfer == nil, !didNotchDrop, let token = message.token else {
+              throw ChromeCaptureError.protocolError
+            }
+            try await waitForNotchDrop(token, in: notchDrag)
+            didNotchDrop = true
+          case .folders:
+            guard transfer == nil else { throw ChromeCaptureError.protocolError }
+            reply.folders = try InspirationFolders.chromeChoices(root: root)
+          case .begin, .beginTracks:
+            guard transfer == nil, var request = message.request, let size = request.byteCount, size > 0
             else { throw ChromeCaptureError.protocolError }
             guard size <= ChromeCaptureInbox.maximumBytes else { throw ChromeCaptureError.tooLarge }
+            if message.op == .beginTracks {
+              guard request.kind == .video, let audioSize = request.audioByteCount, audioSize > 0, audioSize < size
+              else { throw ChromeCaptureError.protocolError }
+            } else if request.audioByteCount != nil {
+              throw ChromeCaptureError.protocolError
+            }
+            request.pinAfterNotchDrop = didNotchDrop ? true : nil
             let job = try inbox.makeJob()
             do { transfer = try Transfer(job: job, request: request, size: size) }
             catch {
@@ -109,16 +129,19 @@ struct ChromeNativeFraming {
             try completed.job.publish(completed.request)
             transfer = nil
             reply = try await save(completed.job, appURL: appURL)
+            if reply.ok { didNotchDrop = false }
           case .url:
-            guard transfer == nil, let request = message.request, request.byteCount == nil,
+            guard transfer == nil, var request = message.request, request.byteCount == nil, request.audioByteCount == nil,
               request.source.flatMap(ShelfImageOrigin.webURL) != nil
             else { throw ChromeCaptureError.unsupported }
             let job = try inbox.makeJob()
+            request.pinAfterNotchDrop = didNotchDrop ? true : nil
             do { try job.publish(request) } catch {
               try? FileManager.default.removeItem(at: job.directory)
               throw error
             }
             reply = try await save(job, appURL: appURL)
+            if reply.ok { didNotchDrop = false }
           }
           try ChromeNativeFraming.write(reply, to: output)
         } catch {
@@ -132,9 +155,20 @@ struct ChromeNativeFraming {
     }
   }
 
+  private static func waitForNotchDrop(_ token: UUID, in drag: ChromeNotchDrag) async throws {
+    try drag.offer(token)
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: .seconds(65))
+    while clock.now < deadline {
+      if try drag.didDrop(token) { return }
+      try await Task.sleep(for: .milliseconds(120))
+    }
+    throw ChromeCaptureError.dropTimeout
+  }
+
   private static func save(_ job: ChromeCaptureJob, appURL: URL) async throws -> ChromeCaptureReply {
     let workspace = NSWorkspace.shared
-    if !workspace.runningApplications.contains(where: { $0.bundleURL?.resolvingSymlinksInPath() == appURL }) {
+    if !workspace.runningApplications.contains(where: { $0.bundleURL?.resolvingSymlinksInPath().path == appURL.path }) {
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = false
       if let dataRoot = ProcessInfo.processInfo.environment["DESIGNER_ISLAND_DATA_ROOT"] {

@@ -132,6 +132,43 @@ final class NativeDropFlowTests: XCTestCase {
     XCTAssertEqual(model.pendingImports, 0)
   }
 
+  @MainActor func testChromeDragWaitsForNotchAndClaimsTheTicketOnce() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = WorkbenchSession(root: root)
+    let ticket = UUID()
+    let advertised = "<span data-designer-notch-drag=\"\(ticket)\"></span>"
+      + String(repeating: "图", count: BrowserImageDrop.htmlLimit)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    XCTAssertTrue(board.setString(advertised, forType: .init("org.chromium.image-html")))
+    XCTAssertTrue(NativeWorkbenchDrop.canRead(board))
+
+    let drag = ChromeNotchDrag(root: root)
+    try drag.offer(ticket)
+    XCTAssertFalse(NativeWorkbenchDrop.accept(board, session: session, pinImages: false))
+    XCTAssertFalse(try drag.didDrop(ticket))
+    XCTAssertTrue(NativeWorkbenchDrop.accept(board, session: session, pinImages: true, chromeNotchTarget: true))
+    XCTAssertTrue(try drag.didDrop(ticket))
+    XCTAssertFalse(NativeWorkbenchDrop.accept(board, session: session, pinImages: true, chromeNotchTarget: true))
+    XCTAssertThrowsError(try drag.offer(ticket))
+    XCTAssertTrue(session.model.items.isEmpty)
+    XCTAssertTrue(session.model.pinnedImages.isEmpty)
+  }
+
+  @MainActor func testChromeNotchMayClaimBeforeHostConnects() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let drag = ChromeNotchDrag(root: root)
+    let ticket = UUID()
+    try drag.claim(ticket)
+    try drag.offer(ticket)
+    XCTAssertTrue(try drag.didDrop(ticket))
+    XCTAssertNil(ChromeNotchDrag.token(in: Data("<span data-designer-notch-drag='invalid'></span>".utf8)))
+    XCTAssertNil(ChromeNotchDrag.token(in: Data(repeating: 0, count: BrowserImageDrop.htmlLimit + 1)))
+  }
+
   @MainActor func testNotchFileDropPinsCopiedImageAndRetainsOriginal() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

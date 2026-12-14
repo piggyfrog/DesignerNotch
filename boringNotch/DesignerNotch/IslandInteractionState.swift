@@ -7,7 +7,7 @@ enum IslandInteractionMode: Equatable {
 
 /// Display state only: never removes images, pins, drafts or reference records.
 struct IslandInteractionState: Equatable {
-  static let exitDelay: TimeInterval = 1.5
+  static let exitDelay: TimeInterval = 0.15
   static let clipboardRevealDuration: TimeInterval = 4
   private(set) var mode: IslandInteractionMode = .closed
   private(set) var toolbarShown = false
@@ -42,11 +42,7 @@ struct IslandInteractionState: Equatable {
   mutating func pointerExited(at time: TimeInterval) {
     waitsForPointerExit = false
     if mode == .music || (mode == .musicCompact && !compactPinsVisible) { return }
-    if mode == .closed {
-      toolbarShown = false
-      exitDeadline = nil
-      return
-    }
+    guard mode != .closed || toolbarShown else { return }
     if exitDeadline == nil {
       exitDeadline = max(time + Self.exitDelay, clipboardRevealDeadline ?? time)
     }

@@ -277,11 +277,14 @@ import UniformTypeIdentifiers
   ) -> ShelfImportResult? {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    let isImage = ThumbnailLoader.supportedExtensions.contains(url.pathExtension.lowercased())
+    let filenameExtension = url.pathExtension.lowercased()
+    let isImage = ThumbnailLoader.supportedExtensions.contains(filenameExtension)
+    let isVideo = !isImage && UTType(filenameExtension: filenameExtension)?.conforms(to: .movie) == true
     var result: ShelfImportResult?
     let success = attempt {
       result = try requireStore().importCopy(from: url, title: title, autoDescribeImage: isImage,
-        imageOrigin: isImage ? origin : nil, sourceURL: sourceURL, editedCopy: editedCopy)
+        autoDescribeVideo: isVideo && !editedCopy, imageOrigin: isImage ? origin : nil,
+        sourceURL: sourceURL, editedCopy: editedCopy)
     }
     if success && revealShelf {
       selectedTab = 1
@@ -463,8 +466,11 @@ import UniformTypeIdentifiers
           FileManager.default.contentsEqual(atPath: source.path, andPath: copy.path)
         else { throw ImportRecoveryError.conflict }
       } else {
+        let filenameExtension = source.pathExtension.lowercased()
+        let isImage = ThumbnailLoader.supportedExtensions.contains(filenameExtension)
+        let isVideo = !isImage && UTType(filenameExtension: filenameExtension)?.conforms(to: .movie) == true
         try shelf.importCopy(from: source, title: item.title, recoveryID: item.id,
-          autoDescribeImage: ThumbnailLoader.supportedExtensions.contains(source.pathExtension.lowercased()))
+          autoDescribeImage: isImage, autoDescribeVideo: isVideo)
       }
       try recoveryStore.remove(item)
     }
@@ -613,16 +619,21 @@ import UniformTypeIdentifiers
   private func currentShelfItem(_ item: ShelfItem) -> ShelfItem? {
     store?.items.first { $0.id == item.id && $0.filename == item.filename }
   }
-  func applyImageContentTitles(_ titles: [UUID: String]) throws {
+  func applyImageContentTitles(_ titles: [UUID: String], replacingExisting: Bool = false) throws {
     guard !titles.isEmpty else { return }
     let shelf = try requireStore()
-    try shelf.applyImageContentTitles(titles)
+    try shelf.applyImageContentTitles(titles, replacingExisting: replacingExisting)
     guard items != shelf.items else { return }
     items = shelf.items
     if let previewingImage, let current = currentShelfItem(previewingImage), current != previewingImage {
       self.previewingImage = current
     }
     refreshPins()
+  }
+  func applyVideoContentTitle(_ title: String, to item: ShelfItem) throws {
+    let shelf = try requireStore()
+    try shelf.applyVideoContentTitle(title, to: item)
+    if items != shelf.items { items = shelf.items }
   }
   func export(_ item: ShelfItem, move: Bool) {
     presentingDialog = true

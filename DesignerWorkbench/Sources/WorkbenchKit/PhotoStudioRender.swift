@@ -10,13 +10,56 @@ struct PhotoStudioEdits: Equatable, Sendable {
   var contrast = 0.0
   var highlights = 0.0
   var shadows = 0.0
+  var whites = 0.0
+  var blacks = 0.0
+  var curveShadows = 0.0
+  var curveDarks = 0.0
+  var curveLights = 0.0
+  var curveHighlights = 0.0
+  var temperature = 0.0
+  var tint = 0.0
   var hue = 0.0
+  var vibrance = 0.0
   var saturation = 0.0
+  var monochrome = false
+  var colorMixer: [PhotoColorBand: PhotoColorAdjustment] = [:]
+  var texture = 0.0
+  var clarity = 0.0
+  var sharpening = 0.0
+  var noiseReduction = 0.0
+  var vignette = 0.0
+  var quarterTurns = 0
+  var flipHorizontal = false
+  var flipVertical = false
+  var straighten = 0.0
 
-  var colorOnly: Self {
+  var withoutCrop: Self {
     var edits = self
     edits.crop = PhotoCrop.full
     return edits
+  }
+
+  var toneCurvePoints: [CGPoint] {
+    [
+      .zero,
+      CGPoint(x: 0.25, y: 0.25 + (0.12 * curveShadows + 0.06 * curveDarks) / 100),
+      CGPoint(x: 0.50, y: 0.50 + (0.09 * curveDarks + 0.09 * curveLights) / 100),
+      CGPoint(x: 0.75, y: 0.75 + (0.06 * curveLights + 0.12 * curveHighlights) / 100),
+      CGPoint(x: 1, y: 1),
+    ]
+  }
+
+  func orientedSize(_ size: CGSize) -> CGSize {
+    quarterTurns.isMultiple(of: 2) ? size : CGSize(width: size.height, height: size.width)
+  }
+
+  fileprivate var orientation: CGImagePropertyOrientation {
+    switch (quarterTurns % 4 + 4) % 4 {
+    case 1: .right
+    case 2: .down
+    case 3: .left
+    default: .up
+    }
   }
 }
 
@@ -79,10 +122,14 @@ actor PhotoStudioRenderer {
       version: version, frameCount: CGImageSourceGetCount(source))
   }
 
-  func preview(_ source: CGImage, edits: PhotoStudioEdits) throws -> CGImage {
+  func preview(_ source: CGImage, edits: PhotoStudioEdits, referenceSize: CGSize? = nil) throws -> CGImage {
     try Task.checkCancellation()
     let input = CIImage(cgImage: source)
-    return try render(input, edits: edits, colorSpace: rgbSpace(source), flattenAlpha: false)
+    let referenceWidth = referenceSize?.width ?? input.extent.width
+    let referenceHeight = referenceSize?.height ?? input.extent.height
+    let scale = min(input.extent.width / max(1, referenceWidth), input.extent.height / max(1, referenceHeight))
+    return try render(input, edits: edits, colorSpace: rgbSpace(source), flattenAlpha: false,
+      detailScale: scale)
   }
 
   func save(
@@ -159,11 +206,60 @@ actor PhotoStudioRenderer {
   }
 
   private func render(
-    _ input: CIImage, edits: PhotoStudioEdits, colorSpace: CGColorSpace, flattenAlpha: Bool
+    _ input: CIImage, edits: PhotoStudioEdits, colorSpace: CGColorSpace, flattenAlpha: Bool,
+    detailScale: CGFloat = 1
   ) throws -> CGImage {
-    let extent = input.extent
+    var image = transform(input, edits: edits)
+    let extent = image.extent
     let crop = PhotoCrop.pixelRect(edits.crop, size: extent.size)
     let region = crop.offsetBy(dx: extent.minX, dy: extent.minY)
+    image = whiteBalance(image, edits: edits)
+    image = adjustTone(image, edits: edits)
+    image = adjustColor(image, edits: edits)
+    image = adjustDetail(image, edits: edits, scale: detailScale)
+    if edits.vignette != 0 { image = vignette(image, region: region, amount: edits.vignette) }
+    if flattenAlpha {
+      image = image.composited(over: CIImage(color: .white).cropped(to: region))
+    }
+    try Task.checkCancellation()
+    guard let rendered = context.createCGImage(image, from: region, format: .RGBA8, colorSpace: colorSpace)
+    else { throw PhotoStudioError.renderFailed }
+    return rendered
+  }
+
+  private func transform(_ input: CIImage, edits: PhotoStudioEdits) -> CIImage {
+    var image = input.oriented(edits.orientation)
+    if edits.flipHorizontal { image = image.oriented(.upMirrored) }
+    if edits.flipVertical { image = image.oriented(.downMirrored) }
+    let origin = image.extent.origin
+    image = image.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+    guard edits.straighten != 0 else { return image }
+    let extent = image.extent
+    let angle = CGFloat(-edits.straighten * .pi / 180)
+    let cosine = cos(angle)
+    let sine = sin(angle)
+    let aspect = extent.width / extent.height
+    // Scale until the inverse-rotated output frame fits entirely inside the source.
+    let scale = abs(cosine) + abs(sine) * max(aspect, 1 / aspect)
+    let center = CGPoint(x: extent.midX, y: extent.midY)
+    let a = cosine * scale
+    let b = sine * scale
+    let transform = CGAffineTransform(a: a, b: b, c: -b, d: a,
+      tx: center.x - a * center.x + b * center.y,
+      ty: center.y - b * center.x - a * center.y)
+    return image.clampedToExtent().transformed(by: transform).cropped(to: extent)
+  }
+
+  private func whiteBalance(_ image: CIImage, edits: PhotoStudioEdits) -> CIImage {
+    guard edits.temperature != 0 || edits.tint != 0 else { return image }
+    let filter = CIFilter.temperatureAndTint()
+    filter.inputImage = image
+    filter.neutral = CIVector(x: 6500, y: 0)
+    filter.targetNeutral = CIVector(x: 6500 - edits.temperature * 24, y: -edits.tint * 0.45)
+    return filter.outputImage ?? image
+  }
+
+  private func adjustTone(_ input: CIImage, edits: PhotoStudioEdits) -> CIImage {
     var image = input
     if edits.exposure != 0 {
       let filter = CIFilter.exposureAdjust()
@@ -171,12 +267,60 @@ actor PhotoStudioRenderer {
       filter.ev = Float(edits.exposure)
       image = filter.outputImage ?? image
     }
-    if edits.highlights != 0 || edits.shadows != 0 {
+    if edits.highlights < 0 || edits.shadows != 0 {
       let filter = CIFilter.highlightShadowAdjust()
       filter.inputImage = image.clampedToExtent()
-      filter.highlightAmount = Float(1 + edits.highlights / 100)
+      filter.highlightAmount = Float(1 + min(0, edits.highlights / 100))
       filter.shadowAmount = Float(edits.shadows / 100)
-      image = (filter.outputImage ?? image).cropped(to: extent)
+      image = (filter.outputImage ?? image).cropped(to: input.extent)
+    }
+    if edits.highlights > 0 {
+      let strength = edits.highlights / 100
+      image = applyCurve([
+        .zero, CGPoint(x: 0.25, y: 0.25),
+        CGPoint(x: 0.50, y: 0.50 + strength * 0.025),
+        CGPoint(x: 0.75, y: 0.75 + strength * 0.14), CGPoint(x: 1, y: 1),
+      ], to: image)
+    }
+    if edits.contrast != 0 {
+      let filter = CIFilter.colorControls()
+      filter.inputImage = image
+      filter.contrast = Float(1 + edits.contrast / 125)
+      image = filter.outputImage ?? image
+    }
+    if edits.blacks != 0 || edits.whites != 0 {
+      let black = edits.blacks / 100
+      let white = edits.whites / 100
+      let levels = [
+        CGPoint(x: max(0, -black * 0.16), y: max(0, black * 0.16)),
+        CGPoint(x: 0.25, y: 0.25 + black * 0.06),
+        CGPoint(x: 0.50, y: 0.50),
+        CGPoint(x: 0.75, y: 0.75 + white * 0.06),
+        CGPoint(x: 1 - max(0, white * 0.16), y: 1 + min(0, white * 0.16)),
+      ]
+      image = applyCurve(levels, to: image)
+    }
+    if edits.curveShadows != 0 || edits.curveDarks != 0 || edits.curveLights != 0 || edits.curveHighlights != 0 {
+      image = applyCurve(edits.toneCurvePoints, to: image)
+    }
+    return image
+  }
+
+  private func applyCurve(_ points: [CGPoint], to image: CIImage) -> CIImage {
+    let filter = CIFilter.toneCurve()
+    filter.inputImage = image
+    filter.point0 = points[0]
+    filter.point1 = points[1]
+    filter.point2 = points[2]
+    filter.point3 = points[3]
+    filter.point4 = points[4]
+    return filter.outputImage ?? image
+  }
+
+  private func adjustColor(_ input: CIImage, edits: PhotoStudioEdits) -> CIImage {
+    var image = input
+    if !edits.colorMixer.isEmpty {
+      image = PhotoColorMixer.apply(to: image, adjustments: edits.colorMixer)
     }
     if edits.hue != 0 {
       let filter = CIFilter.hueAdjust()
@@ -184,18 +328,87 @@ actor PhotoStudioRenderer {
       filter.angle = Float(edits.hue * .pi / 180)
       image = filter.outputImage ?? image
     }
-    if edits.contrast != 0 || edits.saturation != 0 {
-      let filter = CIFilter.colorControls()
+    if edits.vibrance != 0 && !edits.monochrome {
+      let filter = CIFilter.vibrance()
       filter.inputImage = image
-      filter.contrast = Float(1 + edits.contrast / 125)
-      filter.saturation = Float(1 + edits.saturation / 100)
+      filter.amount = Float(edits.vibrance / 100)
       image = filter.outputImage ?? image
     }
-    if flattenAlpha {
-      image = image.composited(over: CIImage(color: .white).cropped(to: region))
+    if edits.saturation != 0 || edits.monochrome {
+      let filter = CIFilter.colorControls()
+      filter.inputImage = image
+      filter.saturation = edits.monochrome ? 0 : Float(1 + edits.saturation / 100)
+      image = filter.outputImage ?? image
     }
-    guard let rendered = context.createCGImage(image, from: region, format: .RGBA8, colorSpace: colorSpace)
-    else { throw PhotoStudioError.renderFailed }
-    return rendered
+    return image
+  }
+
+  private func adjustDetail(_ input: CIImage, edits: PhotoStudioEdits, scale: CGFloat) -> CIImage {
+    guard edits.noiseReduction > 0 || edits.texture != 0 || edits.clarity != 0 || edits.sharpening > 0
+    else { return input }
+    var image = input
+    let extent = input.extent
+    if edits.noiseReduction > 0 {
+      let filter = CIFilter.noiseReduction()
+      filter.inputImage = image.clampedToExtent()
+      filter.noiseLevel = Float(edits.noiseReduction * 0.00055)
+      filter.sharpness = 0
+      image = (filter.outputImage ?? image).cropped(to: extent)
+    }
+    if edits.texture != 0 {
+      image = localContrast(image, radius: max(0.6, 4 * scale), intensity: edits.texture * 0.008)
+    }
+    if edits.clarity != 0 {
+      let radius = min(extent.width, extent.height) * 0.025
+      image = localContrast(image, radius: max(1, radius), intensity: edits.clarity * 0.007)
+    }
+    if edits.sharpening > 0 {
+      let filter = CIFilter.sharpenLuminance()
+      filter.inputImage = image.clampedToExtent()
+      filter.radius = Float(max(0.5, 1.5 * scale))
+      filter.sharpness = Float(edits.sharpening * 0.015)
+      image = (filter.outputImage ?? image).cropped(to: extent)
+    }
+    return preservingAlpha(of: input, in: image)
+  }
+
+  private func localContrast(_ image: CIImage, radius: CGFloat, intensity: Double) -> CIImage {
+    if intensity < 0 {
+      let blur = CIFilter.gaussianBlur()
+      blur.inputImage = image.clampedToExtent()
+      blur.radius = Float(radius)
+      guard let softened = blur.outputImage?.cropped(to: image.extent) else { return image }
+      let blend = CIFilter.dissolveTransition()
+      blend.inputImage = image
+      blend.targetImage = softened
+      blend.time = Float(-intensity)
+      return blend.outputImage ?? image
+    }
+    let filter = CIFilter.unsharpMask()
+    filter.inputImage = image.clampedToExtent()
+    filter.radius = Float(radius)
+    filter.intensity = Float(intensity)
+    return (filter.outputImage ?? image).cropped(to: image.extent)
+  }
+
+  private func preservingAlpha(of original: CIImage, in image: CIImage) -> CIImage {
+    let opaque = CIFilter.colorMatrix()
+    opaque.inputImage = image
+    opaque.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+    opaque.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+    let blend = CIFilter.blendWithAlphaMask()
+    blend.inputImage = opaque.outputImage
+    blend.backgroundImage = CIImage(color: .clear).cropped(to: original.extent)
+    blend.maskImage = original
+    return blend.outputImage ?? image
+  }
+
+  private func vignette(_ image: CIImage, region: CGRect, amount: Double) -> CIImage {
+    let filter = CIFilter.vignetteEffect()
+    filter.inputImage = image.cropped(to: region)
+    filter.center = CGPoint(x: region.midX, y: region.midY)
+    filter.radius = Float(min(region.width, region.height) * 0.42)
+    filter.intensity = Float(-amount * 0.0035)
+    return filter.outputImage ?? image
   }
 }

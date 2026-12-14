@@ -1,9 +1,16 @@
 import AppKit
 import WorkbenchKit
 
-/// A local window inside the camera reservation; no global event tap or click replay.
+/// The persistent entry for a physical or virtual notch.
 @MainActor final class NotchToggleHandle: NSView {
-  var usesHardwareRegion = false { didSet { needsDisplay = true } }
+  var showsBlackNotch = false {
+    didSet {
+      guard showsBlackNotch != oldValue else { return }
+      setAccessibilityLabel(showsBlackNotch ? "设计岛入口" : "刘海控制")
+      setAccessibilityHelp(showsBlackNotch ? "悬停显示灵感条，双击打开工作台" : "单击显示图钉栏工具")
+      needsDisplay = true
+    }
+  }
   var hoverChanged: ((Bool) -> Void)?
   weak var workbenchSession: WorkbenchSession?
   var dropEntered: (() -> Void)?
@@ -13,7 +20,6 @@ import WorkbenchKit
   var musicCard: (() -> Bool)?
   private var pendingSingleClick: Task<Void, Never>?
   private var down: CGPoint?
-  private var hovering = false
   private var tracking: NSTrackingArea?
   init(toggle: @escaping () -> Bool) {
     self.toggle = toggle
@@ -46,7 +52,8 @@ import WorkbenchKit
   }
   override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
     guard sender.draggingSource == nil, let workbenchSession else { return false }
-    return NativeWorkbenchDrop.accept(sender.draggingPasteboard, session: workbenchSession, pinImages: true)
+    return NativeWorkbenchDrop.accept(sender.draggingPasteboard, session: workbenchSession,
+      pinImages: true, chromeNotchTarget: true)
   }
   override func updateTrackingAreas() {
     if let tracking { removeTrackingArea(tracking) }
@@ -57,13 +64,9 @@ import WorkbenchKit
     super.updateTrackingAreas()
   }
   override func mouseEntered(with event: NSEvent) {
-    hovering = true
-    needsDisplay = true
     hoverChanged?(true)
   }
   override func mouseExited(with event: NSEvent) {
-    hovering = false
-    needsDisplay = true
     hoverChanged?(false)
   }
   override func mouseDown(with event: NSEvent) { down = convert(event.locationInWindow, from: nil) }
@@ -106,21 +109,15 @@ import WorkbenchKit
   @objc private func accessibilityMusic() -> Bool { musicCard?() ?? false }
 
   override func draw(_ dirtyRect: NSRect) {
-    if usesHardwareRegion {
-      // A tiny nonzero alpha keeps native window hit-testing without a visible recovery bar.
-      // Hardware visibility and physical input still need real-device confirmation.
+    if !showsBlackNotch {
+      // A small alpha keeps the physical notch's native hit region active.
       NSColor.black.withAlphaComponent(0.01).setFill()
       bounds.fill()
       return
     }
-    NSColor.black.setFill()
-    NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
-    if hovering {
-      NSColor.white.withAlphaComponent(0.45).setFill()
-      NSBezierPath(
-        roundedRect: CGRect(x: bounds.midX - 14, y: bounds.midY - 1, width: 28, height: 2),
-        xRadius: 1, yRadius: 1
-      ).fill()
-    }
+    guard let context = NSGraphicsContext.current?.cgContext else { return }
+    context.setFillColor(NSColor.black.cgColor)
+    context.addPath(IslandOutlineGeometry.blackEntryPath(in: bounds))
+    context.fillPath()
   }
 }

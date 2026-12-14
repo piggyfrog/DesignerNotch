@@ -63,6 +63,22 @@ final class ShelfGalleryFilterTests: XCTestCase {
     XCTAssertFalse(category.matches(image, query: "摄影 封面", imageTags: tags))
   }
 
+  func testVideoSearchFindsTagsDescriptionsAndSources() throws {
+    let source = try XCTUnwrap(URL(string: "https://example.invalid/movie-source"))
+    let video = ShelfItem(title: "Untitled", filename: "reference.mov", sourceURL: source)
+    let tags = ["Neon", "Rain"]
+    let description = "Reflections on wet pavement."
+
+    XCTAssertTrue(ShelfGalleryCategory.videos.matches(video, query: "rain neon", imageTags: tags))
+    XCTAssertTrue(ShelfGalleryCategory.all.matches(video, query: "", imageTags: tags, requiredTag: "Neon"))
+    XCTAssertTrue(ShelfGalleryCategory.videos.matches(video, query: "wet pavement", legacyDescription: description))
+    XCTAssertTrue(ShelfGalleryCategory.all.matches(video, query: "Find a video with neon reflections",
+      imageTags: tags, legacyDescription: description))
+    XCTAssertFalse(ShelfGalleryCategory.images.matches(video, query: "neon", imageTags: tags))
+    XCTAssertFalse(ShelfGalleryCategory.videos.matches(video, query: "rain", imageTags: tags, requiredTag: "Snow"))
+    XCTAssertTrue(ShelfGalleryCategory.videos.matches(video, query: "movie-source"))
+  }
+
   func testTagFilterMatchesExactCanonicalImageTagsAcrossMixedAssets() {
     let image = ShelfItem(title: "封面参考", filename: "reference.png")
     let legacy = ShelfItem(title: "旧封面", filename: "legacy.png")

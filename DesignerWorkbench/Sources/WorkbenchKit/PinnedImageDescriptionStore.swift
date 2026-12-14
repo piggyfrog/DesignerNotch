@@ -190,6 +190,35 @@ import PromptInferenceProtocol
     try persist(updated)
   }
 
+  func replaceGeneratedMetadata(
+    tags: [String], description: String, title: String, for id: UUID,
+    expectedTags: [String]?, expectedDescription: String?, applyTitle: () throws -> Void
+  ) throws {
+    try checkWritable()
+    guard entries[id].flatMap(Self.tags) == expectedTags,
+      entries[id].flatMap(Self.description) == expectedDescription
+    else { throw CocoaError(.fileWriteFileExists) }
+    guard tags.count <= 6, Self.validTags(tags),
+      let description = Self.cleanDescription(description), let title = ImageContentTitle.clean(title)
+    else { throw CocoaError(.coderInvalidValue) }
+    let previous = entries
+    var updated = entries
+    var entry = updated[id] ?? Entry(text: nil, updated: Date())
+    entry.tags = tags
+    entry.description = description
+    entry.title = title
+    updated[id] = entry
+    try persist(updated)
+    do {
+      try applyTitle()
+    } catch {
+      // Shelf titles and generated metadata use different manifests. Restore the metadata
+      // when the shelf title could not be saved.
+      try persist(previous)
+      throw error
+    }
+  }
+
   private func checkWritable() throws {
     guard readable, writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
     guard try LocalStateIO.readIfPresent(file, maxBytes: Self.byteLimit) == lastData else {

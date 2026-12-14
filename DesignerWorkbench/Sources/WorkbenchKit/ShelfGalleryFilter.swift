@@ -35,8 +35,10 @@ struct ShelfGalleryQuery {
 enum ShelfGalleryCategory: String, CaseIterable {
   case all, images, videos, links, notes, files
 
+  private static let videoQueryWords: Set<String> = ["视频", "短片", "video", "clip"]
   static var visibleCategories: [Self] { allCases.filter(\.isVisible) }
   var isVisible: Bool { self != .links }
+  var supportsTags: Bool { self == .images || self == .videos }
 
   var title: String {
     switch self {
@@ -83,25 +85,27 @@ enum ShelfGalleryCategory: String, CaseIterable {
   ) -> Bool {
     let kind = Self.kind(of: item)
     guard kind.isVisible, self == .all || self == kind else { return false }
-    let tags = kind == .images ? imageTags : []
+    let tags = kind.supportsTags ? imageTags : []
     if let requiredTag, !tags.contains(requiredTag) { return false }
 
     if query.text.isEmpty || item.title.localizedStandardContains(query.text)
       || item.text?.localizedStandardContains(query.text) == true
-      || (kind == .videos && item.sourceURL?.absoluteString.localizedStandardContains(query.text) == true)
     {
       return true
     }
-    guard kind == .images else { return false }
+    guard kind.supportsTags else { return false }
+    let originalTitle = kind == .videos ? item.originalVideoTitle : item.originalImageTitle
     if tags.contains(where: { $0.localizedStandardContains(query.text) })
-      || item.originalImageTitle?.localizedStandardContains(query.text) == true
+      || originalTitle?.localizedStandardContains(query.text) == true
       || imageDescription?.localizedStandardContains(query.text) == true
       || item.sourceURL?.absoluteString.localizedStandardContains(query.text) == true
     { return true }
 
     func hasTag(_ term: String) -> Bool { tags.contains { $0.localizedStandardContains(term) } }
     if query.tagTerms.count > 1 && query.tagTerms.allSatisfy(hasTag) { return true }
-    guard let imageDescription, !query.descriptionTerms.isEmpty else { return false }
-    return query.descriptionTerms.allSatisfy { imageDescription.localizedStandardContains($0) || hasTag($0) }
+    let descriptionTerms = kind == .videos
+      ? query.descriptionTerms.filter { !Self.videoQueryWords.contains($0) } : query.descriptionTerms
+    guard let imageDescription, !descriptionTerms.isEmpty else { return false }
+    return descriptionTerms.allSatisfy { imageDescription.localizedStandardContains($0) || hasTag($0) }
   }
 }

@@ -39,9 +39,21 @@ enum InspirationFolderError: LocalizedError {
   var folders: [InspirationFolder] { state.folders }
   var canEdit: Bool { readable && model.mayWrite && model.store != nil }
 
+  private static func fileURL(root: URL) -> URL {
+    root.appendingPathComponent("inspiration-folders.json")
+  }
+
+  static func chromeChoices(root: URL) throws -> [ChromeFolderChoice] {
+    guard LocalStateIO.isPlainDirectoryOrMissing(root) else { throw InspirationFolderError.unavailable }
+    guard let data = try LocalStateIO.readIfPresent(fileURL(root: root), maxBytes: limit) else { return [] }
+    let state = try JSONDecoder().decode(State.self, from: data)
+    guard state.folders.count <= 64 else { throw InspirationFolderError.limit }
+    return state.folders.map { ChromeFolderChoice(id: $0.id, name: String($0.name.prefix(48))) }
+  }
+
   init(model: WorkbenchModel) {
     self.model = model
-    file = model.root.appendingPathComponent("inspiration-folders.json")
+    file = Self.fileURL(root: model.root)
     do {
       try LocalStateIO.ensureDirectory(model.root, create: false)
       guard let data = try LocalStateIO.readIfPresent(file, maxBytes: Self.limit) else { return }

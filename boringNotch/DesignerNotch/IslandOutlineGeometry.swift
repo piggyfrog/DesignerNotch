@@ -9,6 +9,7 @@ struct IslandOutlineGeometry: Equatable {
   var bottomRadius: CGFloat
   var cameraFrame: CGRect? = nil
   var raisedShoulders: CGFloat = 0
+  var blackEntryBlend: CGFloat = 0
 
   private var hasBody: Bool { body.width > 0 && body.height > 0 }
   private var topRadius: CGFloat { max(0, min(flare, header.width / 2, header.height / 2)) }
@@ -35,7 +36,8 @@ struct IslandOutlineGeometry: Equatable {
       flare: mix(flare, target.flare),
       bottomRadius: mix(bottomRadius, target.bottomRadius),
       cameraFrame: target.cameraFrame,
-      raisedShoulders: mix(raisedShoulders, target.raisedShoulders))
+      raisedShoulders: mix(raisedShoulders, target.raisedShoulders),
+      blackEntryBlend: mix(blackEntryBlend, target.blackEntryBlend))
   }
 
   private var bodyForInterpolation: CGRect {
@@ -74,7 +76,7 @@ struct IslandOutlineGeometry: Equatable {
     let roomAbove = max(0, h.height - top)
     func shoulder(for span: CGFloat) -> Shoulder {
       let inner = min(6, roomBelow / 2, roomAbove, span / 2)
-      // Keep the straight top edge at the menu bar's lower edge in compact music.
+      // Keep the straight top edge at the menu bar's lower edge for attached strips.
       // Only the inner attachment curves upward; the outer corner curves into the body.
       let outer = min(inner + (max(inner, bottom) - inner) * raisedShoulders,
         span - inner, max(inner, roomBelow - inner))
@@ -110,6 +112,29 @@ struct IslandOutlineGeometry: Equatable {
     path.addQuadCurve(
       to: CGPoint(x: h.minX - top, y: paintTop),
       control: CGPoint(x: h.minX, y: paintTop))
+    path.closeSubpath()
+    guard blackEntryBlend > 0 else { return path }
+
+    // The body's own corners flatten as its height approaches zero. Round the combined
+    // outline so the lower corners can reach the permanent entry's shape across the seam.
+    let extent = bounds.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+    let entryBounds = CGRect(x: extent.minX, y: extent.minY, width: extent.width,
+      height: paintTop - extent.minY)
+    let entry = Self.blackEntryPath(in: entryBounds, rounding: blackEntryBlend)
+    return blackEntryBlend == 1 ? entry : path.intersection(entry)
+  }
+
+  static func blackEntryPath(in bounds: CGRect, rounding: CGFloat = 1) -> CGPath {
+    let radius = min(8, bounds.width / 2, bounds.height / 2) * rounding
+    guard radius > 0 else { return CGPath(rect: bounds, transform: nil) }
+    let topLeft = CGPoint(x: bounds.minX, y: bounds.maxY)
+    let bottomLeft = CGPoint(x: bounds.minX, y: bounds.minY)
+    let path = CGMutablePath()
+    path.move(to: topLeft)
+    path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.maxY))
+    path.addArc(tangent1End: CGPoint(x: bounds.maxX, y: bounds.minY), tangent2End: bottomLeft,
+      radius: radius)
+    path.addArc(tangent1End: bottomLeft, tangent2End: topLeft, radius: radius)
     path.closeSubpath()
     return path
   }

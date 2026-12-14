@@ -90,6 +90,103 @@ final class ShelfStoreTests: XCTestCase {
     XCTAssertTrue(store.items.isEmpty)
   }
 
+  func testExplicitImageTitleReplacementPreservesItsFileAndFirstTitle() throws {
+    let (root, original, store) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let image = root.appendingPathComponent("Original Landscape.png")
+    try FileManager.default.copyItem(at: original, to: image)
+    let source = try XCTUnwrap(URL(string: "https://example.invalid/landscape"))
+    let item = try store.importCopy(from: image, imageOrigin: .web, sourceURL: source).item
+    let file = try XCTUnwrap(store.fileURL(for: item))
+    XCTAssertFalse(item.needsImageContentTitle)
+
+    try store.applyImageContentTitles([item.id: "First Landscape"])
+    XCTAssertEqual(store.items, [item])
+
+    try store.applyImageContentTitles([item.id: "First Landscape.png"], replacingExisting: true)
+    XCTAssertEqual(store.items.first?.title, "First Landscape.png")
+    try store.applyImageContentTitles([item.id: "Second Landscape"], replacingExisting: true)
+    let renamed = try XCTUnwrap(try ShelfStore(root: store.root).items.first)
+    XCTAssertEqual(renamed.id, item.id)
+    XCTAssertEqual(renamed.title, "Second Landscape.png")
+    XCTAssertEqual(renamed.originalImageTitle, item.title)
+    XCTAssertEqual(renamed.filename, item.filename)
+    XCTAssertEqual(renamed.created, item.created)
+    XCTAssertEqual(renamed.imageOrigin, item.imageOrigin)
+    XCTAssertEqual(renamed.sourceURL, source)
+    XCTAssertFalse(renamed.needsImageContentTitle)
+    XCTAssertEqual(store.fileURL(for: renamed), file)
+    XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: image))
+  }
+
+  func testExplicitImageTitleReplacementRejectsInvalidRequestsWithoutSavingChanges() throws {
+    let (root, original, store) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let image = root.appendingPathComponent("Landscape.png")
+    try FileManager.default.copyItem(at: original, to: image)
+    let other = try store.importCopy(from: original, imageOrigin: .web).item
+    let item = try store.importCopy(from: image).item
+
+    XCTAssertThrowsError(try store.applyImageContentTitles([item.id: "图片"], replacingExisting: true))
+    XCTAssertThrowsError(try store.applyImageContentTitles([item.id: "New Landscape", other.id: "Other File"],
+      replacingExisting: true))
+    XCTAssertThrowsError(try store.applyImageContentTitles([item.id: "New Landscape", UUID(): "No Record"],
+      replacingExisting: true))
+    XCTAssertEqual(store.items, [item, other])
+    XCTAssertEqual(try ShelfStore(root: store.root).items, [item, other])
+  }
+
+  func testExplicitVideoTitleReplacementPreservesItsFileAndFirstTitle() throws {
+    let (root, original, store) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let video = root.appendingPathComponent("Original Clip.MOV")
+    try FileManager.default.copyItem(at: original, to: video)
+    let source = try XCTUnwrap(URL(string: "https://example.invalid/clip"))
+    let item = try store.importCopy(from: video, autoDescribeVideo: true, sourceURL: source).item
+    let file = try XCTUnwrap(store.fileURL(for: item))
+    XCTAssertEqual(item.videoNamePending, true)
+    XCTAssertNil(item.originalVideoTitle)
+
+    XCTAssertThrowsError(try store.applyVideoContentTitle("视频.mp4", to: item))
+    try store.applyVideoContentTitle("湖面飞行.mp4", to: item)
+    let firstRename = try XCTUnwrap(store.items.first)
+    XCTAssertEqual(firstRename.title, "湖面飞行.MOV")
+    XCTAssertThrowsError(try store.applyVideoContentTitle("过期名称", to: item))
+    try store.applyVideoContentTitle("掠过湖面的飞鸟", to: firstRename)
+
+    let reopened = try ShelfStore(root: store.root)
+    let renamed = try XCTUnwrap(reopened.items.first)
+    XCTAssertEqual(renamed.title, "掠过湖面的飞鸟.MOV")
+    XCTAssertEqual(renamed.originalVideoTitle, item.title)
+    XCTAssertEqual(renamed.id, item.id)
+    XCTAssertEqual(renamed.sourceURL, source)
+    XCTAssertEqual(renamed.autoDescribeVideo, item.autoDescribeVideo)
+    XCTAssertEqual(renamed.videoNamePending, false)
+    XCTAssertEqual(reopened.fileURL(for: renamed), file)
+    XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: video))
+  }
+
+  func testVideoImportPersistsPendingTitleAndCompletesWhenTheTitleMatches() throws {
+    let (root, original, store) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let video = root.appendingPathComponent("湖面飞行.MOV")
+    try FileManager.default.copyItem(at: original, to: video)
+    let copy = try store.importCopy(from: video, autoDescribeVideo: true, editedCopy: true).item
+    XCTAssertNil(copy.videoNamePending)
+    let imported = try store.importCopy(from: video, autoDescribeVideo: true).item
+
+    let reopened = try ShelfStore(root: store.root)
+    let pending = try XCTUnwrap(reopened.items.first { $0.id == imported.id })
+    XCTAssertEqual(pending.videoNamePending, true)
+    try reopened.applyVideoContentTitle("湖面飞行", to: pending)
+
+    let completed = try XCTUnwrap(try ShelfStore(root: store.root).items.first { $0.id == imported.id })
+    XCTAssertEqual(completed.title, imported.title)
+    XCTAssertEqual(completed.filename, imported.filename)
+    XCTAssertEqual(completed.videoNamePending, false)
+    XCTAssertNil(completed.originalVideoTitle)
+  }
+
   func testReplacementReusesCapacityAndKeepsIdentityAndOrigin() throws {
     let (root, original, _) = try fixture()
     defer { try? FileManager.default.removeItem(at: root) }

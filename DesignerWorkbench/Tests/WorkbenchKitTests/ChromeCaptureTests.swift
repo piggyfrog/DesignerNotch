@@ -59,6 +59,36 @@ import XCTest
     XCTAssertTrue(model.items.isEmpty)
   }
 
+  func testBrowserFolderAndManualTagsStayWithSavedImage() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkbenchModel(root: root)
+    let folders = InspirationFolders(model: model)
+    let selected = try folders.save(name: "配色参考", description: "颜色搭配")
+    let prompts = ImagePromptCoordinator(model: model, root: root.appendingPathComponent("LocalModels"),
+      writeAccess: { true })
+    let inbox = ChromeCaptureInbox(root: root)
+    let job = try inbox.makeJob()
+    try TestRaster.writePNG(to: job.payload)
+    let bytes = try Data(contentsOf: job.payload)
+    let choices = try InspirationFolders.chromeChoices(root: root)
+    XCTAssertEqual(choices.map(\.id), [selected.id])
+    try job.publish(.init(kind: .image, title: "参考图", source: nil, referer: nil,
+      mime: "image/png", byteCount: bytes.count, folderID: selected.id, tags: ["平面", "配色"],
+      pinAfterNotchDrop: true))
+    let importer = ChromeCaptureImport(model: model, folders: folders, prompts: prompts)
+    importer.start()
+    defer { importer.stop(); prompts.shutdown() }
+    let reply = try await receipt(job)
+    XCTAssertTrue(reply.ok, reply.error ?? "")
+    XCTAssertNil(reply.warning)
+    let item = try XCTUnwrap(model.items.first)
+    XCTAssertEqual(folders.folderID(for: item.id), selected.id)
+    XCTAssertEqual(prompts.imageTags[item.id], ["平面", "配色"])
+    XCTAssertTrue(model.isPinned(item.id))
+    XCTAssertEqual(InspirationFolders(model: model).folderID(for: item.id), selected.id)
+  }
+
   private func receipt(_ job: ChromeCaptureJob) async throws -> ChromeCaptureReply {
     for _ in 0..<100 {
       if let received = try job.reply() { return received }
