@@ -12,7 +12,6 @@ import SwiftUI
   let editTags: () -> Void
   let filter: (String) -> Void
   @State private var metadata: GalleryImageMetadata?
-  @State private var requestedModelInstallation = false
 
   var body: some View {
     let file = model.url(for: item)
@@ -88,10 +87,15 @@ import SwiftUI
         if kind.supportsTags {
           let canReadVideo = !isImage && file.map { FileManager.default.isReadableFile(atPath: $0.path) } == true
           LibraryStyle.divider
-          regenerateAssetInfo(isImage: isImage, canRegenerate: isImage ? model.canPin(item) : canReadVideo)
+          let canRegenerate = isImage ? model.canPin(item) : canReadVideo
+          if prompts.installed {
+            regenerateAssetInfo(isImage: isImage, canRegenerate: canRegenerate)
+          } else if canRegenerate && !prompts.showsModelInstallation {
+            PromptModelInstallationView(coordinator: prompts)
+          }
           assetTags(canEdit: isImage ? model.canPin(item) : file != nil)
           LibraryStyle.divider
-          assetDescription(isImage: isImage, canReadVideo: canReadVideo)
+          assetDescription(isImage: isImage)
         }
       }
       .padding(14)
@@ -179,8 +183,7 @@ import SwiftUI
     let actionHelp = "重新生成名称、标签和\(assetName)描述"
     let replacementHint = isImage ? "替换这张图片的名称、标签和描述" : "替换这段视频的名称、标签和描述"
     return Button {
-      if prompts.installed { prompts.regenerateGalleryAsset(item.id) }
-      else if isImage { prompts.present(item, inLibraryWindow: true) }
+      prompts.regenerateGalleryAsset(item.id)
     } label: {
       HStack(spacing: 7) {
         if regenerating { ProgressView().controlSize(.small) }
@@ -190,9 +193,8 @@ import SwiftUI
       }
     }
     .buttonStyle(LibraryButtonStyle(height: 30))
-    .disabled(prompts.isBusy || !prompts.available || !prompts.mayEditTags || !canRegenerate
-      || (!isImage && !prompts.installed))
-    .help(prompts.installed ? actionHelp : "安装本地 Qwen 后可重新生成\(assetName)信息")
+    .disabled(prompts.isBusy || !prompts.available || !prompts.mayEditTags || !canRegenerate)
+    .help(actionHelp)
     .accessibilityHint(replacementHint)
   }
 
@@ -225,7 +227,7 @@ import SwiftUI
     }
   }
 
-  private func assetDescription(isImage: Bool, canReadVideo: Bool) -> some View {
+  private func assetDescription(isImage: Bool) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
         Text(isImage ? "图片描述" : "视频描述")
@@ -247,23 +249,6 @@ import SwiftUI
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       } else {
         Text("暂无描述").font(.caption).foregroundStyle(LibraryStyle.muted)
-      }
-      if canReadVideo && !prompts.installed && prompts.available {
-        if prompts.job == .download {
-          ProgressView("下载模型中", value: prompts.progress).font(.caption)
-        } else {
-          let bytes = PromptModelCatalog.manifest(ImagePromptCoordinator.modelID).bytes
-          let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-          Button("安装本地模型 · \(size)", systemImage: "arrow.down.circle") {
-            requestedModelInstallation = true
-            prompts.download()
-          }
-          .buttonStyle(LibraryButtonStyle(height: 30))
-          .disabled(prompts.isBusy || !prompts.mayEditTags)
-          if requestedModelInstallation, let notice = prompts.notice {
-            Text(notice).font(.caption).foregroundStyle(LibraryStyle.muted)
-          }
-        }
       }
     }
   }

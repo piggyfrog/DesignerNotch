@@ -1,6 +1,12 @@
 import Foundation
 import IslandCore
 
+enum PromptArtifactDownloadError: Error {
+  case untrustedSource
+  case httpStatus(Int)
+  case invalidFile
+}
+
 /// One GET download to a staging file. No credentials, cookies, request body, or image data.
 final class PromptArtifactDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
   private let lock = NSLock()
@@ -16,7 +22,7 @@ final class PromptArtifactDownloader: NSObject, URLSessionDownloadDelegate, @unc
   func download(
     from url: URL, to destination: URL, size: Int64, progress: @escaping @Sendable (Int64) -> Void
   ) async throws {
-    guard PromptDownloadPolicy.trusted(url) else { throw CocoaError(.fileReadUnsupportedScheme) }
+    guard PromptDownloadPolicy.trusted(url) else { throw PromptArtifactDownloadError.untrustedSource }
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         self.continuation = continuation
@@ -28,7 +34,7 @@ final class PromptArtifactDownloader: NSObject, URLSessionDownloadDelegate, @unc
         config.urlCredentialStorage = nil
         config.urlCache = nil
         config.timeoutIntervalForRequest = 90
-        config.timeoutIntervalForResource = 1800
+        config.timeoutIntervalForResource = 7200
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
@@ -59,7 +65,7 @@ final class PromptArtifactDownloader: NSObject, URLSessionDownloadDelegate, @unc
   ) {
     guard let url = request.url, PromptDownloadPolicy.trusted(url), request.httpMethod == "GET"
     else {
-      failure = CocoaError(.fileReadUnsupportedScheme)
+      failure = PromptArtifactDownloadError.untrustedSource
       completionHandler(nil)
       return
     }
@@ -70,7 +76,7 @@ final class PromptArtifactDownloader: NSObject, URLSessionDownloadDelegate, @unc
     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
   ) {
     if totalBytesWritten > expected {
-      failure = CocoaError(.fileReadTooLarge)
+      failure = PromptArtifactDownloadError.invalidFile
       downloadTask.cancel()
       return
     }
@@ -85,10 +91,13 @@ final class PromptArtifactDownloader: NSObject, URLSessionDownloadDelegate, @unc
     didFinishDownloadingTo location: URL
   ) {
     do {
-      guard failure == nil, (downloadTask.response as? HTTPURLResponse)?.statusCode == 200,
-        let destination,
-        try LocalStateIO.regularFileSize(location).map(Int64.init) == expected
-      else { throw failure ?? CocoaError(.fileReadCorruptFile) }
+      if let failure { throw failure }
+      guard let response = downloadTask.response as? HTTPURLResponse else {
+        throw URLError(.badServerResponse)
+      }
+      guard response.statusCode == 200 else { throw PromptArtifactDownloadError.httpStatus(response.statusCode) }
+      guard let destination, try LocalStateIO.regularFileSize(location).map(Int64.init) == expected
+      else { throw PromptArtifactDownloadError.invalidFile }
       guard try !LocalStateIO.itemExists(destination) else {
         throw CocoaError(.fileWriteFileExists)
       }

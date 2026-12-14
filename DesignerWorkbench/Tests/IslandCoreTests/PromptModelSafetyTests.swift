@@ -78,6 +78,35 @@ final class PromptModelSafetyTests: XCTestCase {
     try store.remove(id)
     XCTAssertFalse(store.isInstalled(id))
   }
+  func testInstallRepairsOnlyManagedPartialModelDirectories() throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PromptModelStore(root: root, mayWrite: { true }, manifest: fixture)
+    let id = PromptModelID.qwen352b4bit
+    let partial = store.directory(id)
+    try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
+    let oldWeights = partial.appendingPathComponent("model.safetensors")
+    let incomplete = Data([0])
+    try incomplete.write(to: oldWeights)
+    XCTAssertFalse(store.isInstalled(id))
+    XCTAssertNoThrow(try store.checkInstallDestination(id))
+
+    let stage = try store.makeStage(id)
+    try bytes.write(to: stage.appendingPathComponent("model.safetensors"))
+    let userFile = partial.appendingPathComponent("notes")
+    try Data("keep".utf8).write(to: userFile)
+    XCTAssertThrowsError(try store.checkInstallDestination(id))
+    XCTAssertThrowsError(try store.install(stage, model: id))
+    XCTAssertEqual(try Data(contentsOf: userFile), Data("keep".utf8))
+    XCTAssertEqual(try Data(contentsOf: oldWeights), incomplete)
+
+    try FileManager.default.removeItem(at: userFile)
+    try store.install(stage, model: id)
+    XCTAssertTrue(store.isInstalled(id))
+    try store.verify(id)
+    XCTAssertThrowsError(try store.checkInstallDestination(id))
+  }
+
   func testCleanupDoesNotRecursivelyDeleteUnexpectedDirectoryOrLoseLease() throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }

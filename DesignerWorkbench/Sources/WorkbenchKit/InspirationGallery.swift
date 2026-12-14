@@ -43,7 +43,9 @@ import SwiftUI
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
             status()
-            if let message = prompts.pinnedDescriptionStatus {
+            if prompts.showsModelInstallation {
+              PromptModelInstallationView(coordinator: prompts)
+            } else if let message = prompts.pinnedDescriptionStatus {
               HStack(spacing: 8) {
                 Text(message).font(.caption).foregroundStyle(.secondary)
                 if prompts.isDescribingPinnedImages || prompts.isProcessingImports {

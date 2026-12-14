@@ -48,7 +48,12 @@ struct ImageDescriptionView: View {
         Text(notice).font(.caption).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
-      modelControls
+      if !coordinator.installed || !coordinator.available || coordinator.showsModelInstallation {
+        PromptModelInstallationView(coordinator: coordinator)
+      }
+      if coordinator.installed && coordinator.available {
+        modelControls
+      }
       Divider()
       HStack {
         Button("复制描述") { ClipboardWriter.write(coordinator.draft) }
@@ -89,17 +94,10 @@ struct ImageDescriptionView: View {
   }
 
   @ViewBuilder private var modelActions: some View {
-    if coordinator.job == .draft || coordinator.job == .download {
-      if coordinator.job == .download {
-        ProgressView(value: coordinator.progress).frame(width: 66)
-          .accessibilityLabel("模型下载进度")
-      } else {
-        ProgressView().controlSize(.small)
-      }
+    if coordinator.job == .draft {
+      ProgressView().controlSize(.small)
       Button("取消") { coordinator.cancel() }
-    } else if !coordinator.available {
-      Text("本地推理组件未就绪").font(.caption).foregroundStyle(.secondary)
-    } else if coordinator.installed {
+    } else {
       Button(coordinator.savedDescription == nil ? "生成描述和标签" : "重新生成") {
         coordinator.generateDraft()
       }.disabled(coordinator.isBusy || !coordinator.mayEditTags)
@@ -110,10 +108,6 @@ struct ImageDescriptionView: View {
       }
       .menuStyle(.borderlessButton).fixedSize()
       .disabled(coordinator.isBusy).accessibilityLabel("本地模型选项")
-    } else {
-      let bytes = PromptModelCatalog.manifest(ImagePromptCoordinator.modelID).bytes
-      let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-      Button("下载模型 · \(size)") { coordinator.download() }.disabled(coordinator.isBusy)
     }
   }
 }

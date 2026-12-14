@@ -55,8 +55,21 @@ import XCTest
 }
 
 final class PromptCoordinatorTests: XCTestCase {
+  private static let modelFixtureBytes = Data("TEST fixture, not weights".utf8)
+
+  private static func modelFixtureManifest(_ id: PromptModelID) -> PromptModelManifest {
+    let bytes = modelFixtureBytes
+    let file = PromptModelFile(
+      name: "model.safetensors", size: Int64(bytes.count),
+      digest: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(), kind: .sha256)
+    return .init(model: id, files: [file])
+  }
+
   @MainActor private func setup(
     _ mode: TestPromptRunner.Mode, installedModels: [PromptModelID] = [.qwen352b4bit],
+    downloadArtifact: @escaping ImagePromptCoordinator.ModelArtifactDownload = { _, _, _, _ in
+      throw URLError(.notConnectedToInternet)
+    },
     prepareLibrary: ((WorkbenchModel) throws -> Void)? = nil
   ) throws -> (
     URL, WorkbenchModel, ImagePromptCoordinator, TestPromptRunner
@@ -70,22 +83,18 @@ final class PromptCoordinatorTests: XCTestCase {
       try XCTUnwrap(model.store).importCopy(from: source)
     })
     try prepareLibrary?(model)
-    let data = Data("TEST fixture, not weights".utf8)
-    let file = PromptModelFile(
-      name: "model.safetensors", size: Int64(data.count),
-      digest: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), kind: .sha256)
-    let manifest: (PromptModelID) -> PromptModelManifest = { .init(model: $0, files: [file]) }
     let models = root.appendingPathComponent("models")
-    let store = PromptModelStore(root: models, mayWrite: { true }, manifest: manifest)
+    let store = PromptModelStore(root: models, mayWrite: { true }, manifest: Self.modelFixtureManifest)
     for id in installedModels {
       let stage = try store.makeStage(id)
-      try data.write(to: stage.appendingPathComponent(file.name))
+      let file = try XCTUnwrap(Self.modelFixtureManifest(id).files.first)
+      try Self.modelFixtureBytes.write(to: stage.appendingPathComponent(file.name))
       try store.install(stage, model: id)
     }
     let runner = TestPromptRunner(mode)
     let coordinator = ImagePromptCoordinator(
       model: model, root: models, writeAccess: { true },
-      runner: runner, manifest: manifest)
+      runner: runner, manifest: Self.modelFixtureManifest, downloadArtifact: downloadArtifact)
     return (root, model, coordinator, runner)
   }
   @MainActor private func finish(_ coordinator: ImagePromptCoordinator) async throws {
@@ -312,6 +321,122 @@ final class PromptCoordinatorTests: XCTestCase {
     XCTAssertTrue(coordinator.savedImageDescriptions.isEmpty)
   }
 
+  @MainActor func testInstallFromPendingImportSurvivesDescriptionDismissal() async throws {
+    var downloadCount = 0
+    let bytes = Self.modelFixtureBytes
+    let (root, model, coordinator, runner) = try setup(
+      .complete, installedModels: [], downloadArtifact: { source, destination, size, progress in
+        downloadCount += 1
+        XCTAssertTrue(PromptDownloadPolicy.trusted(source))
+        XCTAssertEqual(size, Int64(bytes.count))
+        try bytes.write(to: destination)
+        progress(size)
+      })
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    XCTAssertFalse(coordinator.showsModelInstallation)
+    let newImage = root.appendingPathComponent("TEST-install.png")
+    try TestRaster.writePNG(to: newImage, variant: 1)
+    XCTAssertTrue(model.importFile(newImage, title: "等待本地模型"))
+    let image = try XCTUnwrap(model.items.first { $0.autoDescribeImage == true })
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while !coordinator.showsModelInstallation && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertTrue(coordinator.showsModelInstallation)
+    XCTAssertTrue(coordinator.canInstallModel)
+    XCTAssertFalse(coordinator.installed)
+    XCTAssertEqual(downloadCount, 0, "Import only offers installation")
+    XCTAssertTrue(runner.requests.isEmpty)
+
+    coordinator.present(image)
+    XCTAssertTrue(coordinator.showing)
+    coordinator.download()
+    coordinator.download()
+    coordinator.dismiss()
+    try await finish(coordinator)
+
+    XCTAssertEqual(downloadCount, 1)
+    XCTAssertEqual(coordinator.modelInstallation, .completed)
+    let reopened = PromptModelStore(root: root.appendingPathComponent("models"), mayWrite: { true },
+      manifest: Self.modelFixtureManifest)
+    try reopened.verify(.qwen352b4bit)
+    XCTAssertEqual(runner.requests.flatMap(\.images).map(\.id), [image.id.uuidString])
+    XCTAssertNotNil(coordinator.savedImageDescriptions[image.id])
+    XCTAssertFalse(coordinator.canInstallModel)
+  }
+
+  @MainActor func testCorruptModelDownloadCleansTheStageAndCanBeRetried() async throws {
+    var downloadCount = 0
+    let bytes = Self.modelFixtureBytes
+    let (root, model, coordinator, _) = try setup(
+      .complete, installedModels: [], downloadArtifact: { _, destination, size, progress in
+        downloadCount += 1
+        let response = downloadCount == 1 ? Data(repeating: 0, count: bytes.count) : bytes
+        try response.write(to: destination)
+        progress(size)
+      })
+    defer {
+      withExtendedLifetime(model) {}
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let models = root.appendingPathComponent("models")
+    coordinator.download()
+    try await finish(coordinator)
+
+    guard case .failed = coordinator.modelInstallation else {
+      return XCTFail("A wrong hash must prevent installation even when the download size matches")
+    }
+    XCTAssertFalse(coordinator.installed)
+    XCTAssertTrue(coordinator.canInstallModel)
+    XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: models.path)
+      .contains { $0.hasPrefix("download-") })
+
+    coordinator.download()
+    try await finish(coordinator)
+
+    XCTAssertEqual(downloadCount, 2)
+    XCTAssertEqual(coordinator.modelInstallation, .completed)
+    XCTAssertTrue(coordinator.installed)
+    XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: models.path)
+      .contains { $0.hasPrefix("download-") })
+  }
+
+  @MainActor func testCancelModelDownloadCleansTheStage() async throws {
+    var downloadStarted = false
+    let bytes = Self.modelFixtureBytes
+    let (root, model, coordinator, _) = try setup(
+      .complete, installedModels: [], downloadArtifact: { _, destination, _, _ in
+        try bytes.write(to: destination)
+        downloadStarted = true
+        try await Task.sleep(for: .seconds(30))
+      })
+    defer {
+      withExtendedLifetime(model) {}
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    coordinator.download()
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while !downloadStarted && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertTrue(downloadStarted)
+
+    coordinator.cancel()
+    try await finish(coordinator)
+
+    XCTAssertEqual(coordinator.modelInstallation, .cancelled)
+    XCTAssertFalse(coordinator.installed)
+    XCTAssertTrue(coordinator.canInstallModel)
+    let models = root.appendingPathComponent("models")
+    XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: models.path)
+      .contains { $0.hasPrefix("download-") })
+  }
+
   @MainActor func testPendingVideoTitleReplaysFromSavedMetadataOnStartup() async throws {
     let fixtures = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: false)
@@ -320,14 +445,14 @@ final class PromptCoordinatorTests: XCTestCase {
     try await TestVideo.write(to: movie)
     var importedID: UUID?
 
-    let (root, model, coordinator, runner) = try setup(.complete, installedModels: []) { model in
+    let (root, model, coordinator, runner) = try setup(.complete, installedModels: [], prepareLibrary: { model in
       let video = try XCTUnwrap(model.saveImportedFile(movie)?.item)
       XCTAssertEqual(video.videoNamePending, true)
       importedID = video.id
       let metadata = PinnedImageDescriptionStore(root: model.root, writeAccess: { true })
       try metadata.merge([video.id: ["灰阶"]], descriptions: [video.id: "暗部逐渐亮起。"],
         titles: [video.id: "灰阶明暗过渡"], eligibleIDs: [video.id], existingFiles: nil)
-    }
+    })
     defer {
       coordinator.shutdown()
       try? FileManager.default.removeItem(at: root)
@@ -393,7 +518,8 @@ final class PromptCoordinatorTests: XCTestCase {
     coordinator.describePinnedImages()
     try await finish(coordinator)
     XCTAssertTrue(runner.requests.isEmpty)
-    XCTAssertTrue(coordinator.pinnedDescriptionStatus?.contains("安装本地 Qwen") == true)
+    XCTAssertTrue(coordinator.showsModelInstallation)
+    XCTAssertTrue(coordinator.canInstallModel)
   }
 
   @MainActor func testGalleryImageGainsSearchableTagsWithoutPinning() async throws {

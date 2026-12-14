@@ -81,6 +81,12 @@ import SwiftUI
     VStack(spacing: 0) {
       toolbar
       LibraryStyle.divider
+      if prompts.showsModelInstallation {
+        PromptModelInstallationView(coordinator: prompts)
+          .padding(.horizontal, 16).padding(.vertical, 6)
+          .background(LibraryStyle.panel)
+        LibraryStyle.divider
+      }
       HStack(spacing: 0) {
         sidebar(counts: counts, pinned: assets.filter { pinnedIDs.contains($0.id) }.count,
           folderCounts: folderCounts)
@@ -539,7 +545,7 @@ import SwiftUI
       Text("\(count) 项素材").monospacedDigit()
         .opacity(hoveringGallery ? 1 : 0)
         .accessibilityHidden(!hoveringGallery)
-      if model.pendingImports > 0 || prompts.isBusy || model.capturing {
+      if model.pendingImports > 0 || (prompts.isBusy && prompts.job != .download) || model.capturing {
         ProgressView().controlSize(.small)
         Text(model.pendingImports > 0 ? "导入中" : model.capturing ? "截图中" : "分析素材中")
       }

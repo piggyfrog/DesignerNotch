@@ -7,6 +7,14 @@ import SwiftUI
 @MainActor public final class ImagePromptCoordinator: ObservableObject {
   enum Job: Equatable { case automatic, manual, draft, download, regenerate(UUID) }
 
+  enum ModelInstallation: Equatable {
+    case idle, downloading(Double), verifying, installing, failed(String), cancelled, completed
+  }
+
+  typealias ModelArtifactDownload = (
+    URL, URL, Int64, @escaping @Sendable (Int64) -> Void
+  ) async throws -> Void
+
   static let modelID = PromptModelID.qwen352b4bit
   @Published public var showing = false
   private(set) var editingInLibraryWindow = false
@@ -18,7 +26,8 @@ import SwiftUI
   @Published private(set) var job: Job?
   @Published private(set) var installed: Bool
   @Published private(set) var notice: String?
-  @Published private(set) var progress: Double = 0
+  @Published private(set) var modelInstallation: ModelInstallation = .idle
+  @Published private var modelInstallationOffered = false
   @Published var draft = ""
   @Published private(set) var savedDescription: String?
 
@@ -26,6 +35,8 @@ import SwiftUI
   private let store: PromptModelStore
   private let manifest: (PromptModelID) -> PromptModelManifest
   private let writeAccess: () -> Bool
+  private let downloadArtifact: ModelArtifactDownload
+  private var installationAttempt: UUID?
   private let runner: any PromptInferenceRunning
   private let descriptionStore: PinnedImageDescriptionStore
   private var importObservation: AnyCancellable?
@@ -40,6 +51,16 @@ import SwiftUI
 
   var available: Bool { runner.available }
   var isBusy: Bool { job != nil }
+  var canWriteModel: Bool { writeAccess() }
+  var canInstallModel: Bool { !isBusy && available && canWriteModel && !installed }
+  var showsModelInstallation: Bool { (!installed && modelInstallationOffered) || modelInstallation != .idle }
+  var modelDownloadSize: String {
+    ByteCountFormatter.string(fromByteCount: manifest(Self.modelID).bytes, countStyle: .file)
+  }
+  var modelSourceURL: URL {
+    let model = Self.modelID
+    return URL(string: "https://huggingface.co/\(model.repository)/tree/\(model.revision)")!
+  }
   public var isDescribingPinnedImages: Bool { job == .manual }
   var isProcessingImports: Bool { job == .automatic }
   func isRegeneratingAsset(_ id: UUID) -> Bool { job == .regenerate(id) }
@@ -55,13 +76,17 @@ import SwiftUI
   init(
     model: WorkbenchModel, root: URL, writeAccess: @escaping () -> Bool,
     runner: any PromptInferenceRunning = BundledPromptInferenceRunner(),
-    manifest: @escaping (PromptModelID) -> PromptModelManifest = PromptModelCatalog.manifest
+    manifest: @escaping (PromptModelID) -> PromptModelManifest = PromptModelCatalog.manifest,
+    downloadArtifact: @escaping ModelArtifactDownload = { url, destination, size, progress in
+      try await PromptArtifactDownloader().download(from: url, to: destination, size: size, progress: progress)
+    }
   ) {
     self.model = model
     self.manifest = manifest
     let store = PromptModelStore(root: root, mayWrite: writeAccess, manifest: manifest)
     self.store = store
     self.writeAccess = writeAccess
+    self.downloadArtifact = downloadArtifact
     self.runner = runner
     let descriptions = PinnedImageDescriptionStore(root: model.root, writeAccess: writeAccess)
     descriptionStore = descriptions
@@ -94,7 +119,7 @@ import SwiftUI
 
   func dismiss() {
     showing = false
-    if job == .draft || job == .download { cancel() }
+    if job == .draft { cancel() }
     selectedItem = nil
     draftSource = nil
     processImportedMedia()
@@ -122,25 +147,32 @@ import SwiftUI
       self.installed = self.store.isInstalled(Self.modelID)
       self.job = nil
       self.task = nil
-      self.processImportedMedia()
+      self.processImportedMedia(allowWhileEditing: job == .download && self.installed)
     }
   }
 
   func download() {
-    guard !isBusy, available, writeAccess(), !installed else { return }
-    notice = "正在下载本地模型…"
-    progress = 0
+    guard canInstallModel else { return }
+    let attempt = UUID()
+    installationAttempt = attempt
+    modelInstallation = .downloading(0)
     start(.download) { coordinator in
       let id = Self.modelID
       var stage: URL?
       defer {
         if let stage { coordinator.store.cleanupStage(stage, model: id) }
+        coordinator.installationAttempt = nil
       }
       do {
         let manifest = coordinator.manifest(id)
+        try coordinator.store.checkInstallDestination(id)
         let parent = coordinator.store.root.deletingLastPathComponent()
-        let free = (try parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))
-          .volumeAvailableCapacityForImportantUsage ?? 0
+        let capacity = try parent.resourceValues(forKeys: [
+          .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey,
+        ])
+        let free = capacity.volumeAvailableCapacityForImportantUsage
+          ?? capacity.volumeAvailableCapacity.map(Int64.init)
+        guard let free else { throw CocoaError(.fileReadUnknown) }
         guard free >= manifest.bytes * 2 + 512_000_000 else { throw CocoaError(.fileWriteOutOfSpace) }
         let directory = try coordinator.store.makeStage(id)
         stage = directory
@@ -150,27 +182,65 @@ import SwiftUI
           guard let url = manifest.downloadURL(file) else { throw CocoaError(.fileReadCorruptFile) }
           let before = completed
           let destination = directory.appendingPathComponent(file.name)
-          try await PromptArtifactDownloader().download(from: url, to: destination, size: file.size) {
-            [weak coordinator] bytes in
+          try await coordinator.downloadArtifact(url, destination, file.size) { [weak coordinator] bytes in
             Task { @MainActor [weak coordinator] in
-              guard let coordinator, coordinator.job == .download else { return }
-              coordinator.progress = min(1, Double(before + bytes) / Double(manifest.bytes))
+              guard let coordinator, coordinator.installationAttempt == attempt,
+                case let .downloading(current) = coordinator.modelInstallation
+              else { return }
+              let received = before + max(0, min(bytes, file.size))
+              let fraction = Double(received) / Double(manifest.bytes)
+              if fraction > current { coordinator.modelInstallation = .downloading(fraction) }
             }
           }
-          try Task.checkCancellation()
-          try await coordinator.offMain { try file.verify(destination) }
           completed += file.size
         }
         try Task.checkCancellation()
+        coordinator.modelInstallation = .verifying
+        try await coordinator.offMain {
+          for file in manifest.files {
+            try file.verify(directory.appendingPathComponent(file.name))
+          }
+        }
+        try Task.checkCancellation()
+        coordinator.modelInstallation = .installing
         try coordinator.store.install(directory, model: id)
         stage = nil
         coordinator.attemptedImports.removeAll()
-        coordinator.notice = "模型已安装。"
+        coordinator.modelInstallation = .completed
       } catch is CancellationError {
-        coordinator.notice = "已取消下载。"
+        coordinator.modelInstallation = .cancelled
       } catch {
-        coordinator.notice = "无法安装模型：\(error.localizedDescription)"
+        coordinator.modelInstallation = .failed(coordinator.modelInstallationMessage(error))
       }
+    }
+  }
+
+  func dismissModelInstallationNotice() {
+    switch modelInstallation {
+    case .failed, .cancelled, .completed: modelInstallation = .idle
+    default: break
+    }
+  }
+
+  private func modelInstallationMessage(_ error: Error) -> String {
+    if let download = error as? PromptArtifactDownloadError {
+      switch download {
+      case .httpStatus(let code): return "模型服务器暂时无法下载（HTTP \(code)），请重试。"
+      case .untrustedSource: return "下载来源验证失败，请重试。"
+      case .invalidFile: return "下载文件不完整，请重新下载。"
+      }
+    }
+    if error is URLError {
+      return "无法连接模型服务器，请检查网络后重试。"
+    }
+    switch (error as? CocoaError)?.code {
+    case .fileWriteOutOfSpace:
+      let bytes = manifest(Self.modelID).bytes * 2 + 512_000_000
+      let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+      return "磁盘空间不足，安装时需要约 \(size) 可用空间。"
+    case .fileReadCorruptFile: return "模型文件校验失败，请重新下载。"
+    case .fileWriteNoPermission: return "模型目录无法写入，请检查灵感库是否有写入权限。"
+    default: return "无法安装模型：\(error.localizedDescription)"
     }
   }
 
@@ -179,6 +249,7 @@ import SwiftUI
     do {
       try store.remove(Self.modelID)
       installed = false
+      modelInstallation = .idle
       notice = "本地模型已移除。"
     } catch {
       notice = "无法移除模型：\(error.localizedDescription)"
@@ -260,7 +331,7 @@ import SwiftUI
     imageTags[item.id] == nil || savedImageDescriptions[item.id] == nil
   }
 
-  private func processImportedMedia() {
+  private func processImportedMedia(allowWhileEditing: Bool = false) {
     guard importObservation != nil, !isBusy, mayEditTags, let model else { return }
     do { try applySavedTitles(to: model) } catch {
       pinnedDescriptionStatus = failureMessage(error)
@@ -271,12 +342,8 @@ import SwiftUI
       let automaticallyDescribe = item.autoDescribeImage == true || item.autoDescribeVideo == true
       return (automaticallyDescribe && needsMetadata(item)) || needsContentTitle(item)
     }
-    guard !pending.isEmpty else { return }
-    if !installed {
-      pinnedDescriptionStatus = "自动标签需要本地 Qwen 模型。"
-      return
-    }
-    guard available, !showing else { return }
+    modelInstallationOffered = !installed && !pending.isEmpty
+    guard !pending.isEmpty, installed, available, !showing || allowWhileEditing else { return }
     attemptedImports.formUnion(pending.map(\.id))
     generateMetadata(for: pending, job: .automatic)
   }
@@ -381,7 +448,8 @@ import SwiftUI
   private func generateMetadata(for items: [ShelfItem], job: Job) {
     guard !isBusy else { return }
     guard mayEditTags, available, installed else {
-      pinnedDescriptionStatus = !installed ? "请安装本地 Qwen 模型。" : "当前无法生成图片描述。"
+      if !installed { modelInstallationOffered = true }
+      else { pinnedDescriptionStatus = "当前无法生成图片描述。" }
       return
     }
     let namingIDs = Set(model?.items.filter(needsContentTitle).map(\.id) ?? [])
