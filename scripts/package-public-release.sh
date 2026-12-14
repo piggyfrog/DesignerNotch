@@ -28,9 +28,39 @@ if [[ -f "$chrome_host" ]]; then
   binaries+=("$chrome_host")
   /bin/cp "$script_root/register-designer-chrome-store-host.sh" "$app/Contents/Resources/"
 fi
+swift_compatibility="libswiftCompatibilitySpan.dylib"
+frameworks="$app/Contents/Frameworks"
 for binary in "${binaries[@]}"; do
   [[ "$(/usr/bin/lipo -archs "$binary")" == "arm64" ]]
   /usr/bin/strip -S "$binary"
+  # Xcode and Metal toolchain paths are only available on the build machine.
+  while IFS= read -r runpath; do
+    /usr/bin/install_name_tool -delete_rpath "$runpath" "$binary"
+  done < <(/usr/bin/otool -l "$binary" | awk '
+    $1 == "cmd" && $2 == "LC_RPATH" {
+      getline
+      getline
+      sub(/^[[:space:]]*path /, "")
+      sub(/ \(offset [0-9]+\)$/, "")
+      if ($0 ~ /^\// && $0 != "/usr/lib/swift") print
+    }')
+  if /usr/bin/otool -L "$binary" | awk -v library="@rpath/$swift_compatibility" '
+    $1 == library { needs_library = 1 } END { exit !needs_library }
+  '; then
+    if [[ ! -f "$frameworks/$swift_compatibility" ]]; then
+      swift_stdlib_tool="$(xcrun --find swift-stdlib-tool)"
+      runtime_source="${swift_stdlib_tool:h}/../lib/swift-6.2/macosx/$swift_compatibility"
+      [[ -f "$runtime_source" ]] || { print -u2 "Missing Swift compatibility library: $runtime_source"; exit 1; }
+      mkdir -p "$frameworks"
+      if [[ "$(/usr/bin/lipo -archs "$runtime_source")" == "arm64" ]]; then
+        /bin/cp "$runtime_source" "$frameworks/$swift_compatibility"
+      else
+        /usr/bin/lipo "$runtime_source" -thin arm64 -output "$frameworks/$swift_compatibility"
+      fi
+      /usr/bin/codesign --force --sign - "$frameworks/$swift_compatibility"
+    fi
+    /usr/bin/install_name_tool -add_rpath '@loader_path/../Frameworks' "$binary"
+  fi
 done
 
 python3 - "$app" "${DESIGNER_NOTCH_LEGACY_WORKER_ROOT:-$(cd "$script_root/.." && pwd)}" "${DESIGNER_NOTCH_SOURCE_REVISION:-}" <<'PY'

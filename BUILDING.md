@@ -22,6 +22,6 @@ DESIGNER_NOTCH_SOURCE_REVISION="$(git rev-parse HEAD)" \
   /bin/zsh scripts/package-public-release.sh 'build/Designer Notch.app' build/release
 ```
 
-脚本生成 arm64 DMG 和 SHA-256 校验文件。打包时移除调试符号和开发数据路径，保留 Metal 资源和许可证，将临时签名、推理助手自检结果和 DMG 校验纳入检查。发布时把 DMG、校验文件和对应版本的 Git 标签放在同一个发布页。
+脚本生成 arm64 DMG 和 SHA-256 校验文件。打包时移除调试符号和开发数据路径，打包 Swift 兼容库并保留 Metal 资源和许可证，将临时签名、推理助手自检结果和 DMG 校验纳入检查。发布时把 DMG、校验文件和对应版本的 Git 标签放在同一个发布页。
 
 安装与 macOS 打开说明见 [README](README.md)。
