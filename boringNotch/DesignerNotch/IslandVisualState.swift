@@ -65,6 +65,10 @@ struct IslandVisualState: Equatable {
     return CGRect(x: body.minX, y: body.maxY - height, width: max(1, body.width), height: height)
   }
 
+  func bodyContains(_ point: CGPoint) -> Bool {
+    outline.body.contains(point) && outline.path(relativeTo: .zero).contains(point)
+  }
+
   func pinStripTopInset(in layout: NotchLayout) -> CGFloat {
     layout.recoveryBandHeight + layout.compactPinStripInset * compactMusicOpacity
   }

@@ -248,6 +248,8 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     outlinePanel = surface
     let hosting = PromiseAwareHostingView(
       rootView: DesignerNotchRoot(panel: self, session: session))
+    // The body follows the painted frame during animation, even when its contents need more room.
+    hosting.sizingOptions = []
     hosting.workbenchSession = session
     hosting.pinsDroppedImages = true
     hosting.acceptsChromeNotchDrag = true
@@ -672,7 +674,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     guard !locked, !session.isScreenInteracting, !menuTracking, !isConcealed else { return }
     if hovering {
       // Keep the idle buttons under the pointer. Only the central notch reveals the capture tools.
-      guard !interaction.waitsForPointerExit,
+      guard !interaction.waitsForPointerExit, !compactMusicShown || pointerInsideIsland,
         interaction.toolbarShown || !canRevealMusicToolsByHover || pointerInMusicToolsHoverRegion
       else { return }
       hoverTask?.cancel(); hoverTask = nil
@@ -716,7 +718,9 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   private func isInsideIsland(_ point: CGPoint) -> Bool {
     if session.pinStripAccessoryContains(point) { return true }
     if displayEntry(at: point) != nil { return true }
-    let windows: [NSWindow] = [self] + [colorHistoryPanel].compactMap { $0 } + stripActionPanels
+    if isVisible && !ignoresMouseEvents && frame.contains(point)
+      && (!compactMusicShown || visual.bodyContains(point)) { return true }
+    let windows = [colorHistoryPanel].compactMap { $0 } + stripActionPanels
     if windows.contains(where: {
       $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(point)
     }) { return true }
@@ -1134,13 +1138,15 @@ private struct DesignerNotchRoot: View {
         .zIndex(1)
       }
       VStack(spacing: 0) {
-        Color.clear.frame(height: panel.visual.pinStripTopInset(in: panel.layout))
-          .allowsHitTesting(false).accessibilityHidden(true)
-        PinnedImageStrip(
-          session: session, showsControls: false, expand: { panel.expand(pinned: false) },
-          hide: { panel.hidePinStrip() })
-          .opacity(Double(panel.visual.pinStripOpacity))
-          .accessibilityHidden(!panel.pinStripVisible)
+        if !panel.compactMusicShown || panel.pinStripVisible || panel.visual.pinStripOpacity > 0 {
+          Color.clear.frame(height: panel.visual.pinStripTopInset(in: panel.layout))
+            .allowsHitTesting(false).accessibilityHidden(true)
+          PinnedImageStrip(
+            session: session, showsControls: false, expand: { panel.expand(pinned: false) },
+            hide: { panel.hidePinStrip() })
+            .opacity(Double(panel.visual.pinStripOpacity))
+            .accessibilityHidden(!panel.pinStripVisible)
+        }
 
         if panel.retainsExpandedContent {
           Group {

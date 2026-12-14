@@ -4,7 +4,7 @@
 
 设计岛是基于 [Boring Notch](https://github.com/TheBoredTeam/boring.notch) 的原生 macOS 刘海工作台，用于收集设计素材、截图、取色和摆放桌面参考图。
 
-**v0.14.40 是公开过程版，项目会继续更新和维护。**
+**v0.14.42 是公开过程版，项目会继续更新和维护。**
 
 ## 适配范围
 
@@ -13,7 +13,7 @@
 
 ## 安装与更新
 
-1. 下载 `DesignerNotch-0.14.40-arm64.dmg` 和同名的 `.sha256` 校验文件。把两个文件放在同一目录，在该目录运行 `shasum -a 256 -c DesignerNotch-0.14.40-arm64.dmg.sha256`。见 [v0.14.40 发布页](https://github.com/piggyfrog/DesignerNotch/releases/tag/v0.14.40)。
+1. 下载 `DesignerNotch-0.14.42-arm64.dmg` 和同名的 `.sha256` 校验文件。把两个文件放在同一目录，在该目录运行 `shasum -a 256 -c DesignerNotch-0.14.42-arm64.dmg.sha256`。见 [v0.14.42 发布页](https://github.com/piggyfrog/DesignerNotch/releases/tag/v0.14.42)。
 2. 更新时先退出旧版。打开 DMG，将「设计岛」拖入「应用程序」。有旧版时选择替换。
 3. 打开设计岛，从菜单栏进入灵感库、区域截屏、取色或岛内终端。设计岛激活时可按 **⌘L** 打开灵感库。
 4. 安装包采用临时签名，尚未进行 Apple 公证。macOS 可能阻止直接打开。核对发行来源和校验和后，可参考 [Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)。

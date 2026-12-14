@@ -56,6 +56,30 @@ final class IslandVisualStateTests: XCTestCase {
     XCTAssertGreaterThan(progress[16], 0.94, "The final fifth is reserved for settling")
   }
 
+  func testCompactLyricsHitAreaFollowsThePaintedBodyAsPinsRetract() {
+    let screen = CGRect(x: -1512, y: 0, width: 1512, height: 982)
+    let layout = NotchLayout(screen: screen, visible: screen.insetBy(dx: 0, dy: 32),
+      safeTop: 32, hardwareWidth: 185, showsMusicActivity: true, alignsWithMenuBar: true)
+    let lyrics = IslandVisualState(layout: layout, presentation: .musicCompact,
+      pinnedCount: 9, toolbarShown: true, actionsShown: false)
+    let lyricsWithPins = IslandVisualState(layout: layout, presentation: .musicCompact,
+      pinnedCount: 9, toolbarShown: true, actionsShown: false, compactPinsVisible: true)
+
+    XCTAssertEqual(lyrics.bodyCanvas.height, layout.toolbarHeight)
+    XCTAssertGreaterThan(lyricsWithPins.bodyCanvas.height, lyrics.bodyCanvas.height)
+    for progress: CGFloat in [0, 0.25, 0.5, 0.75, 1] {
+      let state = lyricsWithPins.interpolated(to: lyrics, progress: progress)
+      let body = state.bodyCanvas
+      XCTAssertTrue(state.bodyContains(CGPoint(x: body.midX, y: body.minY + 0.5)))
+      XCTAssertFalse(state.bodyContains(CGPoint(x: body.midX, y: body.minY - 0.5)))
+      XCTAssertFalse(state.bodyContains(CGPoint(x: body.minX + 1, y: body.minY + 1)))
+      XCTAssertFalse(state.bodyContains(CGPoint(x: body.maxX - 1, y: body.minY + 1)))
+    }
+    let hiddenStrip = CGPoint(x: lyrics.bodyCanvas.midX, y: lyrics.bodyCanvas.minY - 10)
+    XCTAssertTrue(lyricsWithPins.bodyContains(hiddenStrip))
+    XCTAssertFalse(lyrics.bodyContains(hiddenStrip))
+  }
+
   func testHoverRetractionMatchesTheCorrespondingOpenDuration() {
     let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
     let layout = NotchLayout(screen: screen, visible: screen.insetBy(dx: 0, dy: 32),
