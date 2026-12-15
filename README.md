@@ -4,7 +4,7 @@
 
 设计岛是基于 [Boring Notch](https://github.com/TheBoredTeam/boring.notch) 的原生 macOS 刘海工作台，用于收集设计素材、截图、取色和摆放桌面参考图。
 
-**[v0.14.46 公开过程版](https://github.com/piggyfrog/DesignerNotch/releases/tag/v0.14.46)** · 项目将继续更新和维护。
+**[v0.14.47 公开过程版](https://github.com/piggyfrog/DesignerNotch/releases/tag/v0.14.47)** · 项目将继续更新和维护。
 
 ## 适配范围
 
@@ -13,10 +13,18 @@
 
 ## 安装与更新
 
-1. 下载 [安装包](https://github.com/piggyfrog/DesignerNotch/releases/download/v0.14.46/DesignerNotch-0.14.46-arm64.dmg) 和 [SHA-256 校验文件](https://github.com/piggyfrog/DesignerNotch/releases/download/v0.14.46/DesignerNotch-0.14.46-arm64.dmg.sha256)。将两个文件放在同一目录，在该目录运行 `shasum -a 256 -c DesignerNotch-0.14.46-arm64.dmg.sha256`，确认结果为 `OK`。
+1. 下载 [安装包](https://github.com/piggyfrog/DesignerNotch/releases/download/v0.14.47/DesignerNotch-0.14.47-arm64.dmg) 和 [SHA-256 校验文件](https://github.com/piggyfrog/DesignerNotch/releases/download/v0.14.47/DesignerNotch-0.14.47-arm64.dmg.sha256)。将两个文件放在同一目录，在该目录运行 `shasum -a 256 -c DesignerNotch-0.14.47-arm64.dmg.sha256`，确认结果为 `OK`。
 2. 更新时先退出旧版。打开 DMG，将「设计岛」拖入「应用程序」。有旧版时选择替换。
 3. 打开设计岛，从菜单栏进入灵感库、区域截屏、取色或岛内终端。设计岛激活时可按 **⌘L** 打开灵感库。
 4. 安装包采用临时签名，尚未进行 Apple 公证。macOS 可能阻止直接打开。核对发行来源和校验和后，可参考 [Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)。
+
+### 应用内更新提醒
+
+从 **0.14.47** 起，设计岛默认每天检查一次 GitHub 上的公开版本和 Chrome 扩展上架状态，包括标为过程版的发行。使用旧版的用户需要先手动安装本版。
+
+- 有新版本时，打开灵感库或工作台可看到「查看更新」「稍后提醒」和「跳过此版」。稍后提醒会延后 24 小时。查看更新会在浏览器打开对应的 GitHub 发布页，下载安装由你决定。
+- Chrome 商店版公开可安装后，项目会更新[上架公告](Updates/chrome.json)。设计岛读到公告后会提示一次，并提供商店入口和[从测试版迁移的说明](ChromeExtension/README.md#退出测试或切回商店版)。
+- 点击菜单栏的设计岛图标，选择「检查更新…」可随时查看两项状态。取消勾选「自动检查更新」后仍可手动检查。
 
 ## 主要功能
 
@@ -41,12 +49,12 @@
 
 本版配套的 **Chrome 扩展 0.3.6** 支持 Google Chrome 120 及以上版本。无需编译，注册时需要 Python 3。
 
-1. 按上方步骤安装并打开设计岛。[下载 v0.14.46 源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v0.14.46.zip)，解压后保留整个文件夹。
-2. 打开 `chrome://extensions/`，开启「开发者模式」，点击「加载已解压的扩展程序」，选择 **`DesignerNotch-0.14.46/ChromeExtension`**。确认「设计岛 · 网页收藏」显示 0.3.6。
+1. 按上方步骤安装并打开设计岛。[下载 v0.14.47 源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v0.14.47.zip)，解压后保留整个文件夹。
+2. 打开 `chrome://extensions/`，开启「开发者模式」，点击「加载已解压的扩展程序」，选择 **`DesignerNotch-0.14.47/ChromeExtension`**。确认「设计岛 · 网页收藏」显示 0.3.6。
 3. 如果解压文件夹在「下载」中，打开 Mac「终端」，运行下面的命令。它会将接收端切换为**仅允许测试版连接**。商店版上线后，如需保留两种连接，请改用[双版本注册命令](ChromeExtension/README.md#同时保留两个-id)。
 
    ```sh
-   cd "$HOME/Downloads/DesignerNotch-0.14.46" && /bin/zsh scripts/register-designer-chrome-host.sh
+   cd "$HOME/Downloads/DesignerNotch-0.14.47" && /bin/zsh scripts/register-designer-chrome-host.sh
    ```
 
 4. 看到「已注册设计岛 Chrome 接收端」后，刷新普通网页。右键一张图片，选择「保存到设计岛灵感库」。切回设计岛按 **⌘L**，确认图片可以预览。
@@ -55,7 +63,7 @@
 
 ## 数据与权限
 
-公共版默认将灵感库、标签、文件夹和剪贴板副本保存在 `~/Library/Application Support/DesignerIsland`。通过网址导入网页素材和首次下载模型时会联网，安装后的素材分析在本机运行。区域截屏、Apple Music 自动化等操作使用 macOS 对应权限。
+公共版默认将灵感库、标签、文件夹和剪贴板副本保存在 `~/Library/Application Support/DesignerIsland`。通过网址导入网页素材、首次下载模型和检查更新时会联网。安装后的素材分析在本机运行。更新检查只读取 GitHub 的公开版本列表和扩展公告，无需登录或授予系统通知权限，不上传素材、剪贴板内容或浏览记录。区域截屏、Apple Music 自动化等操作使用 macOS 对应权限。
 
 ## 开发与反馈
 

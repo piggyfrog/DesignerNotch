@@ -20,6 +20,9 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   private var statusItem: NSStatusItem?
   private var observers: [NSObjectProtocol] = []
   private var session: WorkbenchSession?
+  private let updates = AppUpdateController()
+  private var updatePanel: AppUpdatePanel?
+  private var openedAt: TimeInterval?
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
     WorkbenchAppearance.apply(to: NSApp)
@@ -56,6 +59,10 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     menu.addItem(withTitle: "取色", action: #selector(pickColor), keyEquivalent: "")
     menu.addItem(withTitle: "显示／隐藏固定图条", action: #selector(toggleStrip), keyEquivalent: "")
     menu.addItem(.separator())
+    menu.addItem(withTitle: "检查更新…", action: #selector(checkUpdates), keyEquivalent: "")
+    menu.addItem(withTitle: "自动检查更新", action: #selector(toggleUpdates), keyEquivalent: "")
+      .toolTip = "每天从 GitHub 检查设计岛新版本和 Chrome 扩展上架状态"
+    menu.addItem(.separator())
     menu.addItem(withTitle: "退出设计岛", action: #selector(quit), keyEquivalent: "q")
     for entry in menu.items { entry.target = self }
     item.menu = menu
@@ -79,8 +86,43 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       session.openLibraryManagement()
       session.reportLibrarySwitchError("之前选择的资料库无法访问。请连接对应磁盘，或重新选择资料库。当前显示的是默认库。")
     }
+    updates.onPage = { [weak self] page in self?.showUpdate(page) }
+    updates.onCheckFinished = { [weak self] in self?.presentUpdatesIfOpening() }
+    NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey(_:)),
+      name: NSWindow.didBecomeKeyNotification, object: nil)
+    updates.start()
   }
-  func applicationDidBecomeActive(_ notification: Notification) { session?.refreshImageViews() }
+  func applicationDidBecomeActive(_ notification: Notification) {
+    session?.refreshImageViews()
+    updates.checkIfDue()
+    windowBecameKey(notification)
+  }
+  @objc private func windowBecameKey(_ notification: Notification) {
+    openedAt = ProcessInfo.processInfo.systemUptime
+    // Let AppKit finish making the new window key and attaching any sheets.
+    Task { @MainActor [weak self] in self?.presentUpdatesIfOpening() }
+  }
+  private func presentUpdatesIfOpening() {
+    guard let openedAt, ProcessInfo.processInfo.systemUptime - openedAt < 3,
+      NSApp.isActive, NSApp.modalWindow == nil, let key = NSApp.keyWindow,
+      key.attachedSheet == nil, !(key.firstResponder is NSTextView),
+      let panel, panel.canConceal, let session, session.libraryReady,
+      key.identifier?.rawValue == "inspiration-library"
+        || (key === panel && panel.expanded && !panel.isConcealed && session.selectedTab != 3)
+    else { return }
+    updates.presentPending()
+  }
+  private func showUpdate(_ page: AppUpdatePage?) {
+    guard let page else {
+      updatePanel?.orderOut(nil)
+      updatePanel = nil
+      return
+    }
+    if updatePanel == nil {
+      updatePanel = AppUpdatePanel { [weak self] action in self?.updates.perform(action) }
+    }
+    updatePanel?.show(page)
+  }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     guard let session, session.terminal.hasLiveSession else { return .terminateNow }
@@ -99,6 +141,9 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     return .terminateLater
   }
   func applicationWillTerminate(_ notification: Notification) {
+    NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+    updates.stop()
+    updatePanel?.orderOut(nil)
     panel?.prepareForTermination()
     session?.shutdown()
     for observer in observers { DistributedNotificationCenter.default().removeObserver(observer) }
@@ -150,11 +195,20 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   @objc private func openClipboardLibrary() { panel?.restoreVisibility(); panel?.selectFunction(4) }
   @objc private func toggleFold() { _ = panel?.toggleFullyFolded() }
   @objc private func hideIsland() { panel?.temporarilyHide() }
+  @objc private func checkUpdates() { updates.checkNow() }
+  @objc private func toggleUpdates() { updates.setAutomatic(!updates.automatic) }
   @objc private func restoreReferences() {
     panel?.restoreVisibility()
     session?.restoreReferenceWindows()
   }
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    if menuItem.action == #selector(toggleUpdates) {
+      menuItem.state = updates.automatic ? .on : .off
+      return true
+    }
+    if menuItem.action == #selector(checkUpdates) {
+      return panel?.canConceal == true && NSApp.modalWindow == nil
+    }
     if menuItem.action == #selector(capture) {
       guard let session else { return false }
       menuItem.title = session.screenshotAction.rawValue

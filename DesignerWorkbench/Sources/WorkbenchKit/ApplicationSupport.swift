@@ -4,18 +4,25 @@ public enum WorkbenchApplicationSupport {
   @MainActor public static func statusBarIcon() -> NSImage {
     let image = NSImage(size: NSSize(width: 18, height: 15), flipped: true) { _ in
       NSColor.black.setFill()
-      let island = NSBezierPath(roundedRect: NSRect(x: 1, y: 2, width: 16, height: 6),
-        xRadius: 3, yRadius: 3)
-      let notch = NSBezierPath(roundedRect: NSRect(x: 6.25, y: 0, width: 5.5, height: 5.1),
-        xRadius: 1.5, yRadius: 1.5)
-      NSGraphicsContext.saveGraphicsState()
-      island.addClip()
-      island.append(notch)
-      island.windingRule = .evenOdd
+      // The notch and signal paths from DesignerNotchIcon.svg, without its tile.
+      let scale: CGFloat = 16 / 616
+      func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+        NSPoint(x: 9 + (x - 512) * scale, y: 7.5 + (y - 544) * scale)
+      }
+      let island = NSBezierPath()
+      island.move(to: point(320, 356))
+      island.line(to: point(372, 356))
+      island.curve(to: point(468, 460), controlPoint1: point(420, 356), controlPoint2: point(384, 460))
+      island.line(to: point(556, 460))
+      island.curve(to: point(652, 356), controlPoint1: point(640, 460), controlPoint2: point(604, 356))
+      island.line(to: point(704, 356))
+      island.appendArc(withCenter: point(704, 472), radius: 116 * scale, startAngle: -90, endAngle: 90)
+      island.line(to: point(320, 588))
+      island.appendArc(withCenter: point(320, 472), radius: 116 * scale, startAngle: 90, endAngle: 270)
+      island.close()
       island.fill()
-      NSGraphicsContext.restoreGraphicsState()
-
-      NSBezierPath(ovalIn: NSRect(x: 7.65, y: 10.2, width: 2.7, height: 2.7)).fill()
+      NSBezierPath(ovalIn: NSRect(origin: point(464, 636),
+        size: NSSize(width: 96 * scale, height: 96 * scale))).fill()
       return true
     }
     image.isTemplate = true
