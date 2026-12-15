@@ -2,13 +2,15 @@
 
 ## 本地体验 Chrome 测试版
 
+> **Chrome 商店版扩展「设计岛 · 网页收藏」正在审核中**（2026 年 12 月 15 日更新）。审核期间可按下方步骤在本地体验 0.3.6 测试版。
+
 使用 **Google Chrome 120 或更高版本** 和 [设计岛 0.14.46](https://github.com/piggyfrog/DesignerNotch/releases/tag/v0.14.46)。这里加载的是随项目源码提供的 **0.3.6** 扩展，无需编译或注册 Chrome 开发者账号。注册 Mac 接收端时需要 Python 3。
 
 ### 1. 准备应用和扩展
 
 1. 按[安装说明](../README.md#安装与更新)把「设计岛」装到「应用程序」，打开一次，确认灵感库可以正常打开。只保留一个运行中的设计岛。
 2. [下载 v0.14.46 源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v0.14.46.zip)，解压得到 `DesignerNotch-0.14.46`。其中 `ChromeExtension` 是扩展，`scripts` 包含注册脚本。先把解压目录放到准备长期使用的位置，加载后请勿移动或删除。
-3. 如果已经安装商店版，先在 Chrome 中停用它，避免网页出现两套收藏菜单。测试前可阅读[扩展隐私政策](PRIVACY.md)。
+3. 如果已启用其他版本的「设计岛 · 网页收藏」，先将其停用，避免网页出现两套收藏菜单。测试前可阅读[扩展隐私政策](PRIVACY.md)。
 
 ### 2. 在 Chrome 加载
 
@@ -20,7 +22,7 @@
 
 ### 3. 连接设计岛
 
-接收端负责把网页素材交给这台 Mac 上的设计岛。以下命令会更新当前 macOS 用户的设计岛 Chrome 接收端配置，无需 `sudo`。默认只允许源码测试版连接。若还需保留商店版的连接，请直接使用下方[「同时保留两个 ID」](#同时保留两个-id)的命令。
+接收端负责把网页素材交给这台 Mac 上的设计岛。以下命令会更新当前 macOS 用户的设计岛 Chrome 接收端配置，无需 `sudo`。默认只允许源码测试版连接。商店版上线后，如需保留两种连接，请使用下方[「同时保留两个 ID」](#同时保留两个-id)的命令。
 
 如果解压文件夹仍在「下载」中，打开「终端」，复制整行并回车。
 
@@ -54,7 +56,7 @@ cd "$HOME/Downloads/DesignerNotch-0.14.46" && /bin/zsh scripts/register-designer
 
 ## 注册 Mac 接收端
 
-首次使用测试版请按上面的[第 3 步](#3-连接设计岛)操作。已使用商店版时，可以根据需要选择以下配置。
+首次使用测试版请按上面的[第 3 步](#3-连接设计岛)操作。商店版上线后，可按需选择以下配置。
 
 ### 同时保留两个 ID
 
@@ -68,7 +70,7 @@ cd "$HOME/Downloads/DesignerNotch-0.14.46" && /bin/zsh scripts/register-designer
 
 ### 退出测试或切回商店版
 
-在 `chrome://extensions/` 停用或移除测试版。已收藏的素材会保留在灵感库中。切回商店版时，启用商店版并运行随 Mac 应用提供的命令，恢复仅允许商店 ID `dgpabhjfibiflookbppmkecahclbdhbd` 连接的配置。
+在 `chrome://extensions/` 停用或移除测试版。已收藏的素材会保留在灵感库中。商店版上线后，安装并启用商店版，运行随 Mac 应用提供的命令，恢复仅允许商店 ID `dgpabhjfibiflookbppmkecahclbdhbd` 连接的配置。
 
 ```sh
 /bin/zsh '/Applications/设计岛.app/Contents/Resources/register-designer-chrome-store-host.sh'

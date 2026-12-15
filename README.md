@@ -35,13 +35,15 @@
 
 ## Chrome 网页收藏
 
+> **Chrome 商店版扩展「设计岛 · 网页收藏」正在审核中**（2026 年 12 月 15 日更新）。审核期间可[在本地体验 0.3.6 测试版](ChromeExtension/README.md)。
+
 ### 本地体验测试版
 
 本版配套的 **Chrome 扩展 0.3.6** 支持 Google Chrome 120 及以上版本。无需编译，注册时需要 Python 3。
 
 1. 按上方步骤安装并打开设计岛。[下载 v0.14.46 源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v0.14.46.zip)，解压后保留整个文件夹。
 2. 打开 `chrome://extensions/`，开启「开发者模式」，点击「加载已解压的扩展程序」，选择 **`DesignerNotch-0.14.46/ChromeExtension`**。确认「设计岛 · 网页收藏」显示 0.3.6。
-3. 如果解压文件夹在「下载」中，打开 Mac「终端」，运行下面的命令。它会将接收端切换为**仅允许测试版连接**。已装商店版且想保留连接时，请改用[双版本注册命令](ChromeExtension/README.md#同时保留两个-id)。
+3. 如果解压文件夹在「下载」中，打开 Mac「终端」，运行下面的命令。它会将接收端切换为**仅允许测试版连接**。商店版上线后，如需保留两种连接，请改用[双版本注册命令](ChromeExtension/README.md#同时保留两个-id)。
 
    ```sh
    cd "$HOME/Downloads/DesignerNotch-0.14.46" && /bin/zsh scripts/register-designer-chrome-host.sh
