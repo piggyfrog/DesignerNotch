@@ -5,6 +5,33 @@ import XCTest
 @testable import WorkbenchKit
 
 final class PinnedImageFlowTests: XCTestCase {
+  @MainActor func testStripFillsTheShortSideAtHoverScaleAndBoundsPanoramas() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = Int(ceil(PinnedStripMetrics.thumbnail * PinThumbnailSizing.hoverScale * 2))
+    XCTAssertEqual(PinThumbnailSizing.pixelLimit(for: nil), target)
+    for (width, height) in [(320, 320), (640, 360), (360, 640), (960, 120), (120, 960)] {
+      let file = root.appendingPathComponent("\(width)-\(height).png")
+      try TestRaster.writePNG(to: file, width: width, height: height)
+      var state = PinImageState.loading
+      let request = ThumbnailRequest(file: file)
+      await state.load(request, maxPixelSize: PinThumbnailSizing.maxLongEdge, fillsPin: true) { state = $0 }
+      let image = try XCTUnwrap(state.thumbnail?.image)
+      let long = max(image.width, image.height)
+      XCTAssertLessThanOrEqual(long, 288)
+      if max(width, height) > min(width, height) * 3 {
+        XCTAssertEqual(long, 288)
+      } else {
+        XCTAssertGreaterThanOrEqual(min(image.width, image.height), target - 1)
+      }
+      let refreshed = ThumbnailRequest(file: file, revision: 1)
+      await state.load(refreshed, maxPixelSize: PinThumbnailSizing.maxLongEdge, fillsPin: true) {
+        XCTAssertTrue($0.thumbnail?.image === image)
+      }
+    }
+  }
+
   @MainActor func testPinPressUsesTheVisibleThumbnailAndOnlyChangesTabForAValidPreview() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

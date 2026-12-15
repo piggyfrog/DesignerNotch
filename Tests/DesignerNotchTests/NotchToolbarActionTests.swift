@@ -3,6 +3,26 @@ import XCTest
 @testable import DesignerNotch
 
 final class NotchToolbarActionTests: XCTestCase {
+  func testToolbarSymbolsFitShortDisplaysWithoutChangingTheClickArea() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    for height: CGFloat in [24, 26, 28, 32, 38, 40] {
+      let visible = screen.insetBy(dx: 0, dy: height)
+      let mac = NotchLayout(screen: screen, visible: visible, safeTop: height, hardwareWidth: 185)
+      let external = NotchLayout(screen: screen, visible: visible, safeTop: 0, hardwareWidth: 0,
+        virtualNotchSize: CGSize(width: 185, height: height))
+      for layout in [mac, external] {
+        XCTAssertEqual(layout.toolbarActionWidth, height)
+        XCTAssertEqual(layout.primaryActionFrame(left: true).size, CGSize(width: height, height: height))
+        for normal: CGFloat in [12, 13, 14, 16] {
+          let rendered = layout.toolbarSymbolSize(normal)
+          if height >= 28 { XCTAssertEqual(rendered, normal) }
+          else { XCTAssertLessThan(rendered, normal) }
+          XCTAssertLessThanOrEqual(rendered * 18 / normal, height - 10 + 0.001)
+        }
+      }
+    }
+  }
+
   func testMusicHelpDistinguishesPendingCommandsFromPlaybackAndSharedBlocks() {
     let playing = NotchToolInformation.playback(.playing, busy: false, unavailable: nil)
     XCTAssertEqual(playing.help, "暂停")

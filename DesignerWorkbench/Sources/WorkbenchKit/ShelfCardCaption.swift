@@ -13,19 +13,38 @@ struct ShelfCaptionWarning: PreferenceKey {
   }
 }
 
+struct ShelfCaptionLayout {
+  let height: CGFloat
+  let fade: CGFloat
+
+  init(height: CGFloat, imageHeight: CGFloat? = nil) {
+    // Keep the space reserved for video playback and duration badges stable.
+    guard let imageHeight, imageHeight.isFinite, imageHeight > 0 else {
+      self.height = height
+      fade = 10
+      return
+    }
+    // Leave room for the 24-point controls, including on panoramic thumbnails.
+    self.height = min(height, max(26, imageHeight / 2))
+    fade = min(28, max(5, (imageHeight - self.height) * 0.22))
+  }
+}
+
 extension View {
   func shelfCardCaption<Caption: View>(
-    onHoverOnly: Bool, height: CGFloat, @ViewBuilder caption: () -> Caption
+    onHoverOnly: Bool, height: CGFloat, imageHeight: CGFloat? = nil, @ViewBuilder caption: () -> Caption
   ) -> some View {
-    modifier(ShelfCardCaption(onHoverOnly: onHoverOnly, height: height, caption: caption()))
+    let layout = ShelfCaptionLayout(height: height, imageHeight: imageHeight)
+    return modifier(ShelfCardCaption(onHoverOnly: onHoverOnly, height: layout.height,
+      fade: layout.fade, caption: caption()))
   }
 }
 
 private struct ShelfCardCaption<Caption: View>: ViewModifier {
   let onHoverOnly: Bool
   let height: CGFloat
+  let fade: CGFloat
   let caption: Caption
-  private let fade: CGFloat = 10
   @State private var hovering = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -73,10 +92,15 @@ private struct ShelfCardCaption<Caption: View>: ViewModifier {
     if reduceTransparency || contrast == .increased {
       Color.black
     } else {
+      let line = (fade + height * 0.30) / (height + fade)
       LinearGradient(stops: [
-        .init(color: .clear, location: 0),
-        .init(color: .black.opacity(0.72), location: 0.38),
-        .init(color: .black.opacity(0.88), location: 1),
+        .init(color: .black.opacity(0), location: 0),
+        .init(color: .black.opacity(0.07), location: line * 0.24),
+        .init(color: .black.opacity(0.31), location: line * 0.52),
+        .init(color: .black.opacity(0.61), location: line * 0.80),
+        .init(color: .black.opacity(0.75), location: line),
+        .init(color: .black.opacity(0.82), location: line + (1 - line) * 0.45),
+        .init(color: .black.opacity(0.85), location: 1),
       ], startPoint: .top, endPoint: .bottom)
       .padding(.top, -fade)
     }

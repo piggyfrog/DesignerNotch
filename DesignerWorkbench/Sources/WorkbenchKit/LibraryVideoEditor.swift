@@ -130,6 +130,7 @@ struct VideoTrimSelection {
   @State private var isPlaying = false
   @State private var volume = VideoPlayerVolume()
   @State private var hoveringVolume = false
+  @Environment(\.colorSchemeContrast) private var contrast
   @State private var timeObserver: Any?
   @State private var editing = false
   @State private var loadError: String?
@@ -530,10 +531,26 @@ struct VideoTrimSelection {
   }
 
   private var frameStepControls: some View {
-    HStack(spacing: 3) {
+    pairedControls {
       frameStepButton(-1)
+    } trailing: {
       frameStepButton(1)
     }
+  }
+
+  private func pairedControls<First: View, Second: View>(
+    @ViewBuilder _ first: () -> First, @ViewBuilder trailing: () -> Second
+  ) -> some View {
+    let shape = RoundedRectangle(cornerRadius: LibraryStyle.corner)
+    let stroke = contrast == .increased ? Color.white.opacity(0.50) : LibraryStyle.stroke
+    return HStack(spacing: 0) {
+      first()
+      Rectangle().fill(stroke).frame(width: 1, height: 16)
+      trailing()
+    }
+    .background(LibraryStyle.card, in: shape)
+    .clipShape(shape)
+    .overlay(shape.strokeBorder(stroke).allowsHitTesting(false))
   }
 
   private func frameStepButton(_ direction: Int) -> some View {
@@ -543,10 +560,10 @@ struct VideoTrimSelection {
       && frameEdges?.boundary(at: playbackTime, direction: direction) == true
     let hint = isPlaying ? "暂停并跳到" + title : title + (previous ? " · ←" : " · →")
     let help = atBoundary ? (previous ? "已是第一帧" : "已是最后一帧") : hint
-    return Button(title, systemImage: previous ? "backward.end" : "forward.end") {
+    return Button(title, systemImage: previous ? "backward.frame.fill" : "forward.frame.fill") {
       stepFrame(direction)
     }
-    .buttonStyle(LibraryButtonStyle())
+    .buttonStyle(LibraryButtonStyle(emphasis: .segment, cornerRadius: 0))
     .help(canStepFrame ? help : frameIssue ?? help)
     .disabled(!canStepFrame || atBoundary)
   }
@@ -606,16 +623,21 @@ struct VideoTrimSelection {
       Button("拷贝当前帧", systemImage: "document.on.document") { captureFrame(.clipboard) }
         .buttonStyle(LibraryButtonStyle())
         .help(frameIssue ?? "将当前帧作为图片拷贝到剪贴板")
-      HStack(spacing: 1) {
+      pairedControls {
         Button("保存当前帧", systemImage: "square.and.arrow.down") { captureFrame(.library) }
-          .buttonStyle(LibraryButtonStyle()).disabled(!model.mayWrite)
+          .buttonStyle(LibraryButtonStyle(emphasis: .segment, cornerRadius: 0))
+          .disabled(!model.mayWrite)
           .help(frameIssue ?? writeIssue ?? "将当前帧保存到灵感库")
+      } trailing: {
         Menu {
           Button("另存为 PNG…") { captureFrame(.file) }
         } label: {
-          Image(systemName: "chevron.down").frame(width: 20)
+          Image(systemName: "chevron.down")
+            .font(.system(size: 9, weight: .semibold))
+            .frame(width: 28, height: 28)
         }
-        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+        .menuIndicator(.hidden).menuStyle(.button)
+        .buttonStyle(LibraryButtonStyle(emphasis: .segment, padding: 0, cornerRadius: 0))
         .help(frameIssue ?? "另存当前帧为 PNG 文件").accessibilityLabel("更多保存方式")
       }
       if frameTask != nil {

@@ -20,7 +20,36 @@ enum PhotoAdjustmentValue {
   }
 }
 
+/// Direction cues sit behind the native slider, including while its thumb is pressed.
+enum PhotoSliderRamp {
+  case temperature, tint, hue
+  case bandHue(PhotoColorBand), bandSaturation(PhotoColorBand), bandLightness(PhotoColorBand)
+
+  var colors: [Color] {
+    let middle = Color(white: 0.42)
+    func tone(_ angle: Double, saturation: Double = 0.76, brightness: Double = 0.91) -> Color {
+      let unit = angle / 360
+      return Color(hue: unit - floor(unit), saturation: saturation, brightness: brightness)
+    }
+    switch self {
+    case .temperature:
+      return [tone(214), middle, tone(39)]
+    case .tint:
+      return [tone(137), middle, tone(310)]
+    case .hue:
+      return stride(from: -180.0, through: 180.0, by: 30).map { tone($0, saturation: 0.69) }
+    case .bandHue(let band):
+      return [-30.0, 0, 30].map { tone(band.hueAngle + $0) }
+    case .bandSaturation(let band):
+      return [middle, tone(band.hueAngle, saturation: 1)]
+    case .bandLightness(let band):
+      return [Color(white: 0.09), tone(band.hueAngle), Color(white: 0.93)]
+    }
+  }
+}
+
 struct PhotoAdjustmentReadout: View {
+  static let columnWidth: CGFloat = 54
   let title: String
   let display: String
   let changed: Bool
@@ -34,7 +63,8 @@ struct PhotoAdjustmentReadout: View {
       .font(.caption.monospacedDigit())
       .foregroundStyle(changed ? LibraryStyle.accent : LibraryStyle.muted)
       .lineLimit(1).minimumScaleFactor(0.8)
-      .frame(width: 54, height: 23, alignment: .trailing)
+      .padding(.horizontal, 4)
+      .frame(width: Self.columnWidth, height: 23, alignment: .trailing)
       .background(active ? LibraryStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 5))
       .accessibilityHidden(true)
     if changed && enabled {
@@ -55,6 +85,8 @@ struct PhotoStudioControls: View {
 
   @State private var expanded: Set<Section> = [.light]
   @State private var band = PhotoColorBand.red
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorSchemeContrast) private var contrast
 
   private enum Section: String {
     case light = "光线"
@@ -80,6 +112,7 @@ struct PhotoStudioControls: View {
     var range = -100.0...100.0
     var step = 1.0
     var unit = ""
+    var ramp: PhotoSliderRamp?
     var id: String { name }
   }
 
@@ -93,14 +126,14 @@ struct PhotoStudioControls: View {
   ]
 
   private static let whiteBalance: [Adjustment] = [
-    Adjustment(name: "色温", key: \.temperature),
-    Adjustment(name: "色偏", key: \.tint),
+    Adjustment(name: "色温", key: \.temperature, ramp: .temperature),
+    Adjustment(name: "色偏", key: \.tint, ramp: .tint),
   ]
 
   private static let color: [Adjustment] = [
     Adjustment(name: "自然饱和度", key: \.vibrance),
     Adjustment(name: "饱和度", key: \.saturation),
-    Adjustment(name: "色相", key: \.hue, range: -180.0...180.0, unit: "°"),
+    Adjustment(name: "色相", key: \.hue, range: -180.0...180.0, unit: "°", ramp: .hue),
   ]
 
   private static let curve: [Adjustment] = [
@@ -212,14 +245,14 @@ struct PhotoStudioControls: View {
         slider(control.name, value: Binding(
           get: { edits[keyPath: control.key] },
           set: { edits[keyPath: control.key] = $0 }
-        ), range: control.range, step: control.step, unit: control.unit)
+        ), range: control.range, step: control.step, unit: control.unit, ramp: control.ramp)
       }
     }
   }
 
   private func slider(
     _ title: String, value: Binding<Double>, range: ClosedRange<Double> = -100...100,
-    step: Double = 1, unit: String = ""
+    step: Double = 1, unit: String = "", ramp: PhotoSliderRamp? = nil
   ) -> some View {
     let current = value.wrappedValue
     let display = PhotoAdjustmentValue.label(current, signed: range.lowerBound < 0,
@@ -227,12 +260,23 @@ struct PhotoStudioControls: View {
     let snapped = Binding(get: { value.wrappedValue }, set: { amount in
       value.wrappedValue = PhotoAdjustmentValue.snapped(amount, step: step, range: range)
     })
-    return HStack(spacing: 8) {
+    return HStack(spacing: 6) {
       Text(title).font(.caption).foregroundStyle(LibraryStyle.text)
-        .frame(width: 62, alignment: .leading).lineLimit(1)
+        .lineLimit(1).minimumScaleFactor(0.9)
+        .frame(width: PhotoAdjustmentReadout.columnWidth, alignment: .leading)
         .accessibilityHidden(true)
       Slider(value: snapped, in: range, onEditingChanged: onEditingChanged)
         .controlSize(.small)
+        .background {
+          if let ramp, enabled, contrast != .increased {
+            Capsule().fill(LinearGradient(colors: ramp.colors, startPoint: .leading, endPoint: .trailing))
+              .frame(height: 4).allowsHitTesting(false).accessibilityHidden(true)
+          }
+          if range.lowerBound == -range.upperBound, current != 0, enabled, contrast != .increased {
+            Rectangle().fill(LibraryStyle.muted.opacity(0.72))
+              .frame(width: 1, height: 8).allowsHitTesting(false).accessibilityHidden(true)
+          }
+        }
         .accessibilityLabel(title)
         .accessibilityValue(display)
         .accessibilityAdjustableAction { direction in
@@ -252,35 +296,34 @@ struct PhotoStudioControls: View {
     .frame(minHeight: 25)
   }
 
+  private func bandButton(_ color: PhotoColorBand) -> some View {
+    let edited = edits.colorMixer[color] != nil
+    return Button { band = color } label: {
+      VStack(spacing: 3) {
+        Circle().fill(swatch(color)).frame(width: 15, height: 15)
+          .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 1))
+          .padding(3)
+          .overlay(Circle().strokeBorder(color == band ? LibraryStyle.text : .clear, lineWidth: 1.5))
+        Circle().fill(edited ? LibraryStyle.accent : .clear)
+          .frame(width: 4, height: 4)
+      }
+      .frame(maxWidth: .infinity, minHeight: 28)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 0, cornerRadius: 6))
+    .help(PhotoAdjustmentValue.swatchHelp(color, adjustment: edits.colorMixer[color]))
+    .accessibilityLabel(color.rawValue)
+    .accessibilityValue(edited ? "已调整" : "")
+    .accessibilityAddTraits(color == band ? .isSelected : [])
+  }
+
   private var colorMixer: some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack(spacing: 0) {
-        ForEach(PhotoColorBand.allCases) { color in
-          Button { band = color } label: {
-            Circle().fill(swatch(color)).frame(width: 15, height: 15)
-              .overlay {
-                Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
-              }
-              .padding(3)
-              .overlay {
-                Circle().strokeBorder(color == band ? LibraryStyle.text : .clear, lineWidth: 1.5)
-              }
-              .overlay(alignment: .bottomTrailing) {
-                if edits.colorMixer[color] != nil {
-                  Circle().fill(LibraryStyle.text).frame(width: 5, height: 5)
-                }
-              }
-              .frame(maxWidth: .infinity, minHeight: 28)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 0, cornerRadius: 6))
-          .help(PhotoAdjustmentValue.swatchHelp(color, adjustment: edits.colorMixer[color]))
-          .accessibilityLabel(color.rawValue)
-          .accessibilityAddTraits(color == band ? .isSelected : [])
-        }
+        ForEach(PhotoColorBand.allCases) { color in bandButton(color) }
       }
       HStack(spacing: 4) {
-        Text(band.rawValue).font(.caption.weight(.medium)).foregroundStyle(LibraryStyle.muted)
+        Text(band.rawValue).font(.caption.weight(.semibold)).foregroundStyle(LibraryStyle.text)
           .accessibilityAddTraits(.isHeader)
         Spacer()
         Button("重置\(band.rawValue)", systemImage: "arrow.counterclockwise") {
@@ -292,9 +335,9 @@ struct PhotoStudioControls: View {
         .disabled(edits.colorMixer[band] == nil)
       }
       VStack(spacing: 2) {
-        slider("色相", value: mixerValue(\.hue, for: band))
-        slider("饱和度", value: mixerValue(\.saturation, for: band))
-        slider("明亮度", value: mixerValue(\.luminance, for: band))
+        slider("色相", value: mixerValue(\.hue, for: band), ramp: .bandHue(band))
+        slider("饱和度", value: mixerValue(\.saturation, for: band), ramp: .bandSaturation(band))
+        slider("明亮度", value: mixerValue(\.luminance, for: band), ramp: .bandLightness(band))
       }
     }
   }
@@ -331,8 +374,33 @@ struct PhotoStudioControls: View {
   }
 }
 
-private struct PhotoStudioCurvePlot: View {
+struct PhotoStudioCurvePlot: View {
   let points: [CGPoint]
+
+  // Match the natural cubic spline through the five evenly spaced tone controls.
+  // The three inner coefficients solve a tridiagonal system with zero end curvature.
+  nonisolated static func trace(_ points: [CGPoint]) -> [CGPoint] {
+    guard points.count == 5 else { return points }
+    let y = points.map(\.y)
+    let left = y[0] - 2 * y[1] + y[2]
+    let middle = y[1] - 2 * y[2] + y[3]
+    let right = y[2] - 2 * y[3] + y[4]
+    let center = (4 * middle - left - right) / 14
+    let coefficients: [CGFloat] = [0, (left - center) / 4, center, (right - center) / 4, 0]
+    let steps = 32
+    var samples = [points[0]]
+    for i in 0..<4 {
+      for step in 1...steps {
+        let b = CGFloat(step) / CGFloat(steps)
+        let a = 1 - b
+        let x = a * points[i].x + b * points[i + 1].x
+        let value = a * y[i] + b * y[i + 1]
+          + (a * a * a - a) * coefficients[i] + (b * b * b - b) * coefficients[i + 1]
+        samples.append(CGPoint(x: x, y: min(1, max(0, value))))
+      }
+    }
+    return samples
+  }
 
   var body: some View {
     Canvas { context, size in
@@ -354,9 +422,12 @@ private struct PhotoStudioCurvePlot: View {
         path.move(to: map(.zero))
         path.addLine(to: map(CGPoint(x: 1, y: 1)))
       }
-      context.stroke(guide, with: .color(LibraryStyle.muted.opacity(0.55)),
+      let curve = Path { $0.addLines(Self.trace(points).map(map)) }
+      var adjustment = curve
+      adjustment.closeSubpath()
+      context.fill(adjustment, with: .color(LibraryStyle.accent.opacity(0.14)), style: FillStyle(eoFill: true))
+      context.stroke(guide, with: .color(LibraryStyle.muted.opacity(0.65)),
         style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
-      let curve = Path { $0.addLines(points.map(map)) }
       context.stroke(curve, with: .color(LibraryStyle.accent), lineWidth: 1.5)
       for point in points {
         let center = map(point)

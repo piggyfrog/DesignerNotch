@@ -3,15 +3,18 @@ import SwiftUI
 import WorkbenchKit
 
 struct ColorHistoryRange: Equatable {
-  static let headerHeight: CGFloat = 28
+  static let headerHeight: CGFloat = 25
+  static let bottomInset: CGFloat = 3
   static let rowHeight: CGFloat = 32
+  static let swatchSize: CGFloat = 20
   static let visibleLimit = 5
   let first: Int
   let last: Int
   let count: Int
+  let fadeHeight: CGFloat
 
   static func height(count: Int) -> CGFloat {
-    headerHeight + CGFloat(min(visibleLimit, max(1, count))) * rowHeight
+    headerHeight + CGFloat(min(visibleLimit, max(1, count))) * rowHeight + bottomInset
   }
 
   init?(count: Int, offset: CGFloat, height: CGFloat) {
@@ -22,6 +25,13 @@ struct ColorHistoryRange: Equatable {
     first = Int(floor(top / Self.rowHeight)) + 1
     last = min(count, Int(ceil((top + height) / Self.rowHeight)))
     self.count = count
+    // Feather partial rows only. A fully visible swatch stays true to its HEX value.
+    func distanceToRowEdge(_ y: CGFloat) -> CGFloat {
+      let part = y.truncatingRemainder(dividingBy: Self.rowHeight)
+      return min(part, Self.rowHeight - part)
+    }
+    let margin = (Self.rowHeight - Self.swatchSize) / 2
+    fadeHeight = min(margin, max(distanceToRowEdge(top), distanceToRowEdge(top + height)))
   }
 
   var text: String { first == last ? "\(first) / \(count)" : "\(first)–\(last) / \(count)" }
@@ -29,14 +39,20 @@ struct ColorHistoryRange: Equatable {
 
 struct ColorSwatch: View {
   let color: PickedColor
+  @Environment(\.pixelLength) private var pixelLength
+  @Environment(\.colorSchemeContrast) private var contrast
+
   var body: some View {
     let rgb = color.components
-    RoundedRectangle(cornerRadius: 4)
+    let shape = RoundedRectangle(cornerRadius: 5)
+    shape
       .fill(Color(.sRGB, red: rgb.red, green: rgb.green, blue: rgb.blue, opacity: 1))
-      .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.45), lineWidth: 1))
+      .overlay(shape.strokeBorder(.white.opacity(contrast == .increased ? 0.65 : 0.35),
+        lineWidth: contrast == .increased ? 1 : pixelLength))
       .accessibilityHidden(true)
   }
 }
+
 struct RecentColorHistoryView: View {
   private struct CopyFeedback {
     let id = UUID()
@@ -52,22 +68,25 @@ struct RecentColorHistoryView: View {
   @State private var visibleRows: ColorHistoryRange?
 
   var body: some View {
+    let surface = Color(white: 0.08)
     VStack(alignment: .leading, spacing: 0) {
       HStack {
         Text("最近颜色")
         Spacer(minLength: 4)
         if let visibleRows, visibleRows.count == session.recentColors.count {
-          Text(visibleRows.text).monospacedDigit()
+          Text(visibleRows.text).font(.system(size: 10).monospacedDigit())
             .help("滚动查看最近取色")
             .accessibilityLabel("第 \(visibleRows.first) 到 \(visibleRows.last) 项，共 \(visibleRows.count) 项")
         }
       }
       .font(.system(size: 11, weight: .medium))
-      .foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: ColorHistoryRange.headerHeight)
+      .foregroundStyle(.secondary).padding(.horizontal, 12)
+      .padding(.top, ColorHistoryRange.bottomInset)
+      .frame(height: ColorHistoryRange.headerHeight)
       GeometryReader { viewport in
         let height = viewport.size.height
         let count = session.recentColors.count
-        ScrollView {
+        WorkbenchScrollView(surface: surface, inset: 5, reach: visibleRows?.fadeHeight ?? 0) {
           VStack(spacing: 0) {
             ForEach(session.recentColors) { color in
               colorRow(color)
@@ -82,7 +101,8 @@ struct RecentColorHistoryView: View {
         .scrollIndicators(.automatic)
         .id(session.recentColors.first?.id)
       }
-    }.foregroundStyle(.white).background(Color(white: 0.08))
+      .padding(.bottom, ColorHistoryRange.bottomInset)
+    }.foregroundStyle(.white).background(surface)
       .clipShape(IslandAccessoryShape.colorHistory)
       .overlay(IslandAccessoryShape.colorHistory.stroke(.white.opacity(0.12), lineWidth: 1)
         .allowsHitTesting(false))
@@ -123,7 +143,9 @@ struct ColorHistoryRow: View {
     let status = copied.map { $0 ? "已复制" : "复制失败" } ?? ""
     Button(action: copy) {
       HStack(spacing: 0) {
-        ColorSwatch(color: color).frame(width: 18, height: 18).padding(.trailing, 10)
+        ColorSwatch(color: color)
+          .frame(width: ColorHistoryRange.swatchSize, height: ColorHistoryRange.swatchSize)
+          .padding(.trailing, 8)
         Text(color.hex).font(.system(size: 12, design: .monospaced)).fixedSize()
         Spacer(minLength: 5)
         if let copied {
@@ -136,6 +158,7 @@ struct ColorHistoryRow: View {
           .foregroundStyle(copied ? Color.white : .orange)
         } else if highlighted {
           WorkbenchGlyph(.copy, size: 12).frame(width: 13, height: 13)
+            .foregroundStyle(.white.opacity(contrast == .increased ? 1 : 0.75))
         }
       }
       .lineLimit(1).padding(.horizontal, 12).frame(height: ColorHistoryRange.rowHeight)

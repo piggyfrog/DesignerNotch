@@ -135,17 +135,22 @@ import XCTest
         let size = CGSize(width: width, height: width * 9 / 16)
         XCTAssertEqual(VideoPosterBadgeLayout(size: size, captionInset: inset), .inline)
       }
-      for width: CGFloat in [180, 190, 208, 230, 300] {
+      for width in stride(from: CGFloat(178), through: 320, by: 0.5) {
         let size = CGSize(width: width, height: width * 9 / 16)
         let layout = VideoPosterBadgeLayout(size: size, captionInset: inset)
-        guard case .centered(let diameter) = layout else { return XCTFail("Missing play mark") }
-        XCTAssertTrue((16...32).contains(diameter))
-        XCTAssertLessThanOrEqual((size.height + diameter) / 2, size.height - inset)
+        guard case .centered(let diameter, let offset) = layout else { return XCTFail("Missing play mark") }
+        XCTAssertTrue((24...32).contains(diameter))
+        XCTAssertTrue((-5...0).contains(offset))
+        XCTAssertGreaterThanOrEqual((size.height - diameter) / 2 + offset, 26)
+        XCTAssertLessThanOrEqual((size.height + diameter) / 2 + offset, size.height - inset)
+        if size.height >= 2 * inset + diameter { XCTAssertEqual(offset, 0) }
       }
     }
     XCTAssertEqual(VideoPosterBadgeLayout(size: CGSize(width: 42, height: 42), captionInset: 0), .thumbnail)
     XCTAssertEqual(VideoPosterBadgeLayout(size: CGSize(width: 84, height: 68), captionInset: 0),
-      .centered(diameter: 16))
+      .centered(diameter: 16, offset: 0))
+    XCTAssertEqual(VideoPosterBadgeLayout(size: CGSize(width: 224, height: 166), captionInset: 0),
+      .centered(diameter: 32, offset: 0))
   }
 
   func testPosterKeepsShortClipsVisibleAndShowsExtraPrecisionOnlyWhenNeeded() {
@@ -275,6 +280,26 @@ import XCTest
     let final = try await brightness(at: duration)
     XCTAssertLessThan(early + 30, late)
     XCTAssertEqual(final, late, accuracy: 2)
+  }
+
+  func testTimelineThumbnailPreservesFrameShapeAndFitsNarrowTracks() {
+    let fit = LibraryVideoTimeline.Preview.size
+    let landscape = CGSize(width: 256, height: 144)
+    let portrait = CGSize(width: 81, height: 144)
+    XCTAssertEqual(fit(landscape, 490), CGSize(width: 168, height: 94.5))
+    XCTAssertEqual(fit(portrait, 490), CGSize(width: 74.25, height: 132))
+    XCTAssertEqual(fit(.zero, 490), .zero)
+    XCTAssertEqual(fit(landscape, .nan), .zero)
+    for width: CGFloat in [40, 80, 105, 168, 490] {
+      for frame in [portrait, landscape, CGSize(width: 144, height: 144),
+        CGSize(width: 256, height: 108), CGSize(width: 192, height: 144), CGSize(width: 65, height: 144)] {
+        let size = fit(frame, width)
+        XCTAssertGreaterThan(size.height, 0)
+        XCTAssertLessThanOrEqual(size.height, 132.001)
+        XCTAssertLessThanOrEqual(size.width, min(168, width))
+        XCTAssertEqual(size.width / size.height, frame.width / frame.height, accuracy: 0.0001)
+      }
+    }
   }
 
   func testTimelinePreviewFindsTheFrameUsedForSavingAndRespectsRotationAndBounds() async throws {

@@ -60,6 +60,11 @@ struct NotchLayout {
   var centerX: CGFloat { virtualRegionSize == nil ? hardwareMidX ?? screen.midX : screen.midX }
   var topInset: CGFloat { hasNotch ? safeTop : 0 }
   var toolbarHeight: CGFloat { hasNotchRegion ? notchHeight : 32 }
+  func toolbarSymbolSize(_ normal: CGFloat) -> CGFloat {
+    // Keep the symbol inside the highlight on shorter menu bars without shrinking the button.
+    let scale = (min(toolbarHeight, toolbarActionWidth) - 10) / 18
+    return normal * min(1, max(0.5, scale))
+  }
   private var virtualTop: CGFloat { min(screen.maxY, visible.maxY) }
   private var virtualRegionSize: CGSize? {
     guard !hasNotch, let size = virtualNotchSize, size.width.isFinite, size.height.isFinite,
@@ -277,7 +282,8 @@ struct NotchLayout {
       expanded.width = expandedBodyWidth(pinnedCount: pinnedCount)
       size = expanded
     case .musicCard:
-      let contentHeight: CGFloat = showsMusicActivity ? (usesHorizontalMusicCard ? MusicCardMetrics.coverSize : 142) : 92
+      let contentHeight: CGFloat = showsMusicActivity
+        ? (usesHorizontalMusicCard ? MusicCardMetrics.coverSize : 142) : MusicCardMetrics.idleRowHeight
       let feedbackHeight: CGFloat = musicCommandFailed ? MusicCardMetrics.feedbackHeight : 0
       size = CGSize(
         width: toolbarContainerFrame.width,

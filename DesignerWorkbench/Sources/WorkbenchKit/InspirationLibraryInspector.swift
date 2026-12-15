@@ -66,7 +66,7 @@ enum LibraryRegenerationState: Equatable {
     let kind = ShelfGalleryCategory.kind(of: item)
     let isImage = kind == .images
     let issue = LibraryMediaIssue.check(file, kind: kind)
-    ScrollView {
+    WorkbenchScrollView(surface: LibraryStyle.panel, inset: LibraryStyle.inspectorInset, reach: 9) {
       VStack(alignment: .leading, spacing: 14) {
         if kind.supportsTags {
           LibraryInspectorPreview(file: file, revision: model.assetRevision, isImage: isImage,
@@ -88,20 +88,22 @@ enum LibraryRegenerationState: Equatable {
         }
 
         LibraryStyle.divider
-        VStack(alignment: .leading, spacing: 7) {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
           let date = item.created.formatted(.dateTime.year().month().day().hour().minute())
           property("添加时间", value: date)
           if let origin = item.imageOrigin { property("来源", value: origin.title) }
           if let source = item.sourceURL {
-            LabeledContent("来源网址") {
+            GridRow(alignment: .firstTextBaseline) {
+              Text("来源网址").fixedSize().accessibilityHidden(true)
               LibrarySourceLink(source: source, open: model.open)
             }
-            .font(.caption).foregroundStyle(LibraryStyle.muted)
           }
           if let metadata {
             property("尺寸", value: "\(Int(metadata.pixelWidth)) × \(Int(metadata.pixelHeight)) px")
           }
         }
+        .font(.caption)
+        .foregroundStyle(LibraryStyle.muted)
 
         if kind.supportsTags {
           LibraryStyle.divider
@@ -115,7 +117,9 @@ enum LibraryRegenerationState: Equatable {
           assetDescription(isImage: isImage, issue: issue)
         }
       }
-      .padding(14)
+      .padding(.horizontal, LibraryStyle.inspectorInset)
+      .padding(.top, LibraryGallerySizing.padding)
+      .padding(.bottom, LibraryStyle.inspectorInset)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .background(LibraryStyle.panel)
@@ -137,20 +141,24 @@ enum LibraryRegenerationState: Equatable {
         if kind == .images {
           let pinned = model.isPinned(item.id)
           let pinIssue = model.pinActionUnavailableReason(for: item.id, imageIssue: issue?.help)
-          Button(pinned ? "取消固定" : "固定", systemImage: pinned ? "pin.slash" : "pin") {
+          Button {
             if pinned { model.unpin(item.id) } else { model.pin(item) }
+          } label: {
+            Label(pinned ? "取消固定" : "固定", systemImage: pinned ? "pin.slash" : "pin")
+              .lineLimit(1).frame(maxWidth: .infinity)
           }
-          .buttonStyle(LibraryButtonStyle(emphasis: pinned ? .selected : .quiet, height: 28, padding: 8))
+          .buttonStyle(LibraryButtonStyle(emphasis: pinned ? .selected : .quiet, height: 28, padding: 5))
           .disabled(pinIssue != nil)
           .help(pinIssue ?? (pinned ? "从图钉栏移除，保留灵感库原图" : "固定到图钉栏"))
         }
         let exportIssue = model.exportUnavailableReason(for: item)
-        Button("导出…", systemImage: "square.and.arrow.up") { model.export(item, move: false) }
-          .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 8))
-          .disabled(exportIssue != nil)
-          .help(exportIssue ?? "导出副本，保留灵感库中的素材")
-          .accessibilityLabel("导出副本")
-        Spacer(minLength: 0)
+        Button { model.export(item, move: false) } label: {
+          Label("导出…", systemImage: "square.and.arrow.up").lineLimit(1).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 5))
+        .disabled(exportIssue != nil)
+        .help(exportIssue ?? "导出副本，保留灵感库中的素材")
+        .accessibilityLabel("导出副本")
         Menu {
           if kind == .images {
             Button("复制图片") { model.copyImage(item) }.disabled(issue != nil)
@@ -170,6 +178,7 @@ enum LibraryRegenerationState: Equatable {
           Image(systemName: "ellipsis").frame(width: 28, height: 28)
         }
         .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+        .frame(width: 28, height: 28)
         .help("更多素材操作").accessibilityLabel("更多素材操作")
       }
     }
@@ -197,11 +206,12 @@ enum LibraryRegenerationState: Equatable {
   }
 
   private func property(_ name: String, value: String) -> some View {
-    LabeledContent(name) {
-      WorkbenchFittingText(value).foregroundStyle(.primary)
+    GridRow(alignment: .firstTextBaseline) {
+      Text(name).fixedSize().accessibilityHidden(true)
+      WorkbenchFittingText(value)
+        .foregroundStyle(LibraryStyle.text)
+        .accessibilityLabel(name).accessibilityValue(value)
     }
-    .font(.caption)
-    .foregroundStyle(LibraryStyle.muted)
   }
 
   private func regenerateAssetInfo(isImage: Bool, issue: LibraryMediaIssue?) -> some View {

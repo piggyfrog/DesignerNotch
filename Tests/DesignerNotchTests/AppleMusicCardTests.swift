@@ -535,6 +535,44 @@ final class AppleMusicCardTests: XCTestCase {
     XCTAssertEqual(CompactLyricMotion.distance(overflow: 0, elapsed: 2, duration: 4), 0)
   }
 
+  func testShortLyricCentersOnIslandAndLongerTextNeverIntrudesIntoCover() {
+    for height: CGFloat in [28, 32, 38, 40] {
+      let metrics = CompactMusicRowMetrics(height: height, columnWidth: height, coverLeading: 4)
+      let left = metrics.coverColumnSpan + CompactMusicRowMetrics.spacing
+      let layout = metrics.lyricPlacement
+      for width: CGFloat in [252, 300, 332, 492, 732] {
+        let viewport = width - left - metrics.edgeInset
+        for text: CGFloat in [40, 120, width - left * 2, viewport - 3, viewport, 980] {
+          let x = left + layout.start(for: text, in: viewport)
+          XCTAssertGreaterThanOrEqual(x, left)
+          if text <= width - left * 2 {
+            XCTAssertEqual(x + text / 2, width / 2)
+          } else {
+            XCTAssertEqual(x, left)
+          }
+          if text <= viewport { XCTAssertLessThanOrEqual(x + text, width - metrics.edgeInset) }
+        }
+      }
+    }
+  }
+
+  func testShortMenuBarsPreserveArtworkAndLyricAlignment() {
+    for height in stride(from: CGFloat(24), through: 32, by: 0.5) {
+      let metrics = CompactMusicRowMetrics(height: height, columnWidth: height, coverLeading: 4)
+      XCTAssertEqual(metrics.coverSize, 14)
+      XCTAssertGreaterThanOrEqual((height - metrics.coverSize) / 2, 5)
+      XCTAssertEqual(metrics.coverTarget, CGRect(x: 0, y: 0, width: height, height: height))
+      XCTAssertEqual(metrics.coverColumnSpan, height + 4)
+      XCTAssertEqual(metrics.edgeInset, 9)
+      XCTAssertEqual(metrics.lyricHeight, height - 8)
+    }
+    for width in stride(from: CGFloat(1), through: 24, by: 1) {
+      let metrics = CompactMusicRowMetrics(height: 24, columnWidth: width, coverLeading: 0)
+      XCTAssertLessThanOrEqual(metrics.coverSize, metrics.coverTarget.width)
+      XCTAssertLessThanOrEqual(metrics.coverTarget.maxX, metrics.coverColumnSpan)
+    }
+  }
+
   func testCompactMusicMatchesCoverInsetsWithoutMovingTheLyricColumn() {
     for height: CGFloat in [32, 38, 40] {
       let leading: CGFloat = 4
@@ -560,6 +598,29 @@ final class AppleMusicCardTests: XCTestCase {
     XCTAssertEqual(narrow.coverTarget.midX, 16)
     XCTAssertLessThanOrEqual(narrow.coverTarget.maxX, narrow.coverColumnSpan)
     XCTAssertEqual(narrow.lyricHeight, 24)
+  }
+
+  @MainActor func testBlackCoverHasAnInsideEdgeWithoutPaintingTheLargerHitArea() throws {
+    let black = try artworkFixture { bitmap in
+      bitmap.setFillColor(gray: 0, alpha: 1)
+      bitmap.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+    }
+    for (size, target): (CGFloat, CGFloat) in [(14, 24), (16, 28), (52, 52), (102, 102)] {
+      let cover = AppleMusicCoverButton(data: black, size: size, targetSize: target,
+        compact: size < 24, action: {})
+      let renderer = ImageRenderer(content: cover.background(.black))
+      renderer.scale = 2
+      let pixels = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+      XCTAssertEqual(pixels.pixelsWide, Int(target * 2))
+      let y = pixels.pixelsHigh / 2
+      let edge = Int(target - size)
+      func brightness(at x: Int) throws -> CGFloat {
+        try XCTUnwrap(pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent)
+      }
+      XCTAssertGreaterThan(try brightness(at: edge), 0.04)
+      XCTAssertLessThan(try brightness(at: pixels.pixelsWide / 2), 0.02)
+      if edge > 0 { XCTAssertLessThan(try brightness(at: edge - 1), 0.02) }
+    }
   }
 
   func testCoverInteractionContainsArtworkAndDoesNotExtendIntoLyrics() {
@@ -636,7 +697,7 @@ final class AppleMusicCardTests: XCTestCase {
         XCTAssertEqual(lower.maxY, upper.minY, accuracy: 0.001)
         let usesHorizontal = width == 1512
         XCTAssertEqual(layout.usesHorizontalMusicCard, usesHorizontal)
-        let panelHeight: CGFloat = showsActivity ? (usesHorizontal ? 130 : 170) : 120
+        let panelHeight: CGFloat = showsActivity ? (usesHorizontal ? 130 : 170) : 96
         XCTAssertEqual(lower.height, panelHeight + layout.recoveryBandHeight, accuracy: 0.001)
         if usesHorizontal {
           let controlsWidth = layout.toolbarWidth - 2 * MusicCardMetrics.inset - MusicCardMetrics.columnGap

@@ -5,6 +5,24 @@ import XCTest
 @testable import WorkbenchKit
 
 final class ShelfGalleryLayoutTests: XCTestCase {
+  func testHoverCaptionFitsPanoramasAndLeavesVideoBadgeSpaceUnchanged() {
+    for height: CGFloat in [30, 32] {
+      let video = ShelfCaptionLayout(height: height)
+      XCTAssertEqual(video.height, height)
+      XCTAssertEqual(video.fade, 10)
+      var previous: CGFloat = 0
+      for mediaHeight: CGFloat in [40, 49, 60, 72, 110, 160, 265, 600] {
+        let layout = ShelfCaptionLayout(height: height, imageHeight: mediaHeight)
+        XCTAssertTrue((26...height).contains(layout.height))
+        XCTAssertTrue((5...28).contains(layout.fade))
+        XCTAssertGreaterThanOrEqual(layout.fade, previous)
+        XCTAssertLessThanOrEqual(layout.height + layout.fade, mediaHeight - 8)
+        previous = layout.fade
+      }
+      XCTAssertEqual(previous, 28)
+    }
+  }
+
   func testEveryThumbnailStepMapsToOneReachableColumnCountAcrossWindowWidths() {
     for viewport in stride(from: 340.0, through: 2600.0, by: 2.5) {
       let sizing = LibraryGallerySizing(viewport: viewport)

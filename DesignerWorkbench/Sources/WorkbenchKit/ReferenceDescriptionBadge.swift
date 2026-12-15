@@ -44,6 +44,21 @@ import IslandCore
   }
 }
 
+@MainActor struct ReferenceOverlayStyle {
+  let lineWidth: CGFloat
+  let outline: NSColor
+  let labelFill: NSColor
+
+  init() {
+    let workspace = NSWorkspace.shared
+    let strong = workspace.accessibilityDisplayShouldIncreaseContrast
+    lineWidth = strong ? 1 : 0.75
+    outline = .white.withAlphaComponent(strong ? 0.62 : 0.18)
+    let opaque = strong || workspace.accessibilityDisplayShouldReduceTransparency
+    labelFill = NSColor(white: 0.065, alpha: opaque ? 1 : 0.84)
+  }
+}
+
 /// Painted into the reference image, so the labels cannot intercept a drag or click.
 @MainActor enum ReferenceDescriptionBadge {
   struct Layout {
@@ -75,9 +90,17 @@ import IslandCore
   }
 
   static func draw(_ chips: [Layout]) {
+    guard !chips.isEmpty else { return }
+    let style = ReferenceOverlayStyle()
+    let inset = style.lineWidth / 2
     for chip in chips {
-      NSColor.black.withAlphaComponent(0.78).setFill()
+      style.labelFill.setFill()
       NSBezierPath(roundedRect: chip.background, xRadius: 6, yRadius: 6).fill()
+      let edge = NSBezierPath(roundedRect: chip.background.insetBy(dx: inset, dy: inset),
+        xRadius: 6 - inset, yRadius: 6 - inset)
+      style.outline.setStroke()
+      edge.lineWidth = style.lineWidth
+      edge.stroke()
       chip.text.draw(with: chip.textRect, options: drawingOptions, context: nil)
     }
   }

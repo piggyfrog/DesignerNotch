@@ -143,6 +143,7 @@ struct GalleryThumbnail: View {
       ZStack {
         if let loaded, loaded.request.source == request.source {
           Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
+            .background { ThumbnailTransparencyBackground(image: loaded.image) }
         } else if failed == request || request.source.version == nil {
           UnavailableGalleryThumbnail(kind: .images, help: "无法预览图片")
         } else {

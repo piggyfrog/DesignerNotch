@@ -197,6 +197,20 @@ final class NotchLayoutTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(terminal.minY, layout.visible.minY)
     }
   }
+  func testColorHistoryOnlySoftensTheClippedPartOfARow() {
+    for offset: CGFloat in [-8, 0, 32, 96, 224, 240] {
+      XCTAssertEqual(ColorHistoryRange(count: 12, offset: offset, height: 160)?.fadeHeight, 0)
+    }
+    for offset: CGFloat in [1, 2.5, 5, 6, 9, 16] {
+      for top in [32 - offset, 32 + offset] {
+        let fade = ColorHistoryRange(count: 12, offset: top, height: 160)?.fadeHeight
+        XCTAssertEqual(fade, min(offset, 6))
+      }
+    }
+    XCTAssertEqual(ColorHistoryRange(count: 12, offset: 0, height: 140)?.fadeHeight, 6)
+    XCTAssertEqual(ColorHistoryRange.rowHeight - 12, ColorHistoryRange.swatchSize)
+  }
+
   func testColorHistoryShowsOnlyScrollableRangesAndClampsElasticScrolling() {
     XCTAssertEqual(ColorHistoryRange.height(count: 1), 60)
     XCTAssertEqual(ColorHistoryRange.height(count: .max), 188)

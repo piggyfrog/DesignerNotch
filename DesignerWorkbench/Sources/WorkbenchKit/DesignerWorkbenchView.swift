@@ -69,9 +69,10 @@ import SwiftUI
       }
       Group {
         if model.selectedTab == 4 {
-          ClipboardLibraryView(model: model)
+          ClipboardLibraryView(model: model, inIsland: !usesOwnBackground)
         } else {
-          InspirationGallery(model: model, prompts: prompts, inspectNote: { inspectingNote = $0 }) {
+          InspirationGallery(model: model, prompts: prompts, inIsland: !usesOwnBackground,
+            inspectNote: { inspectingNote = $0 }) {
             shelfStatus
           }
         }
@@ -175,7 +176,15 @@ import SwiftUI
     .onChange(of: addingImageURL) { _, value in model.presentingDialog = value }
   }
   private var navigation: some View {
-    HStack(spacing: 10) {
+    ViewThatFits(in: .horizontal) {
+      navigation(spacing: 10)
+      navigation(spacing: 2)
+    }
+    .frame(height: 28)
+  }
+
+  private func navigation(spacing: CGFloat) -> some View {
+    HStack(spacing: spacing) {
       if showsNavigation {
         Picker("工作区域", selection: $model.selectedTab) {
           Text("灵感库").tag(1)
@@ -183,27 +192,24 @@ import SwiftUI
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .frame(maxWidth: .infinity)
-      } else {
-        Spacer(minLength: 0)
+        .fixedSize()
       }
+      Spacer(minLength: 0)
       if model.clipboardPasteAvailable && model.selectedTab != 4 {
         Button {
           _ = model.importClipboard()
         } label: {
           WorkbenchGlyph(.paste, size: 14).frame(width: 16, height: 16)
-            .frame(width: 28, height: 28)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 0))
         .help("粘贴并保存到剪贴板库")
         .accessibilityLabel("粘贴并保存到剪贴板库")
       }
       if model.selectedTab == 1 {
         Button(action: openLibraryWindow) {
-          Image(systemName: "macwindow").font(.system(size: 13, weight: .medium))
-            .frame(width: 24, height: 26)
+          Image(systemName: "macwindow").font(.system(size: 14, weight: .medium))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 0))
         .help("打开灵感库窗口")
         .accessibilityLabel("打开灵感库窗口")
         Menu {
@@ -251,6 +257,7 @@ import SwiftUI
       .menuStyle(.borderlessButton)
       .menuIndicator(.hidden)
       .fixedSize()
+      .frame(width: 28, height: 28)
       .help("更多工作台操作")
       .accessibilityLabel("更多工作台操作")
     }

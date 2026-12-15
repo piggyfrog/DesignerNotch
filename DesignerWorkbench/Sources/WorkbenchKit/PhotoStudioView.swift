@@ -200,7 +200,7 @@ struct PhotoStudioDisplay {
           if display.panel != .crop || value != .split { Text(value.rawValue).tag(value) }
         }
       }
-      .pickerStyle(.segmented).labelsHidden().frame(width: 155)
+      .pickerStyle(.segmented).labelsHidden().frame(width: 155, alignment: .trailing)
       .accessibilityLabel("前后对比").disabled(source == nil || isSaving)
     }
     .padding(.horizontal, 16).frame(height: 54)
@@ -282,23 +282,32 @@ struct PhotoStudioDisplay {
   private var sidebar: some View {
     VStack(spacing: 10) {
       PhotoStudioHistogramView(histogram: visibleHistogram)
-      Picker("编辑工具", selection: $display.panel) {
-        ForEach(PhotoStudioDisplay.Panel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      HStack(spacing: 0) {
+        Picker("编辑工具", selection: $display.panel) {
+          ForEach(PhotoStudioDisplay.Panel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden().accessibilityLabel("编辑工具")
+        .onChange(of: display.panel) { _, _ in editingChanged(false) }
+        Spacer(minLength: 6)
+        if display.panel == .adjust {
+          Menu {
+            ForEach(Look.allCases, id: \.self) { look in
+              Button(look.rawValue) { applyLook(look) }
+            }
+          } label: {
+            Label("预设", systemImage: "sparkles")
+          }
+          .menuStyle(.borderlessButton)
+          .help("替换当前调色和效果，保留裁切、旋转和翻转")
+          .fixedSize()
+        } else if source != nil {
+          orientationTools
+        }
       }
-      .pickerStyle(.segmented).labelsHidden().accessibilityLabel("编辑工具")
-      .onChange(of: display.panel) { _, _ in editingChanged(false) }
-      ScrollView {
+      .frame(height: 32)
+      WorkbenchScrollView(surface: LibraryStyle.panel, inset: 0, reach: 9) {
         VStack(alignment: .leading, spacing: 10) {
           if display.panel == .adjust {
-            Menu {
-              ForEach(Look.allCases, id: \.self) { look in
-                Button(look.rawValue) { applyLook(look) }
-              }
-            } label: {
-              Label("预设", systemImage: "sparkles")
-            }
-            .menuStyle(.borderlessButton)
-            .help("替换当前调色和效果，保留裁切、旋转和翻转")
             PhotoStudioControls(edits: editBinding, onEditingChanged: editingChanged)
           } else if let source {
             cropTools(source)
@@ -340,31 +349,33 @@ struct PhotoStudioDisplay {
     }
   }
 
+  private var orientationTools: some View {
+    HStack(spacing: 5) {
+      Button("逆时针旋转 90°", systemImage: "rotate.left") { rotate(clockwise: false) }
+        .help("逆时针旋转 90°")
+      Button("顺时针旋转 90°", systemImage: "rotate.right") { rotate(clockwise: true) }
+        .help("顺时针旋转 90°")
+      Button("水平翻转", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+        flip(horizontal: true)
+      }
+      .buttonStyle(LibraryButtonStyle(emphasis: edits.flipHorizontal ? .selected : .control,
+        height: 32, padding: 4))
+      .help(edits.flipHorizontal ? "取消水平翻转" : "水平翻转")
+      .accessibilityAddTraits(edits.flipHorizontal ? .isSelected : [])
+      Button("垂直翻转", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down") {
+        flip(horizontal: false)
+      }
+      .buttonStyle(LibraryButtonStyle(emphasis: edits.flipVertical ? .selected : .control,
+        height: 32, padding: 4))
+      .help(edits.flipVertical ? "取消垂直翻转" : "垂直翻转")
+      .accessibilityAddTraits(edits.flipVertical ? .isSelected : [])
+    }
+    .labelStyle(.iconOnly)
+    .buttonStyle(LibraryButtonStyle(height: 32, padding: 4))
+  }
+
   private func cropTools(_ source: PhotoStudioSource) -> some View {
     VStack(alignment: .leading, spacing: 15) {
-      HStack(spacing: 5) {
-        Button("逆时针旋转 90°", systemImage: "rotate.left") { rotate(clockwise: false) }
-          .help("逆时针旋转 90°")
-        Button("顺时针旋转 90°", systemImage: "rotate.right") { rotate(clockwise: true) }
-          .help("顺时针旋转 90°")
-        Button("水平翻转", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-          flip(horizontal: true)
-        }
-        .buttonStyle(LibraryButtonStyle(emphasis: edits.flipHorizontal ? .selected : .control,
-          height: 32, padding: 4))
-        .help(edits.flipHorizontal ? "取消水平翻转" : "水平翻转")
-        .accessibilityAddTraits(edits.flipHorizontal ? .isSelected : [])
-        Button("垂直翻转", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down") {
-          flip(horizontal: false)
-        }
-        .buttonStyle(LibraryButtonStyle(emphasis: edits.flipVertical ? .selected : .control,
-          height: 32, padding: 4))
-        .help(edits.flipVertical ? "取消垂直翻转" : "垂直翻转")
-        .accessibilityAddTraits(edits.flipVertical ? .isSelected : [])
-      }
-      .labelStyle(.iconOnly)
-      .buttonStyle(LibraryButtonStyle(height: 32, padding: 4))
-
       VStack(alignment: .leading, spacing: 4) {
         let angleLabel = PhotoAdjustmentValue.label(edits.straighten, precision: 1, unit: "°")
         HStack {

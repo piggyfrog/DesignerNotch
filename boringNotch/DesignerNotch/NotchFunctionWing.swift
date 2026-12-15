@@ -100,7 +100,7 @@ struct NotchFunctionWing: View {
     return Button {
       _ = panel.openMusicCard()
     } label: {
-      WorkbenchGlyph(.music, size: 16)
+      WorkbenchGlyph(.music, size: panel.layout.toolbarSymbolSize(16))
     }
     .buttonStyle(NotchToolStyle(restingOpacity: 0.16 * panel.visual.expandedMusicOpacity,
       interactive: opacity > 0.5))
@@ -127,7 +127,7 @@ struct NotchFunctionWing: View {
     let info = NotchToolInformation.playback(playback, busy: music.busy, unavailable: unavailableReason)
     let visible = interactive && opacity > 0.5
     return Button { music.control(.playPause) } label: {
-      WorkbenchGlyph(playback?.playPauseSymbol ?? .play, size: 14)
+      WorkbenchGlyph(playback?.playPauseSymbol ?? .play, size: panel.layout.toolbarSymbolSize(14))
     }
     .buttonStyle(NotchToolStyle(interactive: visible))
     .frame(width: panel.layout.toolbarActionWidth, height: panel.layout.toolbarHeight)
@@ -162,7 +162,8 @@ struct NotchFunctionWing: View {
         if let tab = action.tab { panel.selectFunction(tab) }
       }
     } label: {
-      WorkbenchGlyph(action.symbol, size: action.symbolSize).frame(width: 18, height: 18)
+      WorkbenchGlyph(action.symbol, size: panel.layout.toolbarSymbolSize(action.symbolSize))
+        .frame(width: 18, height: 18)
     }
     .buttonStyle(NotchToolStyle(selected: selected, interactive: isInteractive))
     .modifier(NotchToolHelp(text: info.help))
@@ -240,6 +241,7 @@ private struct NotchToolFace: View {
   let style: NotchToolStyle
   @State private var hovering = false
   @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.pixelLength) private var pixelLength
   @Environment(\.isEnabled) private var isEnabled
   private var active: Bool { isEnabled && style.interactive }
   private var fill: Double {
@@ -254,11 +256,23 @@ private struct NotchToolFace: View {
   var body: some View {
     configuration.label
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(.white.opacity(fill), in: RoundedRectangle(cornerRadius: 5))
-      .overlay(alignment: .bottom) {
-        if style.selected { Capsule().fill(.white).frame(width: 9, height: 2).padding(.bottom, 2) }
+      .background {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let high = contrast == .increased
+        shape.fill(.white.opacity(fill))
+          .overlay {
+            if style.selected {
+              shape.strokeBorder(
+                LinearGradient(colors: [.white.opacity(high ? 0.8 : 0.25), .white.opacity(high ? 0.6 : 0.08)],
+                  startPoint: .top, endPoint: .bottom),
+                lineWidth: high ? 1 : pixelLength)
+            }
+          }
+          .frame(maxWidth: 28, maxHeight: 28)
+          .padding(2)
+          .allowsHitTesting(false)
       }
-      .padding(3).contentShape(Rectangle())
+      .contentShape(Rectangle())
       .opacity(isEnabled ? 1 : 0.45)
       .onHover { hovering = $0 && style.interactive }
       .onChange(of: style.interactive) { _, interactive in if !interactive { hovering = false } }

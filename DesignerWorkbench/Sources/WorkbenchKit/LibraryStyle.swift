@@ -13,6 +13,8 @@ enum LibraryStyle {
   static let selection = accent.opacity(0.15)
   static let corner: CGFloat = 8
   static let cardCorner: CGFloat = 10
+  static let sidebarInset: CGFloat = 10
+  static let inspectorInset: CGFloat = 14
 
   static var divider: some View { Divider().overlay(stroke).accessibilityHidden(true) }
 }
@@ -152,7 +154,7 @@ struct LibraryCopyButton: View {
 }
 
 struct LibraryButtonStyle: ButtonStyle {
-  enum Emphasis { case primary, control, quiet, selected }
+  enum Emphasis { case primary, control, quiet, selected, segment }
 
   var emphasis: Emphasis = .control
   var height: CGFloat = 28
@@ -199,7 +201,7 @@ private struct LibraryButtonFace: View {
     case .primary: LibraryStyle.canvas
     case .selected: LibraryStyle.accent
     case .quiet: hovered || configuration.isPressed ? LibraryStyle.text : LibraryStyle.muted
-    case .control: LibraryStyle.text
+    case .control, .segment: LibraryStyle.text
     }
   }
 
@@ -212,6 +214,7 @@ private struct LibraryButtonFace: View {
   }
 
   private var outline: Color {
+    if emphasis == .segment { return .clear }
     if contrast == .increased && enabled && (emphasis != .quiet || hovered || configuration.isPressed) {
       return .white.opacity(0.50)
     }
@@ -223,7 +226,7 @@ private struct LibraryButtonFace: View {
     return switch emphasis {
     case .primary: LibraryStyle.accent
     case .selected: LibraryStyle.selection
-    case .quiet: .clear
+    case .quiet, .segment: .clear
     case .control: LibraryStyle.card
     }
   }

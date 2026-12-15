@@ -76,13 +76,20 @@ struct VideoPosterDuration: Equatable {
 enum VideoPosterBadgeLayout: Equatable {
   case thumbnail
   case inline
-  case centered(diameter: CGFloat)
+  case centered(diameter: CGFloat, offset: CGFloat)
 
   init(size: CGSize, captionInset: CGFloat) {
-    // Keep the centered play mark clear of the time above it and the title below it.
+    // Reserve the hover title at rest, too, so the play mark doesn't jump on hover.
     let room = size.height - 2 * max(26, captionInset)
     if size.width >= 84 && room >= 16 {
-      self = .centered(diameter: min(32, room))
+      if captionInset > 0 {
+        let available = size.height - captionInset - 26
+        let diameter = min(available, 32, max(24, (size.height / 4).rounded()))
+        let offset = min(0, (size.height - diameter) / 2 - captionInset)
+        self = .centered(diameter: diameter, offset: offset)
+      } else {
+        self = .centered(diameter: min(32, room), offset: 0)
+      }
     } else if captionInset > 0 && size.width >= 84 {
       self = .inline
     } else {
@@ -131,9 +138,9 @@ struct LibraryVideoPoster: View {
             compactBadge(duration: loaded.duration)
           case .inline:
             timeBadge(VideoPosterDuration(loaded.duration), showsPlay: true)
-              .padding(5).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-          case .centered(let diameter):
-            playbackBadge(diameter: diameter, duration: loaded.duration)
+              .padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+          case .centered(let diameter, let offset):
+            playbackBadge(diameter: diameter, offset: offset, duration: loaded.duration)
           }
         }
       }
@@ -165,12 +172,13 @@ struct LibraryVideoPoster: View {
     }
   }
 
-  private func playbackBadge(diameter: CGFloat, duration: Double) -> some View {
+  private func playbackBadge(diameter: CGFloat, offset: CGFloat, duration: Double) -> some View {
     Image(systemName: "play.fill")
       .font(.system(size: diameter * 0.4, weight: .semibold))
       .foregroundStyle(.white)
       .frame(width: diameter, height: diameter)
       .background(.black.opacity(0.65), in: Circle())
+      .offset(y: offset)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .allowsHitTesting(false)
       .overlay(alignment: .topTrailing) {

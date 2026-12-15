@@ -147,20 +147,26 @@ import SwiftUI
   }
 
   private var toolbar: some View {
-    HStack(spacing: 14) {
-      importControls.frame(width: sidebarWidth - 14, alignment: .leading)
+    HStack(spacing: 0) {
+      importControls
+        .padding(.horizontal, LibraryStyle.sidebarInset)
+        .frame(width: sidebarWidth)
+      // Match both divider widths at either backing scale, even with details hidden.
+      LibraryStyle.divider.hidden()
       search
-      Spacer(minLength: 0)
-      HStack(spacing: 5) {
+        .padding(.horizontal, LibraryGallerySizing.padding)
+      LibraryStyle.divider.hidden()
+      HStack(spacing: 0) {
         Menu {
           Button("资料库管理…") { management.showing = true }
           packageActions(includeExport: true)
           Divider()
           Button("最近删除…") { modal = .recentlyDeleted }
         } label: {
-          Image(systemName: "gearshape").frame(width: 28, height: toolbarHeight)
+          Image(systemName: "gearshape").frame(width: toolbarHeight, height: toolbarHeight)
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .frame(width: toolbarHeight, height: toolbarHeight)
         .help("资料库管理").accessibilityLabel("资料库管理")
         Menu {
           Picker("排序", selection: $order) {
@@ -171,6 +177,7 @@ import SwiftUI
             .font(.subheadline.weight(.medium))
         }
         .menuStyle(.borderlessButton).fixedSize()
+        .frame(maxWidth: .infinity)
         .help("排序").accessibilityLabel("排序").accessibilityValue(order.rawValue)
         Button {
           showsInspector.toggle()
@@ -182,8 +189,9 @@ import SwiftUI
         .help(showsInspector ? "隐藏详情" : "显示详情")
         .accessibilityLabel(showsInspector ? "隐藏详情" : "显示详情")
       }
+      .padding(.horizontal, LibraryStyle.inspectorInset)
+      .frame(width: inspectorWidth)
     }
-    .padding(.horizontal, 18)
     .frame(height: 48)
     .background(LibraryStyle.chrome)
   }
@@ -207,10 +215,12 @@ import SwiftUI
 
   private var importControls: some View {
     HStack(spacing: 0) {
-      Button("导入素材…", systemImage: "plus") { model.chooseFiles() }
-        .buttonStyle(LibraryButtonStyle(emphasis: .primary, height: toolbarHeight, padding: 10, cornerRadius: 0))
-        .keyboardShortcut("o")
-        .help("从本机导入素材")
+      Button { model.chooseFiles() } label: {
+        Label("导入素材…", systemImage: "plus").lineLimit(1).frame(maxWidth: .infinity)
+      }
+      .buttonStyle(LibraryButtonStyle(emphasis: .primary, height: toolbarHeight, padding: 10, cornerRadius: 0))
+      .keyboardShortcut("o")
+      .help("从本机导入素材")
       Rectangle().fill(LibraryStyle.canvas.opacity(0.20))
         .frame(width: 1, height: toolbarHeight).accessibilityHidden(true)
       Menu {
@@ -234,7 +244,7 @@ import SwiftUI
       .frame(width: 30, height: toolbarHeight)
       .help("导入方式").accessibilityLabel("导入方式")
     }
-    .fixedSize()
+    .fixedSize(horizontal: false, vertical: true)
     .background(LibraryStyle.selection.opacity(model.mayWrite ? 1 : 0.42))
     .clipShape(RoundedRectangle(cornerRadius: LibraryStyle.corner))
     .disabled(!model.mayWrite)
@@ -264,13 +274,13 @@ import SwiftUI
     }
     .font(.subheadline)
     .padding(.horizontal, 11)
-    .frame(minWidth: 210, idealWidth: 400, maxWidth: 460)
+    .frame(minWidth: 210, idealWidth: 400, maxWidth: .infinity)
     .frame(height: toolbarHeight)
     .libraryField(focused: searchFocused)
   }
 
   private func sidebar(counts: [ShelfGalleryCategory: Int], pinned: Int, folderCounts: [UUID: Int]) -> some View {
-    ScrollView {
+    WorkbenchScrollView(surface: LibraryStyle.panel, inset: LibraryStyle.sidebarInset, reach: 9) {
       LazyVStack(alignment: .leading, spacing: 3) {
         sidebarRow("全部素材", icon: "square.grid.2x2.fill", count: counts.values.reduce(0, +),
           target: .category(.all))
@@ -304,8 +314,9 @@ import SwiftUI
           .contextMenu { folderMenu(folder) }
         }
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 12)
+      .padding(.horizontal, LibraryStyle.sidebarInset)
+      .padding(.top, LibraryGallerySizing.padding)
+      .padding(.bottom, 12)
     }
     .frame(maxHeight: .infinity)
     .background(LibraryStyle.panel)
@@ -348,7 +359,7 @@ import SwiftUI
         .help("文件夹选项").accessibilityLabel("文件夹选项")
       }
     }
-    .font(.caption).padding(.horizontal, 18).padding(.vertical, 11)
+    .font(.caption).padding(.horizontal, LibraryGallerySizing.padding).padding(.vertical, 11)
     .background(LibraryStyle.panel)
   }
 
@@ -395,7 +406,7 @@ import SwiftUI
         let aspects = listing.aspects(using: ratios)
         let spacing = LibraryGallerySizing.spacing
         let plan = LibraryGallerySizing(viewport: geometry.size.width).layout(aspects, preferred: thumbnailWidth)
-        ScrollView {
+        WorkbenchScrollView(surface: LibraryStyle.canvas, inset: LibraryGallerySizing.padding) {
           HStack(alignment: .top, spacing: spacing) {
             ForEach(plan.columns.indices, id: \.self) { column in
               LazyVStack(spacing: spacing) {
@@ -450,7 +461,8 @@ import SwiftUI
       }
     }
     .frame(height: height)
-    .shelfCardCaption(onHoverOnly: showsCaptionOnHover, height: 32) {
+    .shelfCardCaption(onHoverOnly: showsCaptionOnHover, height: 32,
+      imageHeight: kind == .images ? height : nil) {
       HStack(spacing: 5) {
         WorkbenchFittingText(item.title).frame(maxWidth: .infinity, alignment: .leading)
         if pinned {

@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor struct ClipboardLibraryView: View {
   @ObservedObject var model: WorkbenchModel
+  let inIsland: Bool
   @State private var expandedText: UUID?
   @FocusState private var searchFocused: Bool
 
@@ -18,7 +19,7 @@ import SwiftUI
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(14)
       } else {
-        ScrollView {
+        WorkbenchScrollView(surface: .black, inset: 0, reach: inIsland ? 9 : 0) {
           LazyVStack(spacing: 0) {
             ForEach(items) { item in
               row(item)

@@ -17,13 +17,19 @@ struct PhotoStudioHistogram: Sendable {
     let blue: Double
   }
 
+  // Leave room for both sides of the first and last peaks inside the rounded plot.
+  static func plotInset(width: CGFloat) -> CGFloat { min(5, width / 4) }
+
   static func position(of bin: Int, width: CGFloat) -> CGFloat {
-    width * CGFloat(bin) / CGFloat(binCount - 1)
+    let inset = plotInset(width: width)
+    return inset + (width - 2 * inset) * CGFloat(bin) / CGFloat(binCount - 1)
   }
 
   static func bin(at x: CGFloat, width: CGFloat) -> Int? {
     guard width.isFinite, width > 0, x >= 0, x <= width else { return nil }
-    return Int((x / width * CGFloat(binCount - 1)).rounded())
+    let inset = plotInset(width: width)
+    let fraction = min(1, max(0, (x - inset) / (width - 2 * inset)))
+    return Int((fraction * CGFloat(binCount - 1)).rounded())
   }
 
   func readout(at bin: Int) -> Readout? {
@@ -115,10 +121,11 @@ struct PhotoStudioHistogramView: View {
     let interactive = histogram != nil && isEnabled
     VStack(alignment: .leading, spacing: 5) {
       PhotoStudioHistogramHeader(histogram: histogram, bin: interactive ? hoveredBin : nil)
-      Canvas { context, bounds in
+      Canvas(colorMode: .linear) { context, bounds in
+        let inset = PhotoStudioHistogram.plotInset(width: bounds.width)
         let guide = Path { path in
           for division in 1...3 {
-            let x = bounds.width * CGFloat(division) / 4
+            let x = inset + (bounds.width - 2 * inset) * CGFloat(division) / 4
             path.move(to: CGPoint(x: x, y: 0))
             path.addLine(to: CGPoint(x: x, y: bounds.height))
           }
@@ -126,10 +133,12 @@ struct PhotoStudioHistogramView: View {
         context.stroke(guide, with: .color(LibraryStyle.stroke), lineWidth: 1)
         guard let histogram else { return }
         let maximum = max(histogram.red.max() ?? 0, histogram.green.max() ?? 0, histogram.blue.max() ?? 0, 1)
+        // Equal contributions add to neutral gray regardless of draw order.
+        context.blendMode = .plusLighter
         let channels: [([Int], Color)] = [
-          (histogram.red, Color(red: 0.97, green: 0.37, blue: 0.46)),
-          (histogram.green, Color(red: 0.39, green: 0.86, blue: 0.64)),
-          (histogram.blue, Color(red: 0.40, green: 0.64, blue: 1)),
+          (histogram.red, Color(.sRGBLinear, red: 0.80, green: 0.085, blue: 0.11)),
+          (histogram.green, Color(.sRGBLinear, red: 0.05, green: 0.67, blue: 0.20)),
+          (histogram.blue, Color(.sRGBLinear, red: 0.12, green: 0.215, blue: 0.66)),
         ]
         for (values, color) in channels {
           let path = Path { path in
@@ -142,7 +151,9 @@ struct PhotoStudioHistogramView: View {
             path.addLine(to: CGPoint(x: bounds.width, y: bounds.height))
             path.closeSubpath()
           }
-          context.fill(path, with: .color(color.opacity(0.38)))
+          let fill = Gradient(colors: [color.opacity(0.44), color.opacity(0.32)])
+          context.fill(path, with: .linearGradient(fill, startPoint: .zero,
+            endPoint: CGPoint(x: 0, y: bounds.height)))
         }
       }
       .frame(height: 59)
@@ -153,8 +164,9 @@ struct PhotoStudioHistogramView: View {
           Color.clear.overlay(alignment: .leading) {
             if interactive, let hoveredBin {
               let x = PhotoStudioHistogram.position(of: hoveredBin, width: width)
-              Rectangle().fill(.white.opacity(0.74)).frame(width: 1)
-                .offset(x: max(0, min(x - 0.5, width - 1)))
+              Rectangle().fill(.white.opacity(0.88)).frame(width: 1)
+                .frame(width: 2).background(.black.opacity(0.4))
+                .offset(x: max(0, min(x - 1, width - 2)))
             }
           }
           .contentShape(RoundedRectangle(cornerRadius: 6))

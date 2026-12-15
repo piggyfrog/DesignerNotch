@@ -18,7 +18,8 @@ enum PinnedImageDrag { static let typeIdentifier = "io.github.piggyfrog.designer
     self.hide = hide
     self.showsControls = showsControls
   }
-  @State private var contentBounds: CGRect = .zero
+  @Environment(\.colorSchemeContrast) private var contrast
+  @State private var edges = ScrollEdgeFade(overflow: 0, distance: 0)
   private var imageCount: Int { model.pinnedImages.count }
 
   public var body: some View {
@@ -31,8 +32,9 @@ enum PinnedImageDrag { static let typeIdentifier = "io.github.piggyfrog.designer
     HStack(spacing: 0) {
       ScrollViewReader { proxy in
         GeometryReader { geometry in
+          let width = geometry.size.width
           let side = PinnedStripMetrics.sideInset(
-            imageCount: imageCount, viewportWidth: geometry.size.width)
+            imageCount: imageCount, viewportWidth: width)
           ScrollView(.horizontal) {
             HStack(spacing: 0) {
               blank(width: side)
@@ -82,29 +84,17 @@ enum PinnedImageDrag { static let typeIdentifier = "io.github.piggyfrog.designer
               blank(width: side)
             }
             .frame(height: PinnedStripMetrics.height)
-            .background {
-              GeometryReader { content in
-                Color.clear.preference(
-                  key: PinStripBounds.self,
-                  value: content.frame(in: .named("pin-strip-viewport")))
-              }
+            .onGeometryChange(for: ScrollEdgeFade.self) { proxy in
+              let frame = proxy.frame(in: .named("pin-strip-viewport"))
+              return ScrollEdgeFade(length: frame.width, viewport: width, offset: -frame.minX)
+            } action: { fade in
+              edges = fade
             }
           }
           .coordinateSpace(name: "pin-strip-viewport")
-          .onPreferenceChange(PinStripBounds.self) { contentBounds = $0 }
           .scrollIndicators(.hidden)
           .mask {
-            HStack(spacing: 0) {
-              LinearGradient(
-                colors: [contentBounds.minX < -0.5 ? .clear : .white, .white],
-                startPoint: .leading, endPoint: .trailing
-              ).frame(width: PinnedStripMetrics.inset)
-              Color.white
-              LinearGradient(
-                colors: [.white, contentBounds.maxX > geometry.size.width + 0.5 ? .clear : .white],
-                startPoint: .leading, endPoint: .trailing
-              ).frame(width: PinnedStripMetrics.inset)
-            }
+            edges.horizontalMask(width: width, reach: contrast == .increased ? 8 : PinnedStripMetrics.inset)
           }
           .onChange(of: model.pinRequestRevision) { _, _ in
             if imageCount > PinnedStripMetrics.maximumVisibleSlots,
@@ -141,9 +131,17 @@ enum PinnedImageDrag { static let typeIdentifier = "io.github.piggyfrog.designer
 
 }
 
-private struct PinStripBounds: PreferenceKey {
-  static let defaultValue: CGRect = .zero
-  static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+enum PinThumbnailSizing {
+  static let hoverScale: CGFloat = 1.18
+  static let maxLongEdge = 288
+
+  // A square crop fills from the short side. Keep enough pixels for a 2x display
+  // at hover size, without decoding the full length of panoramic screenshots.
+  static func pixelLimit(for metadata: GalleryImageMetadata?) -> Int {
+    let side = ceil(PinnedStripMetrics.thumbnail * hoverScale * 2)
+    guard let ratio = metadata?.aspectRatio, ratio.isFinite, ratio > 0 else { return Int(side) }
+    return Int(min(CGFloat(maxLongEdge), ceil(side * max(ratio, 1 / ratio))))
+  }
 }
 
 enum PinImageState {
@@ -158,7 +156,9 @@ enum PinImageState {
     return nil
   }
 
-  @MainActor func load(_ request: ThumbnailRequest, maxPixelSize: Int, update: (Self) -> Void) async {
+  @MainActor func load(
+    _ request: ThumbnailRequest, maxPixelSize: Int, fillsPin: Bool = false, update: (Self) -> Void
+  ) async {
     guard !Task.isCancelled else { return }
     guard let file = request.file, let version = request.version else {
       update(.unavailable)
@@ -169,7 +169,13 @@ enum PinImageState {
       return
     }
     update(.loading)
-    let pixels = await ThumbnailPipeline.shared.load(file, maxPixelSize: maxPixelSize)
+    var limit = maxPixelSize
+    if fillsPin {
+      let metadata = await ThumbnailPipeline.shared.metadata(file)
+      guard !Task.isCancelled else { return }
+      limit = min(limit, PinThumbnailSizing.pixelLimit(for: metadata))
+    }
+    let pixels = await ThumbnailPipeline.shared.load(file, maxPixelSize: limit)
     guard !Task.isCancelled else { return }
     guard let pixels, version.matches(file) else {
       update(.unavailable)
@@ -185,28 +191,36 @@ private struct PinThumbnail: View {
   @State private var state = PinImageState.loading
   @State private var hovering = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorSchemeContrast) private var contrast
   init(file: URL?, revision: UInt64, loaded: ((PinImageState) -> Void)? = nil) {
     request = ThumbnailRequest(file: file, revision: revision)
     self.loaded = loaded
   }
   var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 8)
+    let active = hovering && state.thumbnail != nil
     ZStack {
-      RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.08))
+      shape.fill(.white.opacity(0.08))
       if let image = state.thumbnail?.image {
         Image(decorative: image, scale: 1).resizable().scaledToFill()
           .frame(width: PinnedStripMetrics.thumbnail, height: PinnedStripMetrics.thumbnail)
           .clipped()
+          .background { ThumbnailTransparencyBackground(image: image, cell: 6) }
       } else if state.problem != nil {
         WorkbenchGlyph(.photoUnavailable).foregroundStyle(.secondary)
       }
     }.frame(width: PinnedStripMetrics.thumbnail, height: PinnedStripMetrics.thumbnail)
-      .clipShape(RoundedRectangle(cornerRadius: 8))
-      .scaleEffect(hovering && state.thumbnail != nil ? 1.18 : 1)
+      .clipShape(shape)
+      .overlay {
+        let opacity = contrast == .increased ? 0.52 : (active ? 0.30 : 0.14)
+        shape.strokeBorder(.white.opacity(opacity), lineWidth: 0.75).allowsHitTesting(false)
+      }
+      .scaleEffect(active ? PinThumbnailSizing.hoverScale : 1)
       .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
       .onHover { hovering = $0 }
       .onDisappear { hovering = false }
       .task(id: request) {
-        await state.load(request, maxPixelSize: 96) {
+        await state.load(request, maxPixelSize: PinThumbnailSizing.maxLongEdge, fillsPin: true) {
           state = $0
           loaded?($0)
         }
@@ -248,6 +262,7 @@ private struct PinThumbnail: View {
       ZStack {
         if let cover, cover.request.file == request.file, cover.request.version == request.version {
           Image(decorative: cover.image, scale: 1).resizable().scaledToFit()
+            .background { ThumbnailTransparencyBackground(image: cover.image) }
         } else if state.problem != nil {
           WorkbenchSymbol.photoUnavailable.label("本地图片已失效或无法读取")
         } else {

@@ -6,6 +6,7 @@ private let musicSecondaryText = Color.white.opacity(0.78)
 enum MusicCardMetrics {
   static let inset: CGFloat = 14
   static let coverSize: CGFloat = 102
+  static let idleRowHeight: CGFloat = 68
   static let columnGap: CGFloat = 14
   static let playbackButtonSize: CGFloat = 34
   static let playbackButtonGap: CGFloat = 12
@@ -23,15 +24,24 @@ enum MusicCardMetrics {
 
   var body: some View {
     VStack(alignment: .leading, spacing: MusicCardMetrics.rowGap) {
-      if music.state.showsActivity && usesHorizontalLayout {
+      if !music.state.showsActivity {
+        HStack(spacing: MusicCardMetrics.columnGap) {
+          cover(size: usesHorizontalLayout ? MusicCardMetrics.idleRowHeight : 56)
+          VStack(alignment: .leading, spacing: 7) {
+            trackInfo
+            controls
+          }
+        }
+        .frame(height: MusicCardMetrics.idleRowHeight)
+      } else if usesHorizontalLayout {
         HStack(alignment: .top, spacing: MusicCardMetrics.columnGap) {
           cover(size: MusicCardMetrics.coverSize)
           VStack(alignment: .leading, spacing: 0) {
             trackInfo
-              .frame(minHeight: MusicCardMetrics.trackInfoHeight, alignment: .leading)
-            Spacer(minLength: 4)
+              .frame(minHeight: MusicCardMetrics.trackInfoHeight, alignment: .topLeading)
+            Spacer(minLength: 1)
             controls
-            Spacer(minLength: 6)
+            Spacer(minLength: 2)
             progressBar
           }
           .frame(height: MusicCardMetrics.coverSize)
@@ -39,9 +49,9 @@ enum MusicCardMetrics {
       } else {
         HStack(spacing: 12) {
           cover(size: 52)
-          trackInfo
+          trackInfo.frame(minHeight: MusicCardMetrics.trackInfoHeight, alignment: .topLeading)
         }
-        if music.state.showsActivity { progressBar }
+        progressBar
         controls
       }
       if music.commandFailed {

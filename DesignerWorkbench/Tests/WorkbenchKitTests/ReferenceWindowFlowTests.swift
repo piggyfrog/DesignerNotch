@@ -78,6 +78,74 @@ import XCTest
   }
 }
 final class ReferenceWindowFlowTests: XCTestCase {
+  @MainActor func testReferenceDetailsOnlyAppearWhileHoveringTheSurface() async throws {
+    let f = try ReferenceFixture()
+    defer { f.cleanup() }
+    let item = try XCTUnwrap(f.model.items.first)
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 368, height: 248),
+      styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let surface = ReferenceImageSurface(model: f.model, id: item.id, pixelSize: CGSize(width: 4, height: 4),
+      frameChanged: { _ in }, sizeChanged: { _ in }, close: { XCTFail("Unexpected close") })
+    window.contentView = surface
+    defer {
+      surface.shutdown()
+      window.contentView = nil
+      window.close()
+    }
+    for _ in 0..<200 where surface.image == nil { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertNotNil(surface.image)
+    let close = try XCTUnwrap(surface.subviews.first { $0 is NSButton })
+    let button = CGPoint(x: close.frame.midX, y: close.frame.midY)
+    let center = CGPoint(x: surface.bounds.midX, y: surface.bounds.midY)
+    func event(_ point: CGPoint, _ kind: NSEvent.EventType = .mouseMoved) throws -> NSEvent {
+      try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: surface.convert(point, to: nil),
+        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 1, clickCount: 1, pressure: 0))
+    }
+    func snapshot() throws -> Data {
+      let bitmap = try XCTUnwrap(surface.bitmapImageRepForCachingDisplay(in: surface.bounds))
+      surface.cacheDisplay(in: surface.bounds, to: bitmap)
+      return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+    }
+    let initial = try snapshot()
+    let tags = "渐变 · 几何构成 · 色彩"
+    surface.setImageDescription(tags)
+    XCTAssertTrue(close.isHidden)
+    XCTAssertEqual(try snapshot(), initial)
+    surface.mouseEntered(with: try event(center))
+    XCTAssertFalse(close.isHidden)
+    let active = try snapshot()
+    XCTAssertNotEqual(initial, active)
+    surface.setImageDescription(nil)
+    XCTAssertNotEqual(try snapshot(), active)
+    surface.setImageDescription(tags)
+    surface.mouseMoved(with: try event(button))
+    XCTAssertFalse(close.isHidden)
+    XCTAssertEqual(close.toolTip, "关闭参考图")
+    surface.mouseMoved(with: try event(center))
+    XCTAssertNil(close.toolTip)
+    XCTAssertEqual(try snapshot(), active)
+    surface.mouseExited(with: try event(center))
+    XCTAssertTrue(close.isHidden)
+    XCTAssertEqual(try snapshot(), initial)
+    for point in [center, CGPoint(x: 2, y: center.y)] {
+      surface.mouseMoved(with: try event(point))
+      XCTAssertFalse(close.isHidden)
+      surface.mouseDown(with: try event(point, .leftMouseDown))
+      XCTAssertTrue(close.isHidden)
+      let farther = CGPoint(x: point.x + 12, y: point.y + 5)
+      surface.mouseDragged(with: try event(farther, .leftMouseDragged))
+      XCTAssertTrue(close.isHidden)
+      if point != center { XCTAssertEqual(try snapshot(), initial) }
+      surface.mouseUp(with: try event(CGPoint(x: -5, y: -5), .leftMouseUp))
+      XCTAssertTrue(close.isHidden)
+      XCTAssertEqual(try snapshot(), initial)
+    }
+    XCTAssertFalse(window.isVisible)
+  }
+
   @MainActor func testDropShowsVerifiedThumbnailImmediatelyThenRefinesAtTheSameAspect() async throws {
     let f = try ReferenceFixture()
     defer { f.cleanup() }

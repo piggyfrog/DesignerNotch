@@ -133,6 +133,7 @@ struct PhotoCropOverlay: View {
   }
 
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorSchemeContrast) private var contrast
   @State private var dragStart: Drag?
   @State private var hovered: PhotoCrop.Corner?
   @GestureState private var dragging = false
@@ -161,8 +162,13 @@ struct PhotoCropOverlay: View {
             }
           }
         }
-        context.stroke(guides, with: .color(.white.opacity(0.55)), lineWidth: 0.7)
-        context.stroke(Path(box), with: .color(.white), lineWidth: 1)
+        // Keep a dark keyline under the white guides so they survive highlights.
+        let stronger = contrast == .increased
+        let outline = Path(box)
+        context.stroke(guides, with: .color(.black.opacity(stronger ? 0.62 : 0.32)), lineWidth: stronger ? 2 : 1.6)
+        context.stroke(guides, with: .color(.white.opacity(stronger ? 0.9 : 0.62)), lineWidth: stronger ? 1 : 0.7)
+        context.stroke(outline, with: .color(.black.opacity(stronger ? 0.78 : 0.48)), lineWidth: 2)
+        context.stroke(outline, with: .color(.white), lineWidth: 1)
       }
       .allowsHitTesting(false)
       if crop != PhotoCrop.full {

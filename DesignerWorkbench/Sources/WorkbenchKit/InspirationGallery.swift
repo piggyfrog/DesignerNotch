@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor struct InspirationGallery<Status: View>: View {
   @ObservedObject var model: WorkbenchModel
   @ObservedObject var prompts: ImagePromptCoordinator
+  let inIsland: Bool
   let inspectNote: (ShelfItem) -> Void
   @ViewBuilder let status: () -> Status
 
@@ -32,7 +33,7 @@ import SwiftUI
         requiredTag: Binding(get: { listing.activeTag }, set: { requiredTag = $0 }),
         query: $model.shelfQuery, tags: listing.tagOptions, incomplete: listing.incompleteImages, prompts: prompts)
       GeometryReader { geometry in
-        ScrollView {
+        WorkbenchScrollView(surface: .black, inset: 0, reach: inIsland ? 16 : 0) {
           VStack(alignment: .leading, spacing: 12) {
             status()
             if prompts.showsModelInstallation {
@@ -88,7 +89,8 @@ import SwiftUI
       .frame(width: width, height: mediaHeight)
       .clipped()
     return preview.shelfCardCaption(onHoverOnly: showsCaptionOnHover,
-      height: showsCaptionOnHover ? 30 : ShelfGalleryLayout.defaultChromeHeight) {
+      height: showsCaptionOnHover ? 30 : ShelfGalleryLayout.defaultChromeHeight,
+      imageHeight: asset.kind == .images ? mediaHeight : nil) {
       HStack(spacing: 6) {
         WorkbenchFittingText(item.title).font(.caption.weight(.medium))
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,7 +305,7 @@ import SwiftUI
         .accessibilityLabel("素材分类 · \(category.title)")
         .fixedSize()
         tagSlot
-        searchField.frame(minWidth: 124, idealWidth: 154, maxWidth: 200).layoutPriority(1)
+        searchField.frame(minWidth: 108, idealWidth: 154, maxWidth: 200).layoutPriority(1)
       }
     }
     .frame(height: 30)

@@ -424,6 +424,11 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     defer { context.restoreGState() }
     context.setFillColor(color)
     context.fillEllipse(in: rect)
+    let style = ReferenceOverlayStyle()
+    let inset = style.lineWidth / 2
+    context.setStrokeColor(style.outline.cgColor)
+    context.setLineWidth(style.lineWidth)
+    context.strokeEllipse(in: rect.insetBy(dx: inset, dy: inset))
     let extent = min(rect.width, rect.height) * 0.56
     guard extent > 0, let image = icon.nativeImage(size: extent)?
       .withSymbolConfiguration(.init(paletteColors: [.white])),

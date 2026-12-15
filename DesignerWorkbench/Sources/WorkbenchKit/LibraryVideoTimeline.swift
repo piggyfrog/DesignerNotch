@@ -7,6 +7,18 @@ import SwiftUI
     let fraction: Double
     let image: CGImage
     let timeLabel: String
+
+    // Keep the familiar 16:9 footprint, fitting other ratios into a similar area.
+    // Cap portrait height so it stays below the decoded frame's 144-pixel limit.
+    static func size(for pixels: CGSize, trackWidth: CGFloat) -> CGSize {
+      guard trackWidth.isFinite, trackWidth > 0, pixels.width > 0, pixels.height > 0 else { return .zero }
+      let ratio = pixels.width / pixels.height
+      guard ratio.isFinite, ratio > 0 else { return .zero }
+      let maxWidth: CGFloat = 168
+      let area = maxWidth * maxWidth * 9 / 16
+      let width = min(trackWidth, maxWidth, sqrt(area * ratio), 132 * ratio)
+      return CGSize(width: width, height: width / ratio)
+    }
   }
 
   let playbackFraction: Double
@@ -132,7 +144,6 @@ import SwiftUI
 
   private func thumbnail(at fraction: Double, width: CGFloat, frame: Preview?) -> some View {
     let shape = RoundedRectangle(cornerRadius: LibraryStyle.corner)
-    let imageWidth = min(width, 168)
     let labelWidth = min(width, (availableDuration >= 3600 ? 94 : 74) + (precision == .milliseconds ? 7 : 0))
     // Clamp each element separately so decoding a frame never shifts the time under the pointer.
     func leading(_ elementWidth: CGFloat) -> CGFloat {
@@ -140,13 +151,15 @@ import SwiftUI
     }
     return VStack(alignment: .leading, spacing: 4) {
       if let frame {
+        let size = Preview.size(for: CGSize(width: frame.image.width, height: frame.image.height), trackWidth: width)
+        let anchorWidth = max(size.width, labelWidth)
         Image(decorative: frame.image, scale: 1)
           .resizable().scaledToFit()
-          .frame(width: imageWidth, height: imageWidth * 9 / 16)
+          .frame(width: size.width, height: size.height)
           .background(LibraryStyle.panel)
           .clipShape(shape)
           .overlay(shape.strokeBorder(LibraryStyle.stroke))
-          .offset(x: leading(imageWidth))
+          .offset(x: leading(anchorWidth) + (anchorWidth - size.width) / 2)
       }
       Text(frame?.timeLabel ?? timeLabel(fraction))
         .font(.caption2.monospacedDigit().weight(.medium))

@@ -21,7 +21,7 @@ cp "$fork_root/LICENSE" "$app_bundle/Contents/Resources/LICENSE-BoringNotch"
 python3 - "$app_bundle" "$workspace_root" <<'PY'
 import os,plistlib,sys,pathlib,subprocess
 bundle,root=map(pathlib.Path,sys.argv[1:])
-info={'CFBundleIdentifier':'io.github.piggyfrog.DesignerNotch','CFBundleName':'设计岛','CFBundleDisplayName':'设计岛','CFBundleExecutable':'DesignerNotch','CFBundleIconFile':'DesignerNotch.icns','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.14.48','CFBundleVersion':'133','LSMinimumSystemVersion':'14.0','LSUIElement':True,'NSAppleEventsUsageDescription':'设计岛需要读取当前曲目的封面、进度和歌词，并在你使用播放控件时操作音乐。','NSHighResolutionCapable':True}
+info={'CFBundleIdentifier':'io.github.piggyfrog.DesignerNotch','CFBundleName':'设计岛','CFBundleDisplayName':'设计岛','CFBundleExecutable':'DesignerNotch','CFBundleIconFile':'DesignerNotch.icns','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.14.49','CFBundleVersion':'134','LSMinimumSystemVersion':'14.0','LSUIElement':True,'NSAppleEventsUsageDescription':'设计岛需要读取当前曲目的封面、进度和歌词，并在你使用播放控件时操作音乐。','NSHighResolutionCapable':True}
 if os.environ.get('DESIGNER_NOTCH_PUBLIC_BUILD') != '1':
     info['CFBundleIdentifier'] += '.dev'
     info['DesignerIslandDataRoot'] = str(root/'.local-data')
