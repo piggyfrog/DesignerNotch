@@ -69,8 +69,53 @@ import XCTest
     }
     XCTAssertEqual(app.release, newer)
     XCTAssertNil(app.chrome)
-    XCTAssertTrue(AppUpdatePage(current: current, catalog: store, manual: true).canRetry)
-    XCTAssertFalse(AppUpdatePage(current: current, catalog: nil, manual: true).canRetry)
+    XCTAssertEqual(AppUpdatePage(current: current, catalog: store, manual: true).retry, .release)
+    XCTAssertEqual(AppUpdatePage(current: current, catalog: app, manual: true).retry, .chrome)
+    XCTAssertNil(AppUpdatePage(current: current, catalog: nil, manual: true).retry)
+    XCTAssertNil(AppUpdatePage(current: current, catalog: app, manual: false).retry)
+    XCTAssertEqual(AppUpdatePage(current: current, catalog: .init(release: nil, chrome: nil),
+      manual: true).retry, .both)
+  }
+
+  func testPartialRetryNeverRequestsTheAlreadySuccessfulSource() async {
+    let stored = AppUpdateCatalog(release: newer, chrome: nil)
+    let app = await AppUpdateCatalog.fetch(keeping: stored) { source in
+      XCTAssertEqual(source, .chrome)
+      return Data(#"{"schema":1,"extensionID":"dgpabhjfibiflookbppmkecahclbdhbd","status":"reviewing"}"#.utf8)
+    }
+    XCTAssertEqual(app, .init(release: newer, chrome: .reviewing))
+    let store = await AppUpdateCatalog.fetch(keeping: .init(release: nil, chrome: .available)) { source in
+      XCTAssertEqual(source, .releases)
+      throw URLError(.timedOut)
+    }
+    XCTAssertEqual(store, .init(release: nil, chrome: .available))
+  }
+
+  func testRetryKeepsReleaseVisibleAndCloseCancelsPendingRefresh() async throws {
+    let id = "DesignerNotchTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+    defer { defaults.removePersistentDomain(forName: id) }
+    let partial = AppUpdateCatalog(release: newer, chrome: nil)
+    let complete = AppUpdateCatalog(release: newer, chrome: .reviewing)
+    let controller = AppUpdateController(version: current.description, defaults: defaults, fetch: { previous in
+      if previous == nil { return partial }
+      XCTAssertEqual(previous, partial)
+      return complete
+    })
+    defer { controller.stop() }
+    controller.checkNow()
+    try await waitForResult { controller.page?.catalog == partial }
+    controller.perform(.retry)
+    XCTAssertEqual(controller.page?.newer, newer)
+    XCTAssertEqual(controller.page?.retrying, true)
+    try await waitForResult { controller.page?.catalog == complete }
+    XCTAssertNil(controller.page?.retry)
+    controller.checkNow()
+    try await waitForResult { controller.page?.catalog == partial }
+    controller.perform(.retry)
+    controller.perform(.close)
+    await Task.yield()
+    XCTAssertNil(controller.page)
   }
 
   func testNoAutomaticPopupForReviewOfflineCurrentOrOlderVersions() {
@@ -114,6 +159,31 @@ import XCTest
     XCTAssertNil(history.pending(current: current, at: next)?.catalog?.chrome)
   }
 
+  func testManualLaterRestoresOnlyTheRequestedNotifications() throws {
+    let both = AppUpdateCatalog(release: newer, chrome: .available)
+    for target in [both, .init(release: newer, chrome: nil), .init(release: nil, chrome: .available)] {
+      var history = AppUpdateHistory(checkedAt: now, catalog: both, skipped: newer.version, chromeSeen: true)
+      let manual = AppUpdatePage(current: current, catalog: target, manual: true)
+      XCTAssertNil(history.pending(current: current, at: now))
+      history.dismiss(manual, action: .later, at: now)
+      history = try JSONDecoder().decode(AppUpdateHistory.self, from: JSONEncoder().encode(history))
+      let next = now.addingTimeInterval(86400)
+      history.checkedAt = next.addingTimeInterval(-60)
+      XCTAssertNil(history.pending(current: current, at: next.addingTimeInterval(-1)))
+      XCTAssertEqual(history.pending(current: current, at: next)?.catalog, target)
+    }
+  }
+
+  func testManualVisitDoesNotCancelASkipWithoutChoosingLater() {
+    let data = AppUpdateCatalog(release: newer, chrome: .available)
+    for action in [AppUpdateAction.close, .release, .store] {
+      var history = AppUpdateHistory(checkedAt: now, catalog: data, skipped: newer.version, chromeSeen: true)
+      history.dismiss(AppUpdatePage(current: current, catalog: data, manual: true), action: action, at: now)
+      history.checkedAt = now.addingTimeInterval(86400)
+      XCTAssertNil(history.pending(current: current, at: now.addingTimeInterval(86400)))
+    }
+  }
+
   func testSkipOnlyHidesTheSelectedVersionAndChromeAppearsOnce() throws {
     var history = AppUpdateHistory(checkedAt: now, catalog: .init(release: newer, chrome: .reviewing))
     let page = try XCTUnwrap(history.pending(current: current, at: now))
@@ -131,6 +201,39 @@ import XCTest
     history.catalog = .init(release: upcoming, chrome: .available)
     XCTAssertEqual(history.pending(current: current, at: next)?.newer, upcoming)
     XCTAssertNil(history.pending(current: current, at: next)?.catalog?.chrome)
+  }
+
+  func testOpeningOneAnnouncementKeepsTheOtherAvailable() async throws {
+    let data = AppUpdateCatalog(release: newer, chrome: .available)
+    for first in [AppUpdateAction.skip, .release, .store] {
+      let id = "DesignerNotchTests." + UUID().uuidString
+      let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+      defer { defaults.removePersistentDomain(forName: id) }
+      var links = [URL]()
+      let controller = AppUpdateController(version: current.description, defaults: defaults,
+        fetch: { _ in data }, open: { links.append($0); return true })
+      defer { controller.stop() }
+      controller.checkNow()
+      try await waitForResult { controller.page?.catalog == data }
+      controller.perform(first)
+      let remainder = try XCTUnwrap(controller.page)
+      XCTAssertFalse(remainder.linkFailed)
+      if first == .store {
+        XCTAssertEqual(links, [ChromeListing.store])
+        XCTAssertEqual(remainder.newer, newer)
+        XCTAssertNil(remainder.catalog?.chrome)
+      } else {
+        XCTAssertEqual(links, first == .release ? [newer.page] : [])
+        XCTAssertNil(remainder.newer)
+        XCTAssertEqual(remainder.catalog?.chrome, .available)
+      }
+      let reopened = AppUpdateController(version: current.description, defaults: defaults, fetch: { _ in data })
+      reopened.presentPending()
+      XCTAssertEqual(reopened.page, remainder)
+      controller.perform(.close)
+      controller.presentPending()
+      XCTAssertNil(controller.page)
+    }
   }
 
   private func waitForResult(_ test: () -> Bool) async throws {
@@ -151,7 +254,7 @@ import XCTest
     let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
     defer { defaults.removePersistentDomain(forName: id) }
     let data = AppUpdateCatalog(release: newer, chrome: .reviewing)
-    let fetch: AppUpdateController.Fetch = { await source.read(data) }
+    let fetch: AppUpdateController.Fetch = { _ in await source.read(data) }
     let controller = AppUpdateController(version: current.description, defaults: defaults, fetch: fetch)
     defer { controller.stop() }
     controller.start()
@@ -193,7 +296,7 @@ import XCTest
     let data = AppUpdateCatalog(release: newer, chrome: .available)
     var urls = [URL]()
     var finished = false
-    let controller = AppUpdateController(version: current.description, defaults: defaults, fetch: { data },
+    let controller = AppUpdateController(version: current.description, defaults: defaults, fetch: { _ in data },
       open: { urls.append($0); return urls.count > 1 })
     defer { controller.stop() }
     controller.onCheckFinished = { finished = true }
@@ -213,6 +316,8 @@ import XCTest
     try await waitForResult { controller.page?.catalog != nil }
     controller.perform(.release)
     XCTAssertEqual(urls.last, newer.page)
+    XCTAssertEqual(controller.page?.catalog?.chrome, .available)
+    controller.perform(.close)
     XCTAssertNil(controller.page)
   }
 
@@ -221,7 +326,7 @@ import XCTest
     let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
     defer { defaults.removePersistentDomain(forName: id) }
     let data = AppUpdateCatalog(release: newer, chrome: .available)
-    let controller = AppUpdateController(version: current.description, defaults: defaults, fetch: { data })
+    let controller = AppUpdateController(version: current.description, defaults: defaults, fetch: { _ in data })
     defer { controller.stop() }
     controller.checkNow()
     controller.perform(.close)

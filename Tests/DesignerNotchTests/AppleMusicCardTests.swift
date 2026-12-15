@@ -35,15 +35,27 @@ final class AppleMusicCardTests: XCTestCase {
 
   @MainActor func testMusicProgressReservesTheSameSpaceWhileDetailsLoad() throws {
     let progress = try XCTUnwrap(AppleMusicProgress(position: 3601, duration: 7302, sampledAt: 1))
-    func height(_ sample: AppleMusicProgress?, trackID: String?) -> CGFloat {
+    func height(_ sample: AppleMusicProgress?, trackID: String?, interaction: AppleMusicInteraction? = nil) -> CGFloat {
       let bar = AppleMusicProgressBar(progress: sample, trackID: trackID, playing: false,
-        busy: false, seek: { _, _ in XCTFail("Measuring must not seek") })
+        interaction: interaction, seek: { _, _ in XCTFail("Measuring must not seek") })
       return NSHostingView(rootView: bar.frame(width: 156)).fittingSize.height
     }
     let ready = height(progress, trackID: "track")
     XCTAssertGreaterThan(ready, MusicCardMetrics.progressTrackHeight)
     XCTAssertEqual(height(progress, trackID: nil), ready)
     XCTAssertEqual(height(nil, trackID: "track"), ready)
+    XCTAssertEqual(height(progress, trackID: "track", interaction: .updating), ready)
+    XCTAssertEqual(height(progress, trackID: "track", interaction: .seeking(5900, trackID: "track")), ready)
+  }
+
+  func testPendingMusicSeekUsesTheValidatedPositionOnlyForTheOriginalTrack() {
+    let seek = AppleMusicInteraction.seeking(91.75, trackID: "A")
+    XCTAssertEqual(seek.seekTarget(for: "A", duration: 125), 91.75)
+    XCTAssertEqual(seek.seekTarget(for: "A", duration: 90), 89.5)
+    XCTAssertNil(seek.seekTarget(for: "B", duration: 125))
+    XCTAssertNil(seek.seekTarget(for: nil, duration: 125))
+    XCTAssertNil(seek.seekTarget(for: "A", duration: 0))
+    XCTAssertNil(AppleMusicInteraction.updating.seekTarget(for: "A", duration: 125))
   }
 
   func testMusicSeekRequiresTheSameTrackAndAKnownDuration() {
@@ -433,6 +445,39 @@ final class AppleMusicCardTests: XCTestCase {
       buttonWidth: 32, showsCollapse: true, compactMusic: true), [.screenshot, .playPause])
     XCTAssertEqual(NotchToolbarAction.visible(left: false, expanded: false, availableWidth: 76,
       buttonWidth: 32, showsCollapse: true), [.screenshot, .collapse])
+  }
+
+  @MainActor func testInvalidLyricReplacementRestoresTimedLyricsAndNeverLabelsAnotherTrack() async throws {
+    let monitor = AppleMusicMonitor()
+    let previous = "[00:01.00]第一行"
+    monitor.importLyricData(Data(previous.utf8), for: "A")
+    monitor.importLyricData(Data("没有时间戳".utf8), for: "A", feedbackDuration: .zero)
+    XCTAssertEqual(monitor.lyricImportMessage(for: "A"), "未找到有效的同步歌词")
+    XCTAssertNil(monitor.lyricImportMessage(for: "B"))
+    XCTAssertNil(monitor.lyricImportMessage(for: nil))
+    for _ in 0..<100 where monitor.lyricImportMessage(for: "A") != nil {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertNil(monitor.lyricImportMessage(for: "A"))
+    XCTAssertEqual(monitor.importedLyrics["A"], AppleMusicLyrics.parse(previous))
+  }
+
+  @MainActor func testLyricRetryReplacesOnlyItsOwnNoticeAndSuccessfulImportClearsIt() async throws {
+    let monitor = AppleMusicMonitor()
+    monitor.importLyricData(nil, for: "A", feedbackDuration: .zero)
+    XCTAssertEqual(monitor.lyricImportMessage(for: "A"), "无法读取歌词文件")
+    monitor.importLyricData(Data(count: AppleMusicLyrics.maximumBytes + 1), for: "B")
+    await Task.yield()
+    XCTAssertNil(monitor.lyricImportMessage(for: "A"))
+    XCTAssertEqual(monitor.lyricImportMessage(for: "B"), "歌词文件超过 256 KB")
+    XCTAssertTrue(monitor.importedLyrics.isEmpty)
+    let valid = "[00:01.00]第二首"
+    monitor.importLyricData(try XCTUnwrap(valid.data(using: .utf16)), for: "B")
+    XCTAssertNil(monitor.lyricImportMessage(for: "B"))
+    XCTAssertEqual(monitor.importedLyrics["B"], AppleMusicLyrics.parse(valid))
+    monitor.importLyricData(nil, for: "B")
+    monitor.stop()
+    XCTAssertNil(monitor.lyricImportMessage(for: "B"))
   }
 
   func testLyricsRequireRealTimestampsAndFollowThePlayerAfterSeeking() throws {

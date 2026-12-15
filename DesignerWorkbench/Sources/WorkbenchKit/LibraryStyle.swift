@@ -56,11 +56,38 @@ struct LibrarySourceLink: View {
   let open: (URL) -> Void
   @State private var hovered = false
 
+  private static let readableSegment = CharacterSet.alphanumerics.union(.nonBaseCharacters)
+    .union(CharacterSet(charactersIn: " -._~()"))
+  private static let previewParameters: Set<String> = ["size", "w", "h", "width", "height", "format", "quality", "fit"]
+
   static func hoverAddress(_ source: URL) -> String {
     let address = source.absoluteString
-    guard address.count > 112 else { return address }
-    let path = address.prefix { $0 != "?" && $0 != "#" }
-    return String(path.prefix(111)) + "…"
+    let base = address.prefix { $0 != "?" && $0 != "#" }
+    var display = String(base)
+    let path = source.path(percentEncoded: true)
+    if path.contains("%"), base.hasSuffix(path) {
+      // Keep escaped separators and control characters literal. Decode ordinary names as a unit.
+      let readable = path.split(separator: "/", omittingEmptySubsequences: false).map { part -> String in
+        guard let name = part.removingPercentEncoding,
+          name.unicodeScalars.allSatisfy(readableSegment.contains) else { return String(part) }
+        return name
+      }
+      display = String(base.dropLast(path.count)) + readable.joined(separator: "/")
+    }
+    if base.endIndex != address.endIndex {
+      // A short link can still include a private share token. Keep the actual open/copy URL intact.
+      if address.count <= 112, source.fragment == nil,
+        let query = URLComponents(url: source, resolvingAgainstBaseURL: false)?.queryItems, !query.isEmpty,
+        query.allSatisfy({ previewParameters.contains($0.name.lowercased()) }) {
+        display += address[base.endIndex...]
+      } else {
+        display += "…"
+      }
+    }
+    guard display.count > 112 else { return display }
+    var prefix = display.prefix(111)
+    if let escape = prefix.suffix(2).lastIndex(of: "%") { prefix = prefix[..<escape] }
+    return prefix + "…"
   }
 
   var body: some View {

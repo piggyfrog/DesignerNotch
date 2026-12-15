@@ -87,7 +87,8 @@ import SwiftUI
     let preview = media(asset, height: mediaHeight, issue: issue)
       .frame(width: width, height: mediaHeight)
       .clipped()
-    return preview.shelfCardCaption(onHoverOnly: showsCaptionOnHover) {
+    return preview.shelfCardCaption(onHoverOnly: showsCaptionOnHover,
+      height: showsCaptionOnHover ? 30 : ShelfGalleryLayout.defaultChromeHeight) {
       HStack(spacing: 6) {
         WorkbenchFittingText(item.title).font(.caption.weight(.medium))
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -117,7 +118,6 @@ import SwiftUI
         .accessibilityLabel("素材操作 · \(item.title)")
       }
       .padding(.horizontal, 9)
-      .frame(height: showsCaptionOnHover ? 30 : ShelfGalleryLayout.defaultChromeHeight)
     }
     .background(LibraryStyle.card, in: RoundedRectangle(cornerRadius: LibraryStyle.cardCorner))
     .clipShape(RoundedRectangle(cornerRadius: LibraryStyle.cardCorner))
@@ -132,7 +132,7 @@ import SwiftUI
   @ViewBuilder private func media(_ asset: Asset, height: CGFloat, issue: LibraryMediaIssue?) -> some View {
     let preview = Group {
       if let issue {
-        UnavailableGalleryThumbnail(kind: asset.kind, issue: issue)
+        UnavailableGalleryThumbnail(kind: asset.kind, help: issue.help)
           .frame(height: height)
           .background(.black.opacity(0.24))
           .accessibilityElement(children: .ignore)

@@ -6,13 +6,38 @@ struct AppUpdatePage: Equatable {
   let manual: Bool
   var automatic = true
   var linkFailed = false
+  var retrying = false
 
   var newer: AppRelease? {
     guard let release = catalog?.release, let current, release.version > current else { return nil }
     return release
   }
-  var canRetry: Bool {
-    manual && catalog != nil && (catalog?.release == nil || catalog?.chrome == nil)
+  enum Retry: String {
+    case release = "重新检查设计岛版本"
+    case chrome = "重新检查 Chrome 扩展的上架状态"
+    case both = "重新检查设计岛版本和 Chrome 扩展状态"
+  }
+  var retry: Retry? {
+    guard manual, let catalog else { return nil }
+    switch (catalog.release, catalog.chrome) {
+    case (nil, nil): return .both
+    case (nil, _): return .release
+    case (_, nil): return .chrome
+    default: return nil
+    }
+  }
+
+  var hasBothAnnouncements: Bool { newer != nil && catalog?.chrome == .available }
+
+  func remainder(after action: AppUpdateAction) -> Self? {
+    guard hasBothAnnouncements else { return nil }
+    let remaining: AppUpdateCatalog
+    switch action {
+    case .skip, .release: remaining = .init(release: nil, chrome: .available)
+    case .store: remaining = .init(release: newer, chrome: nil)
+    default: return nil
+    }
+    return Self(current: current, catalog: remaining, manual: false, automatic: automatic)
   }
 }
 
@@ -50,16 +75,18 @@ struct AppUpdateHistory: Codable {
   }
 
   mutating func dismiss(_ page: AppUpdatePage, action: AppUpdateAction, at now: Date) {
-    if let update = page.newer {
+    if let update = page.newer, action != .store {
       if action == .skip {
         skipped = update.version
       } else {
+        if action == .later, skipped == update.version { skipped = nil }
         postponed = update.version
         postponedAt = now
       }
     }
-    if page.catalog?.chrome == .available {
+    if page.catalog?.chrome == .available, action != .skip, action != .release {
       if action == .later {
+        chromeSeen = false
         chromePostponedAt = now
       } else {
         chromeSeen = true
@@ -69,7 +96,7 @@ struct AppUpdateHistory: Codable {
 }
 
 @MainActor final class AppUpdateController {
-  typealias Fetch = @Sendable () async -> AppUpdateCatalog
+  typealias Fetch = @Sendable (AppUpdateCatalog?) async -> AppUpdateCatalog
   private static let key = "DesignerNotch.UpdateHistory.v1"
   private let current: AppReleaseVersion?
   private let defaults: UserDefaults
@@ -86,7 +113,7 @@ struct AppUpdateHistory: Codable {
 
   init(version: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
     defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init,
-    fetch: @escaping Fetch = { await AppUpdateCatalog.fetch() },
+    fetch: @escaping Fetch = { await AppUpdateCatalog.fetch(keeping: $0) },
     open: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }
   ) {
     current = version.flatMap(AppReleaseVersion.init)
@@ -148,10 +175,10 @@ struct AppUpdateHistory: Codable {
     check()
   }
 
-  private func check() {
+  private func check(keeping previous: AppUpdateCatalog? = nil) {
     guard request == nil else { return }
     request = Task { [weak self, fetch] in
-      let result = await fetch()
+      let result = await fetch(previous)
       guard let self, !Task.isCancelled else { return }
       request = nil
       history.catalog = result
@@ -170,7 +197,16 @@ struct AppUpdateHistory: Codable {
     let destination: URL?
     switch action {
     case .retry:
-      checkNow()
+      guard let retry = displayed.retry, request == nil else { return }
+      if retry == .both {
+        checkNow()
+      } else {
+        var partial = displayed
+        partial.retrying = true
+        partial.linkFailed = false
+        page = partial
+        check(keeping: displayed.catalog)
+      }
       return
     case .release:
       guard let release = displayed.newer else { return }
@@ -192,10 +228,10 @@ struct AppUpdateHistory: Codable {
       if displayed.linkFailed { page?.linkFailed = false }
       return
     }
-    if displayed.catalog == nil { request?.cancel(); request = nil }
+    if displayed.catalog == nil || displayed.retrying { request?.cancel(); request = nil }
     history.dismiss(displayed, action: action, at: now())
     save()
-    page = nil
+    page = displayed.remainder(after: action)
   }
 
   private func save() {

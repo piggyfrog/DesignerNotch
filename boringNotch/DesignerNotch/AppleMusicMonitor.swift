@@ -72,6 +72,17 @@ private enum AppleMusicCommand: Sendable {
   case seek(TimeInterval, trackID: String)
 }
 
+enum AppleMusicInteraction {
+  case updating
+  case seeking(TimeInterval, trackID: String)
+
+  func seekTarget(for trackID: String?, duration: TimeInterval) -> TimeInterval? {
+    guard case let .seeking(position, original) = self else { return nil }
+    return AppleMusicEvents.validatedSeek(position, expectedTrackID: original,
+      currentTrackID: trackID, duration: duration)
+  }
+}
+
 private enum AppleMusicReadMode: Sendable { case idle, expanded, compact }
 
 enum AppleMusicPlayback: FourCharCode, Equatable, Sendable {
@@ -122,11 +133,13 @@ enum AppleMusicControl: String, Sendable {
 @MainActor final class AppleMusicMonitor: ObservableObject {
   static let bundleID = "com.apple.Music"
   @Published private(set) var state: AppleMusicState = .notRunning
-  @Published private(set) var busy = false
+  @Published private(set) var interaction: AppleMusicInteraction?
+  var busy: Bool { interaction != nil }
   @Published private(set) var commandFailed = false
   @Published private(set) var choosingLyrics = false
-  @Published private var importedLyrics: [String: AppleMusicLyrics] = [:]
-  @Published private var lyricImportFailureTrack: String?
+  @Published private(set) var importedLyrics: [String: AppleMusicLyrics] = [:]
+  @Published private var lyricImportFailure: (trackID: String, message: String)?
+  private var lyricFeedbackTask: Task<Void, Never>?
   private var pid: pid_t?
   private var monitorTask: Task<Void, Never>?
   private var operation: Task<Void, Never>?
@@ -139,8 +152,10 @@ enum AppleMusicControl: String, Sendable {
     guard let details = state.track?.details else { return nil }
     return details.trackID.flatMap { importedLyrics[$0] } ?? details.lyrics
   }
-  var lyricsImportFailed: Bool {
-    lyricImportFailureTrack.map { state.track?.details?.trackID == $0 } ?? false
+  var lyricImportMessage: String? { lyricImportMessage(for: state.track?.details?.trackID) }
+  func lyricImportMessage(for trackID: String?) -> String? {
+    guard let lyricImportFailure, lyricImportFailure.trackID == trackID else { return nil }
+    return lyricImportFailure.message
   }
 
   func start() {
@@ -186,19 +201,42 @@ enum AppleMusicControl: String, Sendable {
     NSApp.activate(ignoringOtherApps: true)
     guard picker.runModal() == .OK, let url = picker.url else { return }
 
-    lyricImportFailureTrack = nil
     guard url.pathExtension.lowercased() == "lrc", let file = try? FileHandle(forReadingFrom: url) else {
-      lyricImportFailureTrack = trackID
+      importLyricData(nil, for: trackID)
       return
     }
     defer { try? file.close() }
-    guard let data = try? file.read(upToCount: AppleMusicLyrics.maximumBytes + 1),
-      data.count <= AppleMusicLyrics.maximumBytes,
-      let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16),
-      case let .timed(lines) = AppleMusicLyrics.parse(text)
-    else { lyricImportFailureTrack = trackID; return }
     // Associate with the original track even if Music advanced while the picker was visible.
-    importedLyrics[trackID] = .timed(lines)
+    importLyricData(try? file.read(upToCount: AppleMusicLyrics.maximumBytes + 1), for: trackID)
+  }
+
+  func importLyricData(_ data: Data?, for trackID: String, feedbackDuration: Duration = .seconds(3)) {
+    lyricFeedbackTask?.cancel()
+    lyricFeedbackTask = nil
+    let message: String
+    if let data {
+      if data.count > AppleMusicLyrics.maximumBytes {
+        message = "歌词文件超过 256 KB"
+      } else if let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16),
+        case .timed(let lines) = AppleMusicLyrics.parse(text)
+      {
+        importedLyrics[trackID] = .timed(lines)
+        lyricImportFailure = nil
+        return
+      } else {
+        message = "未找到有效的同步歌词"
+      }
+    } else {
+      message = "无法读取歌词文件"
+    }
+    lyricImportFailure = (trackID, message)
+    // Both card sizes share one notice. Never leave it covering a previously playable lyric.
+    lyricFeedbackTask = Task { [weak self] in
+      do { try await Task.sleep(for: feedbackDuration) } catch { return }
+      guard !Task.isCancelled else { return }
+      self?.lyricImportFailure = nil
+      self?.lyricFeedbackTask = nil
+    }
   }
 
   func control(_ value: AppleMusicControl) {
@@ -230,11 +268,14 @@ enum AppleMusicControl: String, Sendable {
   }
 
   private func reset(to running: pid_t?) {
+    lyricFeedbackTask?.cancel()
+    lyricFeedbackTask = nil
+    lyricImportFailure = nil
     operation?.cancel()
     operation = nil
     revision += 1
     pid = running
-    busy = false
+    interaction = nil
     commandFailed = false
     state = running == nil ? .notRunning : .checking
   }
@@ -255,7 +296,11 @@ enum AppleMusicControl: String, Sendable {
     revision += 1
     let requestRevision = revision
     if interactive {
-      busy = true
+      if case let .seek(position, trackID) = command {
+        interaction = .seeking(position, trackID: trackID)
+      } else {
+        interaction = .updating
+      }
       commandFailed = false
     }
     let mode = readMode
@@ -267,13 +312,13 @@ enum AppleMusicControl: String, Sendable {
       }.value
       guard let self, !Task.isCancelled, self.revision == requestRevision else { return }
       self.operation = nil
-      self.busy = false
       if Self.runningPID() != running {
         self.reset(to: Self.runningPID())
         return
       }
       if command != nil { self.commandFailed = result.commandFailed }
       if self.state != result.state { self.state = result.state }
+      if interactive { self.interaction = nil }
     }
   }
 }

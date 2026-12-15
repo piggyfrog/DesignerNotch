@@ -99,13 +99,13 @@ import SwiftUI
         action("打开其他资料库…", symbol: "folder.badge.gearshape", reason: reason,
           help: "选择已有的设计岛资料库，确认后切换", perform: management.chooseLibrary)
         action("创建备份…", symbol: "externaldrive.badge.plus", reason: snapshotReason,
-          help: "创建可恢复的 .designerlibrary 备份文件夹", perform: management.chooseBackupDestination)
+          help: LibraryManagement.backupHelp, perform: management.chooseBackupDestination)
         action("从备份恢复…", symbol: "arrow.clockwise", reason: reason,
           help: "从备份或文件包恢复为独立资料库，保留当前资料库") { management.chooseRestoreBackup() }
       }
       HStack(spacing: 8) {
         action("打包导出…", symbol: "shippingbox", emphasis: .primary, reason: snapshotReason,
-          help: "将素材和整理信息打包为 .designerpack 文件，本地模型可另行下载",
+          help: LibraryManagement.packageHelp,
           perform: management.choosePackageDestination)
         action("导入 Eagle 文件包…", symbol: "square.and.arrow.down", reason: reason,
           help: "预览 .eaglepack 文件，勾选素材后添加到当前资料库", perform: management.chooseEaglePackage)

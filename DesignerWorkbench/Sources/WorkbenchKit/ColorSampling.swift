@@ -64,10 +64,26 @@ enum ColorSampleOutcome: Sendable {
 }
 
 extension WorkbenchModel {
+  /// The toolbar can redraw every animation frame. Check the live write lease
+  /// on activation and before recording, not on each draw.
+  var colorSamplingUnavailableReason: String? {
+    if capturing { return "正在截图" }
+    if sampling { return "正在取色" }
+    if presentingDialog || confirmingClear || error != nil || previewingImage != nil {
+      return "请先关闭当前对话框"
+    }
+    if libraryOperationActive || pendingImports > 0 { return "资料库正在处理素材" }
+    if activePinDrag != nil { return "正在拖动图钉" }
+    if colorStore == nil { return "无法读取取色历史" }
+    if !storageWritable { return "取色历史不可写" }
+    return nil
+  }
+
   func pickColor() {
-    guard !sampling, !capturing, !presentingDialog, !confirmingClear, error == nil,
-      previewingImage == nil
-    else { return }
+    if let reason = colorSamplingUnavailableReason {
+      if colorStore == nil || !storageWritable { colorNotice = reason + "。" }
+      return
+    }
     guard mayWrite, colorStore != nil else {
       colorNotice = "取色历史不可写。"
       return

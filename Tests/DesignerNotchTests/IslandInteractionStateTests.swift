@@ -39,6 +39,30 @@ final class IslandInteractionStateTests: XCTestCase {
     XCTAssertTrue(state.hasImages)
   }
 
+  func testExitAfterMenuOrPickerUsesANewDelayAndPreservesCompactLyrics() {
+    for withLyrics in [false, true] {
+      var state = IslandInteractionState(hasImages: true)
+      if withLyrics {
+        state.openMusic()
+        state.toggleMusicSize()
+      } else {
+        state.pointerEntered()
+      }
+      state.pointerExited(at: 1)
+      XCTAssertNotNil(state.exitDeadline)
+      state.cancelExit()
+      XCTAssertFalse(state.advance(to: 20))
+      XCTAssertEqual(state.mode, withLyrics ? .musicCompact : .strip)
+      XCTAssertEqual(state.compactPinsVisible, withLyrics)
+      state.pointerExited(at: 20)
+      XCTAssertFalse(state.advance(to: 20.149))
+      XCTAssertTrue(state.advance(to: 20.15))
+      XCTAssertFalse(state.compactPinsVisible)
+      XCTAssertEqual(state.mode, withLyrics ? .musicCompact : .closed)
+      XCTAssertEqual(state.compactMusicPinned, withLyrics)
+    }
+  }
+
   func testDragRevealsEmptyStripAndPinRemainsAfterTimedClose() {
     var state = IslandInteractionState()
     state.dragEntered()

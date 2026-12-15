@@ -73,10 +73,10 @@ import WorkbenchKit
   }
 
   @ViewBuilder private func lyrics(height: CGFloat) -> some View {
-    if music.lyricsImportFailed {
-      status("歌词导入失败")
-    } else if !music.state.showsActivity {
+    if !music.state.showsActivity {
       status(music.state.statusText)
+    } else if let message = music.lyricImportMessage {
+      status(message)
     } else {
       switch music.currentLyrics {
       case .none:

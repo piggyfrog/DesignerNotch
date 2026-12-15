@@ -65,21 +65,48 @@ enum ThumbnailLoader {
   }
 }
 
+enum GalleryWarningPlacement: Equatable {
+  case symbol(center: CGFloat)
+  case caption
+
+  init(height: CGFloat, captionInset: CGFloat) {
+    let room = height - captionInset
+    if captionInset > 0 && room < 30 {
+      self = .caption
+    } else {
+      self = .symbol(center: captionInset > 0 ? min(height / 2, room - 15) : height / 2)
+    }
+  }
+}
+
 struct UnavailableGalleryThumbnail: View {
   let kind: ShelfGalleryCategory
-  let issue: LibraryMediaIssue
+  let help: String
+  @Environment(\.shelfCaptionInset) private var captionInset
 
   var body: some View {
+    GeometryReader { geometry in
+      let size = geometry.size
+      switch GalleryWarningPlacement(height: size.height, captionInset: captionInset) {
+      case .caption:
+        symbol.position(x: size.width / 2, y: size.height / 2)
+          .preference(key: ShelfCaptionWarning.self, value: help)
+      case .symbol(let center):
+        symbol.position(x: size.width / 2, y: center)
+      }
+    }
+    .contentShape(Rectangle())
+    .help(help)
+    .accessibilityHidden(true)
+  }
+
+  private var symbol: some View {
     Image(systemName: kind.librarySymbol)
       .font(.system(size: 20)).foregroundStyle(LibraryStyle.muted)
       .overlay(alignment: .bottomTrailing) {
         WorkbenchGlyph(.warning, size: 12).foregroundStyle(.orange)
           .background(LibraryStyle.canvas, in: Circle()).offset(x: 5, y: 3)
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .contentShape(Rectangle())
-      .help(issue.help)
-      .accessibilityHidden(true)
   }
 }
 
@@ -93,10 +120,13 @@ struct GalleryThumbnail: View {
   @State private var loaded: Loaded?
   @State private var failed: Request?
 
-  private struct Request: Hashable {
-    let file: URL?
-    let revision: UInt64
+  struct Request: Hashable {
+    let source: ThumbnailRequest
     let pixels: Int
+
+    func canSatisfy(_ next: Self) -> Bool {
+      source.version != nil && source == next.source && pixels >= next.pixels
+    }
   }
 
   private struct Loaded {
@@ -109,13 +139,12 @@ struct GalleryThumbnail: View {
       let longest = max(geometry.size.width, geometry.size.height) * displayScale
       let pixels = [96, 240, 360, 512, 720, 1024, 1280, 1600]
         .first { CGFloat($0) >= longest } ?? 1600
-      let request = Request(file: file, revision: revision, pixels: pixels)
+      let request = Request(source: ThumbnailRequest(file: file, revision: revision), pixels: pixels)
       ZStack {
-        if let loaded, loaded.request.file == file, loaded.request.revision == revision {
+        if let loaded, loaded.request.source == request.source {
           Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
-        } else if failed == request || file == nil {
-          WorkbenchGlyph(file == nil ? .document : .photoUnavailable, size: 24)
-            .foregroundStyle(.secondary)
+        } else if failed == request || request.source.version == nil {
+          UnavailableGalleryThumbnail(kind: .images, help: "无法预览图片")
         } else {
           WorkbenchGlyph(.photo, size: 24).foregroundStyle(.secondary)
         }
@@ -123,14 +152,11 @@ struct GalleryThumbnail: View {
       .frame(width: geometry.size.width, height: geometry.size.height)
       .accessibilityHidden(true)
       .task(id: request) {
-        guard let file = request.file else {
+        guard let file = request.source.file, request.source.version != nil else {
           loaded = nil
           return
         }
-        if let loaded,
-          loaded.request.file == request.file, loaded.request.revision == request.revision,
-          loaded.request.pixels >= request.pixels
-        { return }
+        if let loaded, loaded.request.canSatisfy(request) { return }
         let image = await pipeline.load(file, maxPixelSize: request.pixels)
         guard !Task.isCancelled else { return }
         loaded = image.map { Loaded(request: request, image: $0) }

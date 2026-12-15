@@ -15,6 +15,49 @@ import XCTest
   func cancel() { callback?(.cancelled) }
 }
 final class ColorSamplingTests: XCTestCase {
+  @MainActor func testSamplerAvailabilityAgreesWithHistoryAndOngoingWork() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = WorkbenchSession(root: root)
+    defer { session.shutdown() }
+    XCTAssertNil(session.colorSamplingUnavailableReason)
+    session.model.capturing = true
+    XCTAssertEqual(session.colorSamplingUnavailableReason, "正在截图")
+    session.model.capturing = false
+    session.model.sampling = true
+    XCTAssertEqual(session.colorSamplingUnavailableReason, "正在取色")
+    session.model.sampling = false
+    session.model.libraryOperationActive = true
+    XCTAssertEqual(session.colorSamplingUnavailableReason, "资料库正在处理素材")
+    session.model.libraryOperationActive = false
+    session.model.presentingDialog = true
+    XCTAssertEqual(session.colorSamplingUnavailableReason, "请先关闭当前对话框")
+    session.model.presentingDialog = false
+    XCTAssertNil(session.colorSamplingUnavailableReason)
+    session.model.colorStore = nil
+    XCTAssertEqual(session.colorSamplingUnavailableReason, "无法读取取色历史")
+  }
+
+  @MainActor func testReadOnlyHistoryStillAllowsExplicitHexCopy() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let color = try XCTUnwrap(PickedColor(hex: "#10AABB"))
+    let file = root.appendingPathComponent("recent-colors.json")
+    try RecentColorStore(file: file).record(color)
+    let before = try Data(contentsOf: file)
+    let sampler = MockColorSampler()
+    let model = WorkbenchModel(root: root, storageWritable: false, colorSampler: sampler)
+    XCTAssertEqual(model.colorSamplingUnavailableReason, "取色历史不可写")
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    model.pickColor()
+    XCTAssertEqual(sampler.calls, 0)
+    XCTAssertTrue(model.copyColor(color, to: board))
+    XCTAssertEqual(board.string(forType: .string), color.hex)
+    XCTAssertEqual(try Data(contentsOf: file), before)
+  }
+
   @MainActor func testColorsPersistSeparatelyAndCopyOnlyOnExplicitClick() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

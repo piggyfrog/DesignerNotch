@@ -4,12 +4,12 @@
 
 > **Chrome 商店版扩展「设计岛 · 网页收藏」正在审核中**（2026 年 12 月 15 日更新）。审核期间可按下方步骤在本地体验 0.3.6 测试版。
 
-使用 **Google Chrome 120 或更高版本** 和 [设计岛 0.14.47](https://github.com/piggyfrog/DesignerNotch/releases/tag/v0.14.47)。这里加载的是随项目源码提供的 **0.3.6** 扩展，无需编译或注册 Chrome 开发者账号。注册 Mac 接收端时需要 Python 3。
+使用 **Google Chrome 120 或更高版本** 和 [设计岛 0.14.48](https://github.com/piggyfrog/DesignerNotch/releases/tag/v0.14.48)。这里加载的是随项目源码提供的 **0.3.6** 扩展，无需编译或注册 Chrome 开发者账号。注册 Mac 接收端时需要 Python 3。
 
 ### 1. 准备应用和扩展
 
 1. 按[安装说明](../README.md#安装与更新)把「设计岛」装到「应用程序」，打开一次，确认灵感库可以正常打开。只保留一个运行中的设计岛。
-2. [下载 v0.14.47 源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v0.14.47.zip)，解压得到 `DesignerNotch-0.14.47`。其中 `ChromeExtension` 是扩展，`scripts` 包含注册脚本。先把解压目录放到准备长期使用的位置，加载后请勿移动或删除。
+2. [下载 v0.14.48 源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v0.14.48.zip)，解压得到 `DesignerNotch-0.14.48`。其中 `ChromeExtension` 是扩展，`scripts` 包含注册脚本。先把解压目录放到准备长期使用的位置，加载后请勿移动或删除。
 3. 如果已启用其他版本的「设计岛 · 网页收藏」，先将其停用，避免网页出现两套收藏菜单。测试前可阅读[扩展隐私政策](PRIVACY.md)。
 
 ### 2. 在 Chrome 加载
@@ -27,7 +27,7 @@
 如果解压文件夹仍在「下载」中，打开「终端」，复制整行并回车。
 
 ```sh
-cd "$HOME/Downloads/DesignerNotch-0.14.47" && /bin/zsh scripts/register-designer-chrome-host.sh
+cd "$HOME/Downloads/DesignerNotch-0.14.48" && /bin/zsh scripts/register-designer-chrome-host.sh
 ```
 
 如果文件夹放在了其他位置，在终端输入 `cd` 并按一下空格，将包含 `ChromeExtension` 和 `scripts` 的上级文件夹拖入终端，回车。然后运行下面这条命令。

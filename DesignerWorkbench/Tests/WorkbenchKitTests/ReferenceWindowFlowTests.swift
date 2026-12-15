@@ -177,14 +177,32 @@ final class ReferenceWindowFlowTests: XCTestCase {
 
     let converted = try XCTUnwrap(f.model.url(for: replacement.item))
     let validPixels = try Data(contentsOf: converted)
+    surface.setImageDescription("玻璃")
+    XCTAssertEqual(surface.accessibilityHelp(), "玻璃")
     try Data("invalid".utf8).write(to: converted, options: .atomic)
     f.model.refreshImageViews()
     for _ in 0..<200 where surface.image != nil { try await Task.sleep(for: .milliseconds(5)) }
     XCTAssertNil(surface.image, "A failed replacement must not leave the old image visible")
+    XCTAssertEqual(surface.accessibilityHelp(), ReferenceMissingImageBadge.help)
+    let center = CGPoint(x: surface.bounds.midX, y: surface.bounds.midY)
+    let hover = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: center, modifierFlags: [],
+      timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0))
+    surface.mouseMoved(with: hover)
+    func help(at point: CGPoint) -> String {
+      surface.view(surface, stringForToolTip: 0, point: point, userData: nil)
+    }
+    XCTAssertEqual(help(at: center), "右键可重新载入图片")
+    XCTAssertEqual(help(at: CGPoint(x: 3, y: center.y)), "")
+    XCTAssertEqual(help(at: ReferenceFrameGeometry.badgeRect(in: surface.bounds).origin), "")
+    surface.mouseExited(with: hover)
+    XCTAssertEqual(help(at: center), "")
+    surface.mouseMoved(with: hover)
     try validPixels.write(to: converted, options: .atomic)
     f.model.refreshImageViews()
     for _ in 0..<200 where surface.image == nil { try await Task.sleep(for: .milliseconds(5)) }
     XCTAssertNotNil(surface.image)
+    XCTAssertEqual(surface.accessibilityHelp(), "玻璃")
+    XCTAssertEqual(help(at: center), "")
     XCTAssertFalse(window.isVisible)
     XCTAssertEqual(try Data(contentsOf: f.original), f.bytes)
   }

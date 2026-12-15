@@ -234,7 +234,8 @@ import SwiftUI
           }
           Divider()
           Button("取色") { model.pickColor() }
-            .disabled(model.capturing || model.sampling)
+            .disabled(model.colorSamplingUnavailableReason != nil)
+            .help(model.colorSamplingUnavailableReason ?? "取色并保存到最近颜色")
           Divider()
         }
         Button("显示本地数据文件夹") { model.revealDataFolder() }

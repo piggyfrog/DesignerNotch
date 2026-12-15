@@ -562,6 +562,7 @@ enum ReferenceOverlayState: Equatable {
   }
   private var imageDescription: String?
   private var badges: [ReferenceDescriptionBadge.Layout] = []
+  private var missingBadge: ReferenceMissingImageBadge?
   private var request: ThumbnailRequest?
   private var imageTask: Task<Void, Never>?
   private var subscription: AnyCancellable?
@@ -762,14 +763,24 @@ enum ReferenceOverlayState: Equatable {
   func setImageDescription(_ description: String?) {
     guard description != imageDescription else { return }
     imageDescription = description
-    setAccessibilityHelp(description)
     updateBadges()
     if overlay.showsDetails { needsDisplay = true }
   }
   private func updateBadges() {
-    if !badges.isEmpty {
+    if !badges.isEmpty || missingBadge != nil {
       removeAllToolTips()
       badges.removeAll()
+      missingBadge = nil
+    }
+    let missing = image == nil && imageTask == nil && !stopped
+    let help = image != nil ? imageDescription : missing ? ReferenceMissingImageBadge.help : nil
+    if accessibilityHelp() != help { setAccessibilityHelp(help) }
+    if missing {
+      missingBadge = ReferenceMissingImageBadge(in: bounds)
+      if let missingBadge, overlay.showsDetails {
+        addToolTip(missingBadge.frame, owner: self, userData: nil)
+      }
+      return
     }
     guard !stopped, overlay.showsDetails, image != nil, let imageDescription else { return }
     badges = ReferenceDescriptionBadge.layout(imageDescription, in: bounds)
@@ -782,6 +793,7 @@ enum ReferenceOverlayState: Equatable {
   func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
     userData data: UnsafeMutableRawPointer?) -> String {
     guard overlay == .details else { return "" }
+    if let missingBadge, missingBadge.frame.contains(point) { return missingBadge.hoverHelp }
     for chip in badges {
       if let label = chip.help(at: point, in: bounds) { return label }
     }
@@ -828,6 +840,7 @@ enum ReferenceOverlayState: Equatable {
       }
       self.needsDisplay = true
     }
+    if image == nil { updateBadges() }
   }
   func shutdown() {
     stopped = true
@@ -861,14 +874,7 @@ enum ReferenceOverlayState: Equatable {
     } else {
       NSColor.black.setFill()
       bounds.insetBy(dx: 4, dy: 4).fill()
-      if imageTask == nil {
-        let text = NSAttributedString(
-          string: "图片暂不可用",
-          attributes: [
-            .foregroundColor: NSColor.white.withAlphaComponent(0.72), .font: NSFont.systemFont(ofSize: 11),
-          ])
-        text.draw(at: CGPoint(x: 12, y: max(8, bounds.midY - 6)))
-      }
+      missingBadge?.draw()
     }
     c.restoreGState()
     if overlay == .moving {

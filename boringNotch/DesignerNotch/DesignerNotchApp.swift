@@ -209,6 +209,10 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     if menuItem.action == #selector(checkUpdates) {
       return panel?.canConceal == true && NSApp.modalWindow == nil
     }
+    if menuItem.action == #selector(pickColor) {
+      menuItem.toolTip = colorPickerIssue ?? "取色并保存到最近颜色"
+      return colorPickerIssue == nil
+    }
     if menuItem.action == #selector(capture) {
       guard let session else { return false }
       menuItem.title = session.screenshotAction.rawValue
@@ -233,7 +237,14 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     }
     return true
   }
+  private var colorPickerIssue: String? {
+    guard let session, let panel else { return "设计岛尚未就绪" }
+    if panel.music.choosingLyrics { return "正在选择歌词文件" }
+    if let issue = session.colorSamplingUnavailableReason { return issue }
+    return panel.canConceal && NSApp.modalWindow == nil ? nil : "请先完成当前操作"
+  }
   @objc private func pickColor() {
+    guard colorPickerIssue == nil else { return }
     panel?.expand(pinned: false, activate: false)
     session?.pickColor()
   }
@@ -402,9 +413,10 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       .combineLatest(music.$commandFailed.removeDuplicates()).dropFirst().sink { [weak self] _ in
         Task { @MainActor [weak self] in self?.updateFrame(animated: true) }
       }.store(in: &subscriptions)
-    session.$isPresentingDialog.filter { $0 }.sink { [weak self] _ in
-      self?.hideColorHistory()
-    }.store(in: &subscriptions)
+    session.$isPresentingDialog.combineLatest(music.$choosingLyrics)
+      .map { $0 || $1 }.removeDuplicates().filter { $0 }.sink { [weak self] _ in
+        self?.suspendHover()
+      }.store(in: &subscriptions)
     session.$clipboardPasteOfferRevision.removeDuplicates().sink { [weak self] _ in
       Task { @MainActor [weak self] in
         self?.revealClipboardOfferIfNeeded()
@@ -770,8 +782,20 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     interaction.close()
     updateFrame(animated: true)
   }
+  private var acceptsHover: Bool {
+    !locked && !isConcealed && !menuTracking && !session.isScreenInteracting
+      && !session.isPresentingDialog && !music.choosingLyrics
+  }
+  private func suspendHover() {
+    hideColorHistory()
+    // AppKit may resume a delayed exit after its menu or file panel closes.
+    hoverRevision &+= 1
+    hoverTask?.cancel()
+    hoverTask = nil
+    if interaction.exitDeadline != nil { interaction.cancelExit() }
+  }
   func hover(_ hovering: Bool) {
-    guard !locked, !session.isScreenInteracting, !menuTracking, !isConcealed else { return }
+    guard acceptsHover else { return }
     if hovering {
       // Keep the idle buttons under the pointer. Only the central notch reveals the capture tools.
       guard !interaction.waitsForPointerExit, !compactMusicShown || pointerInsideIsland,
@@ -782,7 +806,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       updateFrame(animated: true)
       return
     }
-    guard !session.isPresentingDialog, !session.isImporting, NSEvent.pressedMouseButtons == 0 else { return }
+    guard !session.isImporting, NSEvent.pressedMouseButtons == 0 else { return }
     guard !session.isDraggingPinnedImage else { return }
     // Crossing between the island's windows does not start the exit timer.
     guard !pointerInsideIsland, !pointerInMusicToolsHoverRegion, !crossingColorHistoryGap else { return }
@@ -795,8 +819,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       try? await Task.sleep(for: .seconds(remaining))
       guard let self, self.hoverRevision == revision else { return }
       self.hoverTask = nil
-      guard !Task.isCancelled, !self.locked, !self.isConcealed, !self.menuTracking,
-        !self.session.isScreenInteracting, !self.session.isPresentingDialog,
+      guard !Task.isCancelled, self.acceptsHover,
         !self.session.isImporting, !self.session.isDraggingPinnedImage,
         !self.pointerInsideIsland, !self.pointerInMusicToolsHoverRegion, !self.crossingColorHistoryGap,
         NSEvent.pressedMouseButtons == 0
@@ -839,8 +862,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
 
   private func reconcilePointer() {
     revealClipboardOfferIfNeeded()
-    guard !locked, !isConcealed, !session.isScreenInteracting,
-      !session.isPresentingDialog, !session.isImporting, !menuTracking,
+    guard acceptsHover, !session.isImporting,
       !session.isDraggingPinnedImage, NSEvent.pressedMouseButtons == 0 else { return }
     if let id = displayEntry(at: NSEvent.mouseLocation), id != activeDisplayID, selectDisplay(id) {
       hover(true)
@@ -971,9 +993,8 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   }
 
   @objc private func menuBegan() {
-    hideColorHistory()
     menuTracking = true
-    hoverTask?.cancel(); hoverTask = nil
+    suspendHover()
   }
   @objc private func menuEnded() {
     menuTracking = false

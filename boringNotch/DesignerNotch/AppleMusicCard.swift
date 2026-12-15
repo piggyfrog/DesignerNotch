@@ -60,7 +60,7 @@ enum MusicCardMetrics {
   private var progressBar: some View {
     let details = music.state.track?.details
     return AppleMusicProgressBar(progress: details?.progress, trackID: details?.trackID,
-      playing: music.state.playback == .playing, busy: music.busy, seek: music.seek)
+      playing: music.state.playback == .playing, interaction: music.interaction, seek: music.seek)
       // A drag belongs to the original track, even when the player advances under the pointer.
       .id(details?.trackID)
   }
@@ -69,8 +69,8 @@ enum MusicCardMetrics {
     VStack(alignment: .leading, spacing: 3) {
       WorkbenchFittingText(music.state.track?.title ?? music.state.statusText, truncation: .tail)
         .font(.system(size: 15, weight: .semibold))
-      if let artist = music.state.track?.artist {
-        WorkbenchFittingText(artist, truncation: .tail)
+      if let subtitle = music.lyricImportMessage ?? music.state.track?.artist {
+        WorkbenchFittingText(subtitle, truncation: .tail)
           .font(.caption).foregroundStyle(musicSecondaryText)
       }
     }
@@ -129,16 +129,18 @@ enum MusicCardMetrics {
   let progress: AppleMusicProgress?
   let trackID: String?
   let playing: Bool
-  let busy: Bool
+  let interaction: AppleMusicInteraction?
   let seek: (TimeInterval, String) -> Void
   @State private var draft: MusicProgressDraft?
   @State private var showsRemaining = false
 
   var body: some View {
     if let progress {
-      TimelineView(.animation(minimumInterval: 1.0 / 12, paused: !playing || draft != nil)) { _ in
+      let target = interaction?.seekTarget(for: trackID, duration: progress.duration)
+      TimelineView(.animation(minimumInterval: 1.0 / 12, paused: !playing || draft != nil || target != nil)) { _ in
         let current = progress.displayedPosition(at: ProcessInfo.processInfo.systemUptime, playing: playing)
-        let position = min(draft?.position ?? current, progress.duration)
+        // Keep the thumb and both labels together until Music has answered the seek.
+        let position = min(draft?.position ?? target ?? current, progress.duration)
         let times = MusicProgressTimes(position: position, duration: progress.duration)
         VStack(spacing: 3) {
           if let trackID {
@@ -158,7 +160,14 @@ enum MusicCardMetrics {
               }
             })
             .frame(height: MusicCardMetrics.progressTrackHeight)
-            .disabled(busy)
+            .disabled(interaction != nil)
+            .overlay {
+              if interaction != nil {
+                Color.clear.contentShape(Rectangle())
+                  .help(target == nil ? "正在更新播放状态" : "正在跳转到 \(times.elapsed)")
+                  .accessibilityHidden(true)
+              }
+            }
             .accessibilityLabel("播放进度")
             .accessibilityValue(times.accessibilityValue)
           } else {
@@ -172,6 +181,9 @@ enum MusicCardMetrics {
           MusicProgressLabels(times: times, showsRemaining: showsRemaining) { showsRemaining = $0 }
         }
         .controlSize(.small).tint(.white)
+      }
+      .onChange(of: interaction != nil) { _, busy in
+        if busy { draft = nil }
       }
       .onDisappear {
         draft = nil

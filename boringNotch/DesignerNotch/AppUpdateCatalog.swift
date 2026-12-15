@@ -89,10 +89,18 @@ struct AppUpdateCatalog: Equatable, Codable, Sendable {
 
   typealias Read = @Sendable (Source) async throws -> Data
 
-  static func fetch(read: @escaping Read = download) async -> Self {
-    async let releases = try? read(.releases)
-    async let listing = try? read(.chrome)
-    return await Self(release: releases.flatMap(latestRelease), chrome: listing.flatMap(Self.listing))
+  static func fetch(keeping previous: Self? = nil, read: @escaping Read = download) async -> Self {
+    @Sendable func readRelease() async -> AppRelease? {
+      if let saved = previous?.release { return saved }
+      return (try? await read(.releases)).flatMap(latestRelease)
+    }
+    @Sendable func readListing() async -> ChromeListing? {
+      if let saved = previous?.chrome { return saved }
+      return (try? await read(.chrome)).flatMap(listing)
+    }
+    async let release = readRelease()
+    async let chrome = readListing()
+    return await Self(release: release, chrome: chrome)
   }
 
   enum Source: Sendable {

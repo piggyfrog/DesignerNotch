@@ -49,6 +49,37 @@ final class LibraryPackageTests: XCTestCase {
     XCTAssertFalse(LibraryArchive.isBackup(restored))
   }
 
+  @MainActor func testSnapshotNoticeCoversRecordsOutsideTheVisibleGallery() throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (root, _) = try library(in: folder)
+    let clipboard = try ClipboardLibraryStore(root: root.appendingPathComponent("ClipboardLibrary"))
+    let clip = try clipboard.addText("private fixture")
+    let shelf = try ShelfStore(root: root.appendingPathComponent("Shelf"), limits: .library,
+      keepsDeletedItems: true)
+    let image = folder.appendingPathComponent("hidden.png")
+    try TestRaster.writePNG(to: image)
+    let url = try XCTUnwrap(URL(string: "https://example.invalid/source"))
+    let hidden = try shelf.importCopy(from: image, imageOrigin: .web, sourceURL: url).item
+    try shelf.remove(hidden)
+
+    let package = folder.appendingPathComponent("archive.designerpack")
+    let restored = folder.appendingPathComponent("restored")
+    XCTAssertEqual(try LibraryPackage.create(from: root, at: package).itemCount, 1)
+    _ = try LibraryPackage.restore(from: package, at: restored)
+    let restoredClipboard = try ClipboardLibraryStore(root: restored.appendingPathComponent("ClipboardLibrary"),
+      create: false, mayWrite: { false })
+    XCTAssertEqual(restoredClipboard.shelf.items, [clip])
+    let reopened = try ShelfStore(root: restored.appendingPathComponent("Shelf"), limits: .library,
+      createIfMissing: false, keepsDeletedItems: true, writeAccess: { false })
+    XCTAssertEqual(reopened.deletedItems.first?.item.sourceURL, url)
+    for help in [LibraryManagement.packageHelp, LibraryManagement.backupHelp] {
+      for category in ["剪贴板", "最近删除", "来源网址"] { XCTAssertTrue(help.contains(category)) }
+      XCTAssertFalse(help.contains("private fixture"))
+      XCTAssertFalse(help.contains(url.absoluteString))
+    }
+  }
+
   func testRefusesOverwriteAndNestedExportWithoutChangingExistingFiles() throws {
     let folder = try temporary()
     defer { try? FileManager.default.removeItem(at: folder) }

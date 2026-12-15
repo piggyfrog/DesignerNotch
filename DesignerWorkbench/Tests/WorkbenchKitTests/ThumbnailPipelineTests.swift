@@ -38,6 +38,23 @@ private final class DecodeGate: @unchecked Sendable {
   }
 }
 final class ThumbnailPipelineTests: XCTestCase {
+  func testMissingMediaWarningFitsAboveTitleOrMovesIntoItsCaption() {
+    for inset: CGFloat in [40, 42] {
+      for height: CGFloat in [40, 46, 62, 69] {
+        XCTAssertEqual(GalleryWarningPlacement(height: height, captionInset: inset), .caption)
+      }
+      for height: CGFloat in [72, 85, 97, 110, 140, 400] {
+        let placement = GalleryWarningPlacement(height: height, captionInset: inset)
+        guard case .symbol(let center) = placement else { return XCTFail("Missing media symbol") }
+        XCTAssertGreaterThanOrEqual(center, 15)
+        XCTAssertLessThanOrEqual(center + 15, height - inset)
+        XCTAssertLessThanOrEqual(center, height / 2)
+      }
+    }
+    XCTAssertEqual(GalleryWarningPlacement(height: 42, captionInset: 0), .symbol(center: 21))
+    XCTAssertEqual(GalleryWarningPlacement(height: 160, captionInset: 42), .symbol(center: 80))
+  }
+
   private func fixture(_ root: URL, name: String = "TEST.png") throws -> URL {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let file = root.appendingPathComponent(name)
@@ -127,6 +144,29 @@ final class ThumbnailPipelineTests: XCTestCase {
     XCTAssertEqual(counter.calls, 10)
     XCTAssertLessThanOrEqual(counter.maximum, 2)
   }
+  func testOnlyTheSameVersionCanReuseALargerGalleryThumbnail() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = try fixture(root)
+    func request(_ pixels: Int, revision: UInt64 = 0) -> GalleryThumbnail.Request {
+      .init(source: ThumbnailRequest(file: file, revision: revision), pixels: pixels)
+    }
+    let loaded = request(512)
+    XCTAssertTrue(loaded.canSatisfy(request(240)))
+    XCTAssertTrue(loaded.canSatisfy(request(512)))
+    XCTAssertFalse(loaded.canSatisfy(request(720)))
+    XCTAssertFalse(loaded.canSatisfy(request(96, revision: 1)))
+
+    let replacement = try fixture(root, name: "replacement.png")
+    try TestRaster.writePNG(to: replacement, variant: 75, width: 6, height: 12)
+    try Data(contentsOf: replacement).write(to: file, options: .atomic)
+    XCTAssertNotEqual(loaded.source, request(512).source)
+    XCTAssertFalse(loaded.canSatisfy(request(96)))
+    try FileManager.default.removeItem(at: file)
+    XCTAssertFalse(loaded.canSatisfy(request(240)))
+    XCTAssertFalse(request(512).canSatisfy(request(96)))
+  }
+
   func testFileChangesInvalidateCacheAndLinksAreRejected() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

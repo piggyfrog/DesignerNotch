@@ -1,6 +1,49 @@
 import AppKit
 import IslandCore
 
+@MainActor struct ReferenceMissingImageBadge {
+  static let help = "图片暂不可用，右键可重新载入图片"
+  private static let color = NSColor.white.withAlphaComponent(0.76)
+  private static let text = NSAttributedString(string: "图片暂不可用",
+    attributes: [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 11)])
+  private static let icon = WorkbenchSymbol.photoUnavailable.nativeImage(size: 15)?
+    .withSymbolConfiguration(.init(paletteColors: [color]))
+  let frame: CGRect
+  let usesIcon: Bool
+  var hoverHelp: String { usesIcon ? Self.help : "右键可重新载入图片" }
+
+  init?(in bounds: CGRect) {
+    let inset = ReferenceFrameGeometry.edgeHitWidth + 1
+    guard bounds.width > inset * 2, bounds.height > inset * 2 else { return nil }
+    let area = bounds.insetBy(dx: inset, dy: inset)
+    // Reserve the close button even before hover so the message never jumps.
+    let close = ReferenceFrameGeometry.badgeRect(in: bounds).insetBy(dx: -4, dy: -4)
+    func centered(_ size: CGSize) -> CGRect {
+      CGRect(x: floor(bounds.midX - size.width / 2), y: floor(bounds.midY - size.height / 2),
+        width: ceil(size.width), height: ceil(size.height))
+    }
+    let label = centered(Self.text.size())
+    if area.contains(label), !close.intersects(label) {
+      frame = label
+      usesIcon = false
+    } else {
+      let small = centered(CGSize(width: 16, height: 16))
+      guard area.contains(small), !close.intersects(small) else { return nil }
+      frame = small
+      usesIcon = true
+    }
+  }
+
+  func draw() {
+    guard usesIcon else { Self.text.draw(at: frame.origin); return }
+    guard let image = Self.icon, image.size.width > 0, image.size.height > 0 else { return }
+    let scale = min(frame.width / image.size.width, frame.height / image.size.height)
+    let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+    image.draw(in: CGRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2,
+      width: size.width, height: size.height))
+  }
+}
+
 /// Painted into the reference image, so the labels cannot intercept a drag or click.
 @MainActor enum ReferenceDescriptionBadge {
   struct Layout {

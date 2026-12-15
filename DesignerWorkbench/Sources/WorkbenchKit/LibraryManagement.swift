@@ -544,13 +544,33 @@ enum EagleImportOutcome: Equatable {
     return true
   }
 
+  private static let snapshotNotice = "可能包含剪贴板库副本、最近删除的素材和来源网址。分享前请检查。"
+  static let packageHelp = "将整个资料库导出为 .\(LibraryPackage.pathExtension) 文件，不含本地模型。\n" + snapshotNotice
+  static let backupHelp = "将整个资料库备份为 .designerlibrary 文件夹，不含本地模型。\n" + snapshotNotice
+
+  // The native panel runs a nested event loop. Release the interaction guard before
+  // validating the choice, so work started while the picker was open is rechecked.
+  func withFilePicker(_ choose: () -> URL?) -> URL? {
+    guard !model.presentingDialog else { return nil }
+    model.presentingDialog = true
+    defer { model.presentingDialog = false }
+    return choose()
+  }
+
+  private func selectedURL(in panel: NSSavePanel) -> URL? {
+    WorkbenchAppearance.apply(to: panel)
+    return withFilePicker { panel.runModal() == .OK ? panel.url : nil }
+  }
+
   func choosePackageDestination() {
     guard readyToExport() else { return }
     let panel = NSSavePanel()
     panel.title = "打包导出灵感库"
-    panel.nameFieldStringValue = "设计岛灵感库-" + Self.timestamp + ".designerpack"
+    panel.prompt = "导出"
+    panel.message = Self.packageHelp
+    panel.nameFieldStringValue = "设计岛灵感库-" + Self.timestamp + "." + LibraryPackage.pathExtension
     panel.canCreateDirectories = true
-    guard panel.runModal() == .OK, let destination = panel.url else { return }
+    guard let destination = selectedURL(in: panel) else { return }
     showing = true
     let root = root
     run("正在打包并校验灵感库") { management in
@@ -563,11 +583,12 @@ enum EagleImportOutcome: Equatable {
     guard readyToBegin() else { return }
     let panel = NSOpenPanel()
     panel.title = "导入 Eagle 文件包"
+    panel.prompt = "预览"
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
     panel.allowedContentTypes = [UTType(filenameExtension: "eaglepack") ?? .zip, .zip]
-    guard panel.runModal() == .OK, let package = panel.url else { return }
+    guard let package = selectedURL(in: panel) else { return }
     previewEaglePackage(package)
   }
 
@@ -658,10 +679,11 @@ enum EagleImportOutcome: Equatable {
     guard readyToBegin() else { return }
     let panel = NSOpenPanel()
     panel.title = "选择设计岛资料库"
+    panel.prompt = "选择"
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
-    guard panel.runModal() == .OK, let selection = panel.url else { return }
+    guard let selection = selectedURL(in: panel) else { return }
     previewLibrary(selection)
   }
 
@@ -700,9 +722,11 @@ enum EagleImportOutcome: Equatable {
     guard readyToExport() else { return }
     let panel = NSSavePanel()
     panel.title = "备份灵感库"
+    panel.prompt = "备份"
+    panel.message = Self.backupHelp
     panel.nameFieldStringValue = "设计岛备份-" + Self.timestamp + ".designerlibrary"
     panel.canCreateDirectories = true
-    guard panel.runModal() == .OK, let destination = panel.url else { return }
+    guard let destination = selectedURL(in: panel) else { return }
     let root = root
     run("正在备份并校验资料库") { management in
       let result = try await management.offMain { try LibraryArchive.create(from: root, at: destination) }
@@ -713,7 +737,8 @@ enum EagleImportOutcome: Equatable {
   func chooseRestoreBackup(packagesOnly: Bool = false) {
     guard readyToBegin() else { return }
     let panel = NSOpenPanel()
-    panel.title = "导入设计岛文件包或备份"
+    panel.title = packagesOnly ? "导入设计岛文件包" : "选择设计岛文件包或备份"
+    panel.prompt = "下一步"
     panel.canChooseFiles = true
     panel.canChooseDirectories = !packagesOnly
     panel.treatsFilePackagesAsDirectories = true
@@ -721,16 +746,17 @@ enum EagleImportOutcome: Equatable {
     if packagesOnly {
       panel.allowedContentTypes = [UTType(filenameExtension: LibraryPackage.pathExtension) ?? .zip, .zip]
     }
-    guard panel.runModal() == .OK, let backup = panel.url else { return }
+    guard let backup = selectedURL(in: panel) else { return }
     let isDirectory = (try? backup.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
     panel.title = "选择恢复位置"
+    panel.prompt = "恢复"
     panel.message = "将在所选位置新建恢复后的资料库。"
     panel.directoryURL = backup.deletingLastPathComponent()
     panel.canCreateDirectories = true
     panel.allowedContentTypes = []
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
-    guard panel.runModal() == .OK, let parent = panel.url else { return }
+    guard let parent = selectedURL(in: panel) else { return }
     showing = true
     let destination = parent.appendingPathComponent("设计岛资料库-恢复-" + Self.timestamp, isDirectory: true)
     let activePath = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents

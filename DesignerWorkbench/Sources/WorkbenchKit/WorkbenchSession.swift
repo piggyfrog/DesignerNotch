@@ -38,6 +38,10 @@ import IslandCore
   @Published public private(set) var recentColors: [PickedColor] = []
   @Published public private(set) var colorNotice: String?
   public var colorHistoryAvailable: Bool { model.colorStore != nil }
+  public var colorSamplingUnavailableReason: String? {
+    if isPresentingDialog { return "请先关闭当前对话框" }
+    return model.colorSamplingUnavailableReason
+  }
   @Published public private(set) var isImporting = false
   @Published public private(set) var isPresentingDialog = false
   @Published public private(set) var clipboardPasteAvailable = false
@@ -201,7 +205,10 @@ import IslandCore
     model.cancelColorSample()
     lease?.release()
   }
-  public func pickColor() { model.pickColor() }
+  public func pickColor() {
+    guard !isPresentingDialog else { return }
+    model.pickColor()
+  }
   @discardableResult public func copyColor(_ color: PickedColor, showNotice: Bool = true) -> Bool {
     model.copyColor(color, showNotice: showNotice)
   }

@@ -194,6 +194,8 @@ import SwiftUI
     Group {
       if includeExport {
         Button("打包导出灵感库…") { management.choosePackageDestination() }
+          .help(reason ?? LibraryManagement.packageHelp)
+          .accessibilityHint(reason ?? LibraryManagement.packageHelp)
       }
       Button("导入 Eagle 文件包…") { management.chooseEaglePackage() }
       if !includeExport {
@@ -438,7 +440,7 @@ import SwiftUI
     let content = ZStack {
       LibraryStyle.well
       if let issue {
-        UnavailableGalleryThumbnail(kind: kind, issue: issue)
+        UnavailableGalleryThumbnail(kind: kind, help: issue.help)
       } else if kind == .images {
         GalleryThumbnail(file: file, revision: model.assetRevision)
       } else if kind == .videos {
@@ -448,7 +450,7 @@ import SwiftUI
       }
     }
     .frame(height: height)
-    .shelfCardCaption(onHoverOnly: showsCaptionOnHover) {
+    .shelfCardCaption(onHoverOnly: showsCaptionOnHover, height: 32) {
       HStack(spacing: 5) {
         WorkbenchFittingText(item.title).frame(maxWidth: .infinity, alignment: .leading)
         if pinned {
@@ -456,7 +458,7 @@ import SwiftUI
         }
       }
       .font(.caption.weight(.medium))
-      .padding(.horizontal, 10).frame(height: 32)
+      .padding(.horizontal, 10)
       .background(showsCaptionOnHover ? .clear : selected ? LibraryStyle.selection : LibraryStyle.card)
     }
     .clipShape(shape)

@@ -148,10 +148,10 @@ struct NotchFunctionWing: View {
       && (action != .collapse || panel.presentation != .compact)
 
     let selected = action.tab.map { panel.expanded && session.selectedTab == $0 } ?? false
-    let historyUnavailable = action == .eyedropper && !session.colorHistoryAvailable
+    let pickerIssue = action == .eyedropper ? session.colorSamplingUnavailableReason : nil
     let info = action.information(screenshot: session.screenshotAction,
       hasRecentColors: !session.recentColors.isEmpty,
-      unavailable: unavailableReason ?? (historyUnavailable ? "无法读取取色历史" : nil),
+      unavailable: unavailableReason ?? pickerIssue,
       terminalPhase: terminal.phase)
     return Button {
       switch action {

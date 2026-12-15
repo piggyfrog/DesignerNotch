@@ -5,6 +5,23 @@ import XCTest
 @testable import WorkbenchKit
 
 final class ReferenceDescriptionBadgeTests: XCTestCase {
+  @MainActor func testMissingReferenceFitsThinWindowsWithoutCoveringCloseOrResizeTargets() throws {
+    XCTAssertNil(ReferenceMissingImageBadge(in: .zero))
+    for width: CGFloat in [32, 42, 54, 92, 104, 180, 600] {
+      for height: CGFloat in [32, 40, 54, 104, 180, 500] where max(width, height) >= 104 {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let badge = try XCTUnwrap(ReferenceMissingImageBadge(in: bounds))
+        XCTAssertTrue(bounds.insetBy(dx: 8, dy: 8).contains(badge.frame))
+        XCTAssertFalse(ReferenceFrameGeometry.badgeRect(in: bounds).insetBy(dx: -4, dy: -4).intersects(badge.frame))
+        XCTAssertEqual(badge.frame.midX, bounds.midX, accuracy: 1)
+        XCTAssertEqual(badge.frame.midY, bounds.midY, accuracy: 1)
+        XCTAssertTrue(badge.hoverHelp.contains("重新载入"))
+        if width < 64 { XCTAssertTrue(badge.usesIcon) }
+        if width >= 180 { XCTAssertFalse(badge.usesIcon) }
+      }
+    }
+  }
+
   @MainActor func testOnlyClippedChipInteriorsOfferHelpAndNeverTheResizeBorderOrCloseButton() throws {
     let label = "Editorial Architecture"
     let regular = CGRect(x: 0, y: 0, width: 420, height: 180)

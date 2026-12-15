@@ -18,6 +18,22 @@ final class LibraryFittingTextTests: XCTestCase {
     XCTAssertTrue(display.hasSuffix("…"))
   }
 
+  @MainActor func testSourceHoverReadsChineseFileNamesAndOmitsShortShareParameters() throws {
+    let base = "https://example.org/设计参考/冷色 静物.png"
+    let encoded = try XCTUnwrap(URL(string: base)).absoluteString
+    let normal = try XCTUnwrap(URL(string: encoded + "?width=640"))
+    XCTAssertEqual(LibrarySourceLink.hoverAddress(normal), base + "?width=640")
+    for suffix in ["?token=short", "?size=300&sig=abc", "?t%6fken=short", "#access_token=abc"] {
+      let source = try XCTUnwrap(URL(string: encoded + suffix))
+      XCTAssertEqual(LibrarySourceLink.hoverAddress(source), base + "…")
+      XCTAssertEqual(source.absoluteString, encoded + suffix)
+    }
+    let escaped = try XCTUnwrap(URL(string: "https://example.org/A%2FB/a%0Ab/%23note"))
+    XCTAssertEqual(LibrarySourceLink.hoverAddress(escaped), escaped.absoluteString)
+    let clipped = try XCTUnwrap(URL(string: "https://example.org/" + String(repeating: "x", count: 90) + "%2Fmore"))
+    XCTAssertFalse(LibrarySourceLink.hoverAddress(clipped).contains("%"))
+  }
+
   func testInspectorTagsWrapBeforeTruncatingAndKeepTheirOrder() {
     let sizes = [42, 60, 60, 132, 86, 60, 294].map { CGSize(width: $0, height: 24) }
     let wide = LibraryTagFlow.arrange(sizes, width: 224)

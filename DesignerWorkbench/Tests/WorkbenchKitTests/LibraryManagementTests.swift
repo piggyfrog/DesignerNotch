@@ -6,6 +6,34 @@ import XCTest
 @testable import WorkbenchKit
 
 final class LibraryManagementTests: XCTestCase {
+  @MainActor func testFilePickerBlocksCompetingIslandActionsUntilAcceptedOrCancelled() throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let session = WorkbenchSession(root: folder)
+    defer { session.shutdown() }
+    let manager = session.libraryManagement
+    let result = folder.appendingPathComponent("fixture.designerpack")
+    for choice in [result, nil] {
+      XCTAssertTrue(session.canSwitchLibrary)
+      let selected = manager.withFilePicker {
+        XCTAssertTrue(session.isPresentingDialog)
+        XCTAssertFalse(session.canSwitchLibrary)
+        XCTAssertNotNil(manager.unavailableReason)
+        session.selectTab(4)
+        XCTAssertEqual(session.selectedTab, 1)
+        XCTAssertNil(manager.withFilePicker { XCTFail("A second picker must not open"); return result })
+        XCTAssertTrue(session.isPresentingDialog)
+        return choice
+      }
+      XCTAssertEqual(selected, choice)
+      XCTAssertFalse(session.isPresentingDialog)
+      XCTAssertTrue(session.canSwitchLibrary)
+      XCTAssertNil(manager.unavailableReason)
+    }
+    session.selectTab(4)
+    XCTAssertEqual(session.selectedTab, 4)
+  }
+
   @MainActor func testClosingOrCancellingSwitchClearsOnlyThePendingChoice() async throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }

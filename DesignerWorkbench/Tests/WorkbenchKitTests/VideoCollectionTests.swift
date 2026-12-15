@@ -129,6 +129,40 @@ import XCTest
     XCTAssertEqual(LibraryVideo.TimePrecision.milliseconds.label(.greatestFiniteMagnitude), "--:--.---")
   }
 
+  func testPosterBadgesAvoidTheHoverTitleAndItsFadeWithoutChangingOtherPreviews() {
+    for inset: CGFloat in [40, 42] {
+      for width: CGFloat in [110, 124, 152, 160] {
+        let size = CGSize(width: width, height: width * 9 / 16)
+        XCTAssertEqual(VideoPosterBadgeLayout(size: size, captionInset: inset), .inline)
+      }
+      for width: CGFloat in [180, 190, 208, 230, 300] {
+        let size = CGSize(width: width, height: width * 9 / 16)
+        let layout = VideoPosterBadgeLayout(size: size, captionInset: inset)
+        guard case .centered(let diameter) = layout else { return XCTFail("Missing play mark") }
+        XCTAssertTrue((16...32).contains(diameter))
+        XCTAssertLessThanOrEqual((size.height + diameter) / 2, size.height - inset)
+      }
+    }
+    XCTAssertEqual(VideoPosterBadgeLayout(size: CGSize(width: 42, height: 42), captionInset: 0), .thumbnail)
+    XCTAssertEqual(VideoPosterBadgeLayout(size: CGSize(width: 84, height: 68), captionInset: 0),
+      .centered(diameter: 16))
+  }
+
+  func testPosterKeepsShortClipsVisibleAndShowsExtraPrecisionOnlyWhenNeeded() {
+    let short = VideoPosterDuration(0.375)
+    XCTAssertEqual(short.label, "0:00.375")
+    XCTAssertEqual(short.label, short.detail)
+    XCTAssertEqual(VideoPosterDuration(1.0 / 240).label, "0:00.004")
+    XCTAssertEqual(VideoPosterDuration(0.0005).detail, "不足 1 毫秒")
+    let fractional = VideoPosterDuration(1.5)
+    XCTAssertEqual(fractional.label, "0:01")
+    XCTAssertEqual(fractional.help, "视频时长 0:01.500")
+    let whole = VideoPosterDuration(3701)
+    XCTAssertEqual(whole.label, "1:01:41")
+    XCTAssertEqual(whole.detail, whole.label)
+    XCTAssertEqual(VideoPosterDuration(.nan).label, "--:--")
+  }
+
   func testHighFrameRatePreviewsAndCapturedFilesDistinguishAdjacentSamples() async throws {
     let folder = try LibraryVideo.temporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -151,6 +185,29 @@ import XCTest
     }
   }
 
+  func testVideoPosterRejectsStaleFramesWhenTheFileChangesAtTheSamePath() async throws {
+    let folder = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movie = folder.appendingPathComponent("poster.mov")
+    try await TestVideo.write(to: movie)
+    let original = try Data(contentsOf: movie)
+    let initial = await VideoPosters.frame(for: movie, revision: 1)
+    XCTAssertNotNil(initial?.image)
+    XCTAssertEqual(try XCTUnwrap(initial?.duration), 3, accuracy: 0.05)
+
+    try Data(repeating: 0, count: original.count).write(to: movie, options: .atomic)
+    let damaged = await VideoPosters.frame(for: movie, revision: 1)
+    XCTAssertNil(damaged)
+    try FileManager.default.removeItem(at: movie)
+    let missing = await VideoPosters.frame(for: movie, revision: 1)
+    XCTAssertNil(missing)
+    try await TestVideo.write(to: movie, frameRate: 60)
+    let restored = await VideoPosters.frame(for: movie, revision: 1)
+    XCTAssertNotNil(restored?.image)
+    XCTAssertEqual(try XCTUnwrap(restored?.duration), 1.5, accuracy: 0.05)
+    XCTAssertNotEqual(initial?.version, restored?.version)
+  }
+
   func testLargeLocalMovieAllowsFrameExtractionAndVerifiedFormatConversion() async throws {
     let root = try LibraryVideo.temporaryFolder()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -162,6 +219,8 @@ import XCTest
     let item = try XCTUnwrap(model.items.first)
     let file = try XCTUnwrap(model.url(for: item))
     XCTAssertNil(ThumbnailFileVersion.read(file), "The default still protects in-memory image decoding")
+    let poster = await VideoPosters.frame(for: file, revision: 0)
+    XCTAssertNotNil(poster?.image)
     let asset = AVURLAsset(url: file)
     let duration = try await LibraryVideo.loadDuration(of: asset)
     XCTAssertEqual(duration.seconds, 3, accuracy: 0.05)
