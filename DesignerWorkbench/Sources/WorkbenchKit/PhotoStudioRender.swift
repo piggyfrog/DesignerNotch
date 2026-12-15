@@ -139,7 +139,7 @@ actor PhotoStudioRenderer {
     try Task.checkCancellation()
     let (input, colorSpace) = try orientedInput(file, version: version)
     let result = try render(input, edits: edits, colorSpace: colorSpace, flattenAlpha: format == .jpeg)
-    try write(result, format: format, to: output)
+    _ = try write(result, format: format, to: output)
   }
 
   func removeBackground(from file: URL) throws -> PhotoBackgroundResult {
@@ -158,11 +158,11 @@ actor PhotoStudioRenderer {
       attributes: [.posixPermissions: 0o700])
     do {
       let output = folder.appendingPathComponent("Foreground.png")
-      try write(rendered, format: .png, to: output)
+      let bytes = try write(rendered, format: .png, to: output)
       guard let preview = ThumbnailLoader.load(output, maxPixelSize: 1400)
       else { throw PhotoBackgroundError.couldNotSeparate }
       guard ThumbnailFileVersion.read(file) == original.version else { throw PhotoStudioError.sourceChanged }
-      return PhotoBackgroundResult(original: original, preview: preview, file: output)
+      return PhotoBackgroundResult(original: original, preview: preview, file: output, bytes: bytes)
     } catch {
       try? FileManager.default.removeItem(at: folder)
       if case PhotoStudioError.tooLarge = error { throw PhotoBackgroundError.tooLarge }
@@ -182,7 +182,7 @@ actor PhotoStudioRenderer {
     return (CIImage(cgImage: image).oriented(orientation), rgbSpace(image))
   }
 
-  private func write(_ image: CGImage, format: LibraryImageFormat, to output: URL) throws {
+  private func write(_ image: CGImage, format: LibraryImageFormat, to output: URL) throws -> Int {
     try Task.checkCancellation()
     guard let destination = CGImageDestinationCreateWithURL(
       output as CFURL, format.contentType.identifier as CFString, 1, nil)
@@ -194,6 +194,7 @@ actor PhotoStudioRenderer {
       bytes <= ShelfLimits().maxFileBytes
     else { throw PhotoStudioError.tooLarge }
     try Task.checkCancellation()
+    return bytes
   }
 
   private func imageSource(_ file: URL) -> CGImageSource? {

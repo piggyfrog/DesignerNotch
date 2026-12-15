@@ -13,6 +13,18 @@ import SwiftUI
   @State private var comparesOriginal = false
   @State private var failure: String?
   @State private var saveError: String?
+  @State private var sourceChanged = false
+
+  private var previewIssue: String? {
+    result == nil ? (failure ?? "正在识别前景") : nil
+  }
+
+  private var saveIssue: String? {
+    if let previewIssue { return previewIssue }
+    if sourceChanged { return "原图已变动，请重新打开去除背景" }
+    if model.mayWrite { return nil }
+    return model.libraryOperationActive ? "资料库操作进行中" : "资料库不可写"
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -44,18 +56,20 @@ import SwiftUI
     HStack(spacing: 10) {
       VStack(alignment: .leading, spacing: 3) {
         Text("去除背景").font(.headline).accessibilityAddTraits(.isHeader)
-        Text(item.title).font(.caption).foregroundStyle(LibraryStyle.muted)
-          .lineLimit(1).truncationMode(.middle)
+        WorkbenchFittingText(item.title).font(.caption).foregroundStyle(LibraryStyle.muted)
       }
       Spacer(minLength: 5)
       if let result, result.original.frameCount > 1 {
         Text("首帧").font(.caption).foregroundStyle(LibraryStyle.muted)
-          .help("去除第一帧的背景")
+          .help("只处理并保存第一帧")
       }
-      Button(comparesOriginal ? "查看去背景效果" : "查看原图", systemImage: "rectangle.on.rectangle") {
-        comparesOriginal.toggle()
+      Picker("前后对比", selection: $comparesOriginal) {
+        Text("效果").tag(false)
+        Text("原图").tag(true)
       }
-      .buttonStyle(LibraryButtonStyle(emphasis: comparesOriginal ? .selected : .control))
+      .pickerStyle(.segmented).labelsHidden().frame(width: 112)
+      .accessibilityLabel("前后对比")
+      .help(previewIssue ?? "切换预览，另存时始终保留去背景效果")
       .disabled(result == nil)
     }
     .padding(.horizontal, 16).frame(height: 54)
@@ -66,13 +80,17 @@ import SwiftUI
       ZStack {
         if let result {
           let image = comparesOriginal ? result.original.thumbnail : result.preview
-          let width = CGFloat(image.width)
-          let height = CGFloat(image.height)
+          // Both thumbnails represent the same canvas even when rounded at different resolutions.
+          let width = result.original.size.width
+          let height = result.original.size.height
           let scale = min(max(1, geometry.size.width - 36) / width,
             max(1, geometry.size.height - 36) / height)
           Image(decorative: image, scale: 1)
             .resizable().frame(width: width * scale, height: height * scale)
             .background { PhotoTransparencyGrid() }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(comparesOriginal ? "原图预览" : "去背景效果预览")
+            .accessibilityAddTraits(.isImage)
         } else if let failure {
           LibraryEmptyState(title: "未能去除背景", symbol: "photo.badge.exclamationmark", detail: failure)
         } else {
@@ -88,26 +106,31 @@ import SwiftUI
   }
 
   private var footer: some View {
-    HStack {
+    let issue = saveIssue
+    return HStack {
       if let result {
         let size = result.original.size
         Text("\(Int(size.width)) × \(Int(size.height)) px")
           .font(.caption.monospacedDigit()).foregroundStyle(LibraryStyle.muted)
+          .help(result.outputSummary)
+          .accessibilityHint(result.outputSummary)
       }
       Spacer()
-      Button("关闭", action: dismiss).keyboardShortcut(.cancelAction)
+      Button("关闭", action: dismiss).buttonStyle(LibraryButtonStyle()).keyboardShortcut(.cancelAction)
       Button("另存 PNG 副本", action: save)
         .buttonStyle(LibraryButtonStyle(emphasis: .primary))
-        .disabled(result == nil || !model.mayWrite)
+        .help(issue ?? "另存去背景后的透明 PNG，保留原图")
+        .disabled(issue != nil)
     }
     .padding(.horizontal, 16).frame(height: 50)
   }
 
   private func save() {
-    guard let result else { return }
+    guard let result, saveIssue == nil else { return }
     guard model.url(for: item) == file, ThumbnailFileVersion.read(file) == result.original.version
     else {
-      saveError = "原图已变动，请重新打开去除背景。"
+      sourceChanged = true
+      saveError = saveIssue
       return
     }
     let name = String((item.title as NSString).deletingPathExtension.prefix(144)) + " - 透明.png"

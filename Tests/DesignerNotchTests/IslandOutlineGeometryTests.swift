@@ -59,9 +59,10 @@ final class IslandOutlineGeometryTests: XCTestCase {
       let leading = slot.minX - header.minX
       let row = CompactMusicRowMetrics(height: layout.toolbarHeight, columnWidth: slot.width,
         coverLeading: leading)
-      let cover = CGRect(x: body.minX + leading + (slot.width - row.coverSize) / 2 + row.coverOffset,
+      let cover = CGRect(x: body.minX + row.coverTarget.midX - row.coverSize / 2,
         y: body.maxY - (layout.toolbarHeight + row.coverSize) / 2, width: row.coverSize, height: row.coverSize)
       XCTAssertEqual(cover.minX - body.minX, 9)
+      XCTAssertTrue(row.coverTarget.offsetBy(dx: body.minX, dy: body.maxY - layout.toolbarHeight).contains(cover))
       XCTAssertEqual(body.maxY - cover.maxY, 9)
       XCTAssertEqual(cover.minY - (body.maxY - layout.toolbarHeight), 9)
       if body.minX + 20 < state.outline.header.minX {

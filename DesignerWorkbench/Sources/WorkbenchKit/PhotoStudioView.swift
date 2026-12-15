@@ -2,22 +2,16 @@ import AppKit
 import IslandCore
 import SwiftUI
 
-@MainActor struct PhotoStudioView: View {
-  let item: ShelfItem
-  let file: URL
-  @ObservedObject var model: WorkbenchModel
-  let dismiss: () -> Void
-  let didSave: (ShelfItem) -> Void
-
-  private enum Panel: String, CaseIterable {
+struct PhotoStudioDisplay {
+  enum Panel: String, CaseIterable {
     case adjust = "调整", crop = "裁切"
   }
 
-  private enum Comparison: String, CaseIterable {
+  enum Comparison: String, CaseIterable {
     case edited = "效果", original = "原图", split = "并排"
   }
 
-  private enum Zoom: String, CaseIterable {
+  enum Zoom: String, CaseIterable {
     case fit = "适合窗口", double = "放大 2 倍", quadruple = "放大 4 倍"
 
     var factor: CGFloat {
@@ -28,6 +22,32 @@ import SwiftUI
       }
     }
   }
+
+  var panel = Panel.adjust {
+    didSet { if panel != oldValue { comparison = .edited } }
+  }
+  var comparison = Comparison.edited
+  private var preferredZoom = Zoom.fit
+  var zoom: Zoom {
+    get { panel == .crop ? .fit : preferredZoom }
+    set { if panel != .crop { preferredZoom = newValue } }
+  }
+
+  mutating func showChanges() {
+    if comparison == .original { comparison = .edited }
+  }
+
+  func showsEffect(_ rendered: PhotoStudioEdits) -> Bool {
+    comparison != .original && (panel != .crop || rendered.crop == PhotoCrop.full)
+  }
+}
+
+@MainActor struct PhotoStudioView: View {
+  let item: ShelfItem
+  let file: URL
+  @ObservedObject var model: WorkbenchModel
+  let dismiss: () -> Void
+  let didSave: (ShelfItem) -> Void
 
   private enum Look: String, CaseIterable {
     case neutral = "中性", warm = "暖调", soft = "柔和", blackAndWhite = "黑白"
@@ -55,9 +75,7 @@ import SwiftUI
   @State private var preview: RenderedPreview?
   @State private var edits = PhotoStudioEdits()
   @State private var preset = PhotoCropPreset.free
-  @State private var panel = Panel.adjust
-  @State private var comparison = Comparison.edited
-  @State private var zoom = Zoom.fit
+  @State private var display = PhotoStudioDisplay()
   @State private var undoStack: [Snapshot] = []
   @State private var redoStack: [Snapshot] = []
   @State private var editingStart: Snapshot?
@@ -69,13 +87,27 @@ import SwiftUI
 
   private var isSaving: Bool { saveTask != nil }
   private var hasEdits: Bool { edits != PhotoStudioEdits() }
+  private var activePreview: RenderedPreview? {
+    guard let preview, display.showsEffect(preview.edits) else { return nil }
+    return preview
+  }
+  private var visibleHistogram: PhotoStudioHistogram? {
+    guard let activePreview else { return originalHistogram }
+    return activePreview.histogram
+  }
+  private var saveIssue: String? {
+    if let loadError { return loadError }
+    guard source != nil else { return "正在读取图片" }
+    guard model.mayWrite else { return model.libraryOperationActive ? "资料库操作进行中" : "资料库不可写" }
+    return hasEdits ? nil : "调整图片后即可另存副本"
+  }
   private var snapshot: Snapshot { Snapshot(edits: edits, preset: preset) }
   private var editBinding: Binding<PhotoStudioEdits> {
     Binding(get: { edits }, set: { value in updateEdit { edits = value } })
   }
 
   var body: some View {
-    let request = PreviewRequest(source: source?.version, edits: panel == .crop ? edits.withoutCrop : edits)
+    let request = PreviewRequest(source: source?.version, edits: display.panel == .crop ? edits.withoutCrop : edits)
     let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1100, height: 760)
     VStack(spacing: 0) {
       header
@@ -96,6 +128,11 @@ import SwiftUI
     .frame(width: min(986, screen.width - 48), height: min(670, screen.height - 70))
     .background(LibraryStyle.chrome)
     .tint(LibraryStyle.accent)
+    .preferredColorScheme(.dark)
+    .onChange(of: edits) { _, _ in
+      display.showChanges()
+      issue = nil
+    }
     .task {
       do {
         let image = try await Self.renderer.load(file)
@@ -139,8 +176,8 @@ import SwiftUI
     HStack(spacing: 10) {
       VStack(alignment: .leading, spacing: 3) {
         Text("图片工作室").font(.headline).accessibilityAddTraits(.isHeader)
-        Text(item.title)
-          .font(.caption).foregroundStyle(LibraryStyle.muted).lineLimit(1).truncationMode(.middle)
+        WorkbenchFittingText(item.title)
+          .font(.caption).foregroundStyle(LibraryStyle.muted)
       }
       Spacer(minLength: 5)
       if let source, source.frameCount > 1 {
@@ -150,17 +187,17 @@ import SwiftUI
       HStack(spacing: 3) {
         Button("撤销", systemImage: "arrow.uturn.backward") { undo() }
           .keyboardShortcut("z", modifiers: [.command])
-          .help("撤销").disabled(undoStack.isEmpty)
+          .help(undoStack.isEmpty ? "没有可撤销的更改" : "撤销 ⌘Z").disabled(undoStack.isEmpty)
         Button("重做", systemImage: "arrow.uturn.forward") { redo() }
           .keyboardShortcut("z", modifiers: [.command, .shift])
-          .help("重做").disabled(redoStack.isEmpty)
+          .help(redoStack.isEmpty ? "没有可重做的更改" : "重做 ⇧⌘Z").disabled(redoStack.isEmpty)
       }
       .labelStyle(.iconOnly)
       .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 30, padding: 0))
       .disabled(isSaving)
-      Picker("前后对比", selection: $comparison) {
-        ForEach(Comparison.allCases, id: \.self) { value in
-          if panel != .crop || value != .split { Text(value.rawValue).tag(value) }
+      Picker("前后对比", selection: $display.comparison) {
+        ForEach(PhotoStudioDisplay.Comparison.allCases, id: \.self) { value in
+          if display.panel != .crop || value != .split { Text(value.rawValue).tag(value) }
         }
       }
       .pickerStyle(.segmented).labelsHidden().frame(width: 155)
@@ -172,14 +209,14 @@ import SwiftUI
   private var canvas: some View {
     Group {
       if let source {
-        let effect = panel == .crop && preview?.edits.crop != PhotoCrop.full ? nil : preview
-        switch comparison {
+        let effect = activePreview
+        switch display.comparison {
         case .original:
           previewPane(source.thumbnail, label: "原图预览")
         case .edited:
           let cropReady = effect.map { $0.edits.quarterTurns == edits.quarterTurns } ?? (edits.quarterTurns == 0)
           previewPane(effect?.image ?? source.thumbnail, label: "图片编辑预览",
-            showsCrop: panel == .crop && cropReady)
+            showsCrop: display.panel == .crop && cropReady)
         case .split:
           HStack(spacing: 0) {
             previewPane(source.thumbnail, label: "原图")
@@ -203,7 +240,7 @@ import SwiftUI
   private func previewPane(_ image: CGImage, label: String, showsCrop: Bool = false) -> some View {
     GeometryReader { geometry in
       let fit = fittedSize(image, in: geometry.size)
-      let factor = panel == .crop ? 1 : zoom.factor
+      let factor = display.zoom.factor
       let size = CGSize(width: fit.width * factor, height: fit.height * factor)
       let photo = Image(decorative: image, scale: 1)
         .resizable().frame(width: size.width, height: size.height)
@@ -244,18 +281,15 @@ import SwiftUI
 
   private var sidebar: some View {
     VStack(spacing: 10) {
-      PhotoStudioHistogramView(histogram: comparison == .original ? originalHistogram : preview?.histogram)
-      Picker("编辑工具", selection: $panel) {
-        ForEach(Panel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      PhotoStudioHistogramView(histogram: visibleHistogram)
+      Picker("编辑工具", selection: $display.panel) {
+        ForEach(PhotoStudioDisplay.Panel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }
       .pickerStyle(.segmented).labelsHidden().accessibilityLabel("编辑工具")
-      .onChange(of: panel) { _, _ in
-        editingChanged(false)
-        comparison = .edited
-      }
+      .onChange(of: display.panel) { _, _ in editingChanged(false) }
       ScrollView {
         VStack(alignment: .leading, spacing: 10) {
-          if panel == .adjust {
+          if display.panel == .adjust {
             Menu {
               ForEach(Look.allCases, id: \.self) { look in
                 Button(look.rawValue) { applyLook(look) }
@@ -264,7 +298,7 @@ import SwiftUI
               Label("预设", systemImage: "sparkles")
             }
             .menuStyle(.borderlessButton)
-            .help("应用一组调色参数")
+            .help("替换当前调色和效果，保留裁切、旋转和翻转")
             PhotoStudioControls(edits: editBinding, onEditingChanged: editingChanged)
           } else if let source {
             cropTools(source)
@@ -303,7 +337,6 @@ import SwiftUI
         tuned.highlights = -8
       }
       edits = tuned
-      comparison = .edited
     }
   }
 
@@ -317,28 +350,37 @@ import SwiftUI
         Button("水平翻转", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
           flip(horizontal: true)
         }
-        .help("水平翻转").accessibilityAddTraits(edits.flipHorizontal ? .isSelected : [])
+        .buttonStyle(LibraryButtonStyle(emphasis: edits.flipHorizontal ? .selected : .control,
+          height: 32, padding: 4))
+        .help(edits.flipHorizontal ? "取消水平翻转" : "水平翻转")
+        .accessibilityAddTraits(edits.flipHorizontal ? .isSelected : [])
         Button("垂直翻转", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down") {
           flip(horizontal: false)
         }
-        .help("垂直翻转").accessibilityAddTraits(edits.flipVertical ? .isSelected : [])
+        .buttonStyle(LibraryButtonStyle(emphasis: edits.flipVertical ? .selected : .control,
+          height: 32, padding: 4))
+        .help(edits.flipVertical ? "取消垂直翻转" : "垂直翻转")
+        .accessibilityAddTraits(edits.flipVertical ? .isSelected : [])
       }
       .labelStyle(.iconOnly)
       .buttonStyle(LibraryButtonStyle(height: 32, padding: 4))
 
       VStack(alignment: .leading, spacing: 4) {
+        let angleLabel = PhotoAdjustmentValue.label(edits.straighten, precision: 1, unit: "°")
         HStack {
           Text("拉直")
           Spacer()
-          Text(edits.straighten.formatted(.number.precision(.fractionLength(1))) + "°")
-            .monospacedDigit().foregroundStyle(LibraryStyle.muted)
+          PhotoAdjustmentReadout(title: "拉直角度", display: angleLabel, changed: edits.straighten != 0) {
+            updateEdit { edits.straighten = 0 }
+          }
         }
         .font(.caption).accessibilityHidden(true)
         Slider(value: Binding(get: { edits.straighten }, set: { angle in
-          updateEdit { edits.straighten = (angle * 10).rounded() / 10 }
+          updateEdit { edits.straighten = PhotoAdjustmentValue.snapped(angle, step: 0.1, range: -15...15) }
         }), in: -15...15, onEditingChanged: editingChanged)
         .controlSize(.small).accessibilityLabel("拉直")
-        .accessibilityValue(edits.straighten.formatted(.number.precision(.fractionLength(1))) + "°")
+        .accessibilityValue(angleLabel)
+        .accessibilityAction(named: "重置拉直角度") { updateEdit { edits.straighten = 0 } }
       }
       Picker("比例", selection: Binding(get: { preset }, set: { value in
         updateEdit {
@@ -368,7 +410,7 @@ import SwiftUI
         .disabled(edits.crop == PhotoCrop.full && preset == .free && edits.quarterTurns == 0
           && !edits.flipHorizontal && !edits.flipVertical && edits.straighten == 0)
         Spacer(minLength: 2)
-        Button("完成裁切") { panel = .adjust }
+        Button("完成裁切") { display.panel = .adjust }
           .buttonStyle(LibraryButtonStyle(emphasis: .selected))
       }
     }
@@ -414,38 +456,42 @@ import SwiftUI
   private var footer: some View {
     HStack(spacing: 8) {
       if let source {
-        let size = comparison == .original ? source.size
+        let size = display.comparison == .original ? source.size
           : PhotoCrop.pixelRect(edits.crop, size: edits.orientedSize(source.size)).size
         Text("\(Int(size.width)) × \(Int(size.height)) px")
           .font(.caption.monospacedDigit()).foregroundStyle(LibraryStyle.muted)
-        Picker("预览缩放", selection: $zoom) {
-          ForEach(Zoom.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        Picker("预览缩放", selection: $display.zoom) {
+          ForEach(PhotoStudioDisplay.Zoom.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
         .labelsHidden().fixedSize().accessibilityLabel("预览缩放")
-        .disabled(panel == .crop || isSaving)
+        .disabled(display.panel == .crop || isSaving)
+        .help(display.panel == .crop ? "裁切时适合窗口，完成后恢复原缩放" : "调整预览缩放，导出尺寸不变")
       }
       Spacer()
       if isSaving {
         ProgressView().controlSize(.small).accessibilityLabel("正在生成副本")
         Button("取消保存") { saveTask?.cancel() }.keyboardShortcut(.cancelAction)
+          .buttonStyle(LibraryButtonStyle())
       } else {
         Button("重置") {
           updateEdit {
             edits = PhotoStudioEdits()
             preset = .free
           }
-          comparison = .edited
           issue = nil
         }
         .buttonStyle(LibraryButtonStyle(emphasis: .quiet)).disabled(!hasEdits && preset == .free)
-        Button("关闭", action: dismiss).keyboardShortcut(.cancelAction)
+        .help(hasEdits || preset != .free ? "重置所有调整和裁切" : "没有可重置的更改")
+        Button("关闭", action: dismiss).buttonStyle(LibraryButtonStyle()).keyboardShortcut(.cancelAction)
         Picker("副本格式", selection: $format) {
           ForEach(LibraryImageFormat.allCases) { option in Text(option.rawValue).tag(option) }
         }
         .labelsHidden().fixedSize().accessibilityLabel("副本格式")
+        .help(format == .jpeg ? "JPEG 会将透明区域填充为白色" : "选择图片副本的格式")
         Button("另存副本", action: save)
           .buttonStyle(LibraryButtonStyle(emphasis: .primary))
-          .disabled(!hasEdits || source == nil || !model.mayWrite)
+          .disabled(saveIssue != nil)
+          .help(saveIssue ?? "保存调整后的 \(format.rawValue) 副本，保留原图")
       }
     }
     .padding(.horizontal, 16).frame(height: 50)
@@ -490,7 +536,7 @@ import SwiftUI
   }
 
   private func save() {
-    guard let source, !isSaving, hasEdits, model.mayWrite else { return }
+    guard let source, !isSaving, saveIssue == nil else { return }
     let changes = edits
     let outputFormat = format
     issue = nil

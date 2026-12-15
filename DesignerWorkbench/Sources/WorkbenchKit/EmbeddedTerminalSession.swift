@@ -65,12 +65,14 @@ import IslandCore
       let token = UUID()
       generation = token
       backend.onIssue = { [weak self] message in
-        guard let self, self.generation == token else { return }
+        guard let self, self.generation == token, self.hasLiveSession else { return }
         self.notice = message
       }
       backend.onExit = { [weak self] code in
-        guard let self, self.generation == token else { return }
+        guard let self, self.generation == token, self.hasLiveSession else { return }
         let wasEnding = self.phase == .ending
+        // A shell can exit on its own while its close confirmation is still visible.
+        if self.confirmingClose { self.confirmingClose = false }
         self.phase = .exited(code)
         if wasEnding { self.discardFinishedBackend() } else { self.cleanupConfigurationDirectory() }
         let done = self.completion

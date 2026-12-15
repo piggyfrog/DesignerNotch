@@ -197,6 +197,19 @@ final class NotchLayoutTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(terminal.minY, layout.visible.minY)
     }
   }
+  func testColorHistoryShowsOnlyScrollableRangesAndClampsElasticScrolling() {
+    XCTAssertEqual(ColorHistoryRange.height(count: 1), 60)
+    XCTAssertEqual(ColorHistoryRange.height(count: .max), 188)
+    XCTAssertNil(ColorHistoryRange(count: 5, offset: 0, height: 160))
+    XCTAssertNil(ColorHistoryRange(count: 12, offset: .nan, height: 160))
+    XCTAssertNil(ColorHistoryRange(count: 12, offset: 0, height: 0))
+    XCTAssertEqual(ColorHistoryRange(count: 12, offset: -10, height: 160)?.text, "1–5 / 12")
+    XCTAssertEqual(ColorHistoryRange(count: 12, offset: 47, height: 160)?.text, "2–7 / 12")
+    XCTAssertEqual(ColorHistoryRange(count: 12, offset: 96, height: 160)?.text, "4–8 / 12")
+    XCTAssertEqual(ColorHistoryRange(count: 12, offset: 224, height: 160)?.text, "8–12 / 12")
+    XCTAssertEqual(ColorHistoryRange(count: 12, offset: 255, height: 160)?.text, "8–12 / 12")
+    XCTAssertEqual(ColorHistoryRange(count: 3, offset: 32, height: 32)?.text, "2 / 3")
+  }
   func testRecentColorHistoryUsesPickerSideWithoutAddingAnIcon() {
     for origin: CGFloat in [-1512, 0] {
       var layout = NotchLayout(
@@ -218,6 +231,51 @@ final class NotchLayoutTests: XCTestCase {
       }
     }
   }
+  func testOnlyTheGapDirectlyBelowThePickerDefersHistoryRetraction() {
+    for origin: CGFloat in [0, -1512] {
+      let screen = CGRect(x: origin, y: 100, width: 1512, height: 982)
+      for safeTop: CGFloat in [0, 32] {
+        let layout = NotchLayout(screen: screen, visible: screen.insetBy(dx: 0, dy: 32),
+          safeTop: safeTop, hardwareWidth: safeTop > 0 ? 185 : 0)
+        let picker = layout.primaryActionFrame(left: true)
+        let history = layout.colorHistoryFrame(count: 8)
+        let gapY = (picker.minY + history.maxY) / 2
+        XCTAssertTrue(layout.crossesColorHistoryGap(CGPoint(x: picker.midX, y: gapY), history: history))
+        for point in [CGPoint(x: picker.maxX + 1, y: gapY), CGPoint(x: picker.minX - 1, y: gapY),
+          CGPoint(x: picker.midX, y: picker.midY), CGPoint(x: history.midX, y: history.midY),
+          CGPoint(x: history.midX, y: history.minY - 1)] {
+          XCTAssertFalse(layout.crossesColorHistoryGap(point, history: history))
+        }
+      }
+    }
+  }
+  func testMovingToAnotherToolDismissesHistoryWithoutInterruptingThePathToItsSwatches() {
+    for origin: CGFloat in [0, -1512] {
+      let screen = CGRect(x: origin, y: 100, width: 1512, height: 982)
+      for safeTop: CGFloat in [0, 32] {
+        var layout = NotchLayout(screen: screen, visible: screen.insetBy(dx: 0, dy: 32),
+          safeTop: safeTop, hardwareWidth: safeTop > 0 ? 185 : 0)
+        layout.showsMusicActivity = true
+        layout.showsFoldControl = true
+        for expanded in [false, true] {
+          layout.toolbarExpanded = expanded
+          let picker = layout.primaryActionFrame(left: true)
+          let screenshot = layout.primaryActionFrame(left: false)
+          let history = layout.colorHistoryFrame(count: 8)
+          let music = layout.musicActionFrame(in: layout.toolbarContainerFrame, trailingInset: layout.musicActionSpacing)
+          for tool in [screenshot, music] {
+            XCTAssertTrue(layout.shouldDismissColorHistoryForTool(at: CGPoint(x: tool.midX, y: tool.midY)))
+          }
+          for point in [CGPoint(x: picker.midX, y: picker.midY),
+            CGPoint(x: picker.midX, y: (picker.minY + history.maxY) / 2),
+            CGPoint(x: history.midX, y: history.midY), CGPoint(x: screen.minX, y: screen.minY)] {
+            XCTAssertFalse(layout.shouldDismissColorHistoryForTool(at: point))
+          }
+        }
+      }
+    }
+  }
+
   func testHardwareAreaIsReservedAndFrameCentered() {
     let layout = NotchLayout(
       screen: CGRect(x: 0, y: 0, width: 1512, height: 982),

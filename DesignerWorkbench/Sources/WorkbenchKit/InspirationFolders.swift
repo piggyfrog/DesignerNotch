@@ -29,7 +29,7 @@ enum InspirationFolderError: LocalizedError {
     var assignment: [UUID: UUID] = [:]
   }
 
-  private static let limit = 256_000
+  private static let limit = 2_000_000
   private let model: WorkbenchModel
   private let file: URL
   private var savedData: Data?
@@ -37,6 +37,7 @@ enum InspirationFolderError: LocalizedError {
   private(set) var readable = true
 
   var folders: [InspirationFolder] { state.folders }
+  var assignments: [UUID: UUID] { state.assignment }
   var canEdit: Bool { readable && model.mayWrite && model.store != nil }
 
   private static func fileURL(root: URL) -> URL {
@@ -60,7 +61,7 @@ enum InspirationFolderError: LocalizedError {
       let stored = try JSONDecoder().decode(State.self, from: data)
       let folderIDs = Set(stored.folders.map(\.id))
       guard stored.folders.count <= 64, folderIDs.count == stored.folders.count,
-        stored.assignment.count <= ShelfLimits().maxItems, stored.assignment.values.allSatisfy(folderIDs.contains),
+        stored.assignment.count <= 2 * ShelfLimits.library.maxItems, stored.assignment.values.allSatisfy(folderIDs.contains),
         stored.folders.allSatisfy({
           Self.validName($0.name) && $0.description.count <= 200
         }),
@@ -110,7 +111,7 @@ enum InspirationFolderError: LocalizedError {
 
   func move(_ ids: Set<UUID>, into destination: InspirationFolder?) throws {
     if let destination, folder(destination.id) != destination { throw InspirationFolderError.changed }
-    let images = model.items.filter { ids.contains($0.id) && model.canPin($0) }
+    let images = model.items.filter { ids.contains($0.id) && ShelfGalleryCategory.kind(of: $0).supportsTags }
     guard images.count == ids.count else { throw InspirationFolderError.changed }
     var updated = state
     for id in ids { updated.assignment[id] = destination?.id }
@@ -120,7 +121,7 @@ enum InspirationFolderError: LocalizedError {
   private func persist(_ proposed: State) throws {
     guard canEdit else { throw InspirationFolderError.unavailable }
     var updated = proposed
-    let currentIDs = Set(model.items.map(\.id))
+    let currentIDs = Set(model.items.map(\.id)).union(model.deletedItems.map(\.id))
     updated.assignment = updated.assignment.filter { currentIDs.contains($0.key) }
     guard updated != state else { return }
     try LocalStateIO.ensureDirectory(model.root, create: false)

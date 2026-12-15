@@ -29,11 +29,23 @@ enum ThumbnailLoader {
   }
 
   static func load(_ url: URL, maxPixelSize: Int = 96) -> CGImage? {
-    guard ThumbnailFileVersion.read(url) != nil,
-      supportedExtensions.contains(
-        url.pathExtension.lowercased())
+    guard supportedExtensions.contains(url.pathExtension.lowercased()) else { return nil }
+    return decode(url, maxPixelSize: maxPixelSize)
+  }
+
+  /// ShelfStore validates the deleted record and resolves its original type. Keep the
+  /// extensionless payload convention out of normal thumbnail and import handling.
+  static func loadDeletedImage(_ url: URL, maxPixelSize: Int) -> CGImage? {
+    guard url.pathExtension == "data",
+      UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil,
+      UUID(uuidString: url.deletingLastPathComponent().lastPathComponent) != nil,
+      url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "RecentlyDeleted"
     else { return nil }
-    guard
+    return decode(url, maxPixelSize: maxPixelSize)
+  }
+
+  private static func decode(_ url: URL, maxPixelSize: Int) -> CGImage? {
+    guard ThumbnailFileVersion.read(url) != nil,
       let source = CGImageSourceCreateWithURL(
         url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
     else { return nil }
@@ -53,11 +65,30 @@ enum ThumbnailLoader {
   }
 }
 
+struct UnavailableGalleryThumbnail: View {
+  let kind: ShelfGalleryCategory
+  let issue: LibraryMediaIssue
+
+  var body: some View {
+    Image(systemName: kind.librarySymbol)
+      .font(.system(size: 20)).foregroundStyle(LibraryStyle.muted)
+      .overlay(alignment: .bottomTrailing) {
+        WorkbenchGlyph(.warning, size: 12).foregroundStyle(.orange)
+          .background(LibraryStyle.canvas, in: Circle()).offset(x: 5, y: 3)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .contentShape(Rectangle())
+      .help(issue.help)
+      .accessibilityHidden(true)
+  }
+}
+
 /// A fit-only surface for a gallery card. Resolution follows the card's actual size,
 /// with a few buckets so resizing the panel doesn't start a fresh decode per animation frame.
 struct GalleryThumbnail: View {
   let file: URL?
   var revision: UInt64 = 0
+  var pipeline: ThumbnailPipeline = .shared
   @Environment(\.displayScale) private var displayScale
   @State private var loaded: Loaded?
   @State private var failed: Request?
@@ -76,7 +107,7 @@ struct GalleryThumbnail: View {
   var body: some View {
     GeometryReader { geometry in
       let longest = max(geometry.size.width, geometry.size.height) * displayScale
-      let pixels = [240, 360, 512, 720, 1024, 1280, 1600]
+      let pixels = [96, 240, 360, 512, 720, 1024, 1280, 1600]
         .first { CGFloat($0) >= longest } ?? 1600
       let request = Request(file: file, revision: revision, pixels: pixels)
       ZStack {
@@ -100,7 +131,7 @@ struct GalleryThumbnail: View {
           loaded.request.file == request.file, loaded.request.revision == request.revision,
           loaded.request.pixels >= request.pixels
         { return }
-        let image = await ThumbnailPipeline.shared.load(file, maxPixelSize: request.pixels)
+        let image = await pipeline.load(file, maxPixelSize: request.pixels)
         guard !Task.isCancelled else { return }
         loaded = image.map { Loaded(request: request, image: $0) }
         failed = image == nil ? request : nil

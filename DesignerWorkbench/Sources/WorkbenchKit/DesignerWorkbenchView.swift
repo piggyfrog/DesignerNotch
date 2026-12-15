@@ -53,19 +53,16 @@ import SwiftUI
   @State private var showingImportRecovery = false
   @FocusState private var draftFocused: Bool
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-  private var imageURL: URL? {
-    URL(string: imageAddress.trimmingCharacters(in: .whitespacesAndNewlines))
-      .flatMap(ShelfImageOrigin.webURL)
-  }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       navigation
-      if usesOwnBackground, let intent = model.clipboardIntents.last(where: { $0.phase == .pending }) {
+      if usesOwnBackground, let intent = model.latestClipboardCountdown {
         HStack {
-          Text("\(max(0, Int(ceil(intent.deadline.timeIntervalSince(model.clipboardNow))))) 秒后入库")
+          Text("\(intent.secondsRemaining(at: model.clipboardNow)) 秒后入库")
             .font(.caption.monospacedDigit())
           Spacer()
           Button("取消固定") { model.cancelClipboardPin(intent.id) }
+            .help("取消固定和入库，保留剪贴板副本")
         }
         .padding(10)
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
@@ -100,7 +97,7 @@ import SwiftUI
     .alert(
       "无法完成操作",
       isPresented: Binding(
-        get: { model.error != nil && !addingInspiration }, set: { if !$0 { model.error = nil } })
+        get: { model.error != nil && !addingInspiration && !addingImageURL }, set: { if !$0 { model.error = nil } })
     ) {
       Button("关闭") { model.error = nil }
     } message: {
@@ -119,20 +116,9 @@ import SwiftUI
       ImageDescriptionView(coordinator: prompts)
     }
     .sheet(isPresented: $addingImageURL) {
-      VStack(alignment: .leading, spacing: 12) {
-        Text("从图片网址保存").font(.headline)
-        TextField("https://…", text: $imageAddress)
-          .accessibilityLabel("图片网址")
-        HStack {
-          Spacer()
-          Button("取消") { addingImageURL = false }.keyboardShortcut(.cancelAction)
-          Button("保存到灵感库") {
-            guard let imageURL else { return }
-            addingImageURL = false
-            model.saveWebImage(imageURL)
-          }.keyboardShortcut(.defaultAction).disabled(imageURL == nil)
-        }
-      }.padding(20).frame(width: 390).preferredColorScheme(.dark)
+      WebMediaImportSheet(model: model, draft: $imageAddress, video: false) { _ in
+        addingImageURL = false
+      }
     }
     .sheet(isPresented: $addingInspiration) {
       VStack(alignment: .leading, spacing: 14) {
@@ -163,7 +149,7 @@ import SwiftUI
       .onAppear { draftFocused = true }
     }
     .sheet(item: $model.previewingImage) { item in
-      PinnedImagePreview(model: model, prompts: prompts, item: item)
+      PinnedImagePreview(model: model, prompts: prompts, item: item, placeholder: model.previewPlaceholder)
     }
     .sheet(item: $inspectingNote) { item in
       VStack(alignment: .leading, spacing: 12) {
@@ -229,8 +215,9 @@ import SwiftUI
             imageAddress = ""
             NSApp.activate(ignoringOtherApps: true)
             addingImageURL = true
-          }.disabled(!model.webImageImports.isEmpty)
-          Button("区域截图") { model.screenshot() }.disabled(model.capturing || model.sampling)
+          }.disabled(model.webImportUnavailableReason(video: false) != nil)
+          Button(model.screenshotAction.rawValue) { model.screenshot() }
+            .disabled(model.capturing || model.sampling)
         } label: {
           WorkbenchSymbol.add.label("收图")
         }
@@ -270,12 +257,12 @@ import SwiftUI
 
   private var activityFooter: some View {
     HStack(spacing: 8) {
-      ProgressView().controlSize(.small)
-      if model.capturing { Text("截图中") }
+      if model.capturing {
+        ProgressView().controlSize(.small).accessibilityHidden(true)
+        Text("截图中")
+      }
       if model.pendingImports > 0 {
-        Text("导入中 · \(model.pendingImports)").monospacedDigit()
-        Spacer()
-        Button("取消导入") { model.cancelPendingImports() }.buttonStyle(.plain)
+        LibraryImportProgress(remaining: model.pendingImports, compact: false, cancel: model.cancelPendingImports)
       }
     }
     .font(.caption)
@@ -285,68 +272,29 @@ import SwiftUI
 
   @ViewBuilder private var shelfStatus: some View {
     if let receipt = model.imageSaveReceipt,
-      let item = model.items.first(where: { $0.id == receipt.itemID }) {
-      HStack(spacing: 8) {
-        WorkbenchGlyph(.selected, size: 13).accessibilityHidden(true)
-        Text(receipt.wasDuplicate ? "已在灵感库" : "已保存到灵感库")
-          .font(.caption.weight(.medium))
-        Text(item.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        Spacer(minLength: 4)
-        Button("查看") { model.previewPinnedImage(item.id) }
-        Button("标签") { prompts.editingTagsFor = item }
-          .disabled(!prompts.mayEditTags)
-        Button { model.imageSaveReceipt = nil } label: { WorkbenchGlyph(.close, size: 10) }
-          .buttonStyle(.plain).accessibilityLabel("关闭保存提示")
-      }
-      .padding(.horizontal, 10).padding(.vertical, 6)
-      .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+      let item = model.store?.item(withID: receipt.itemID) {
+      savedImageStatus(receipt, item: item)
     }
     if model.referenceRestoreCount > 0 {
       Button("恢复参考窗（\(model.referenceRestoreCount)）") { model.restoreReferenceWindows() }
     }
     if let notice = model.referenceNotice {
-      Text(notice).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+      WorkbenchFittingText(notice, lines: 2, truncation: .tail).font(.caption2).foregroundStyle(.secondary)
     }
     if let notice = model.shelfNotice {
-      Text(notice).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+      WorkbenchFittingText(notice, lines: 2, truncation: .tail).font(.caption2).foregroundStyle(.secondary)
     }
     if !model.recoveryItems.isEmpty {
-      DisclosureGroup("待恢复素材 · \(model.recoveryItems.count)", isExpanded: $showingImportRecovery)
-      {
-        ScrollView {
-          VStack(spacing: 6) {
-            ForEach(model.recoveryItems) { item in
-              HStack {
-                Text(item.title).font(.caption).lineLimit(1).frame(
-                  maxWidth: .infinity, alignment: .leading)
-                Button("重试") { model.retryRecovery(item) }
-                Button("另存…") { model.saveRecovery(item) }
-              }
-            }
-          }.padding(.vertical, 4)
-        }.frame(maxHeight: 96)
-      }.font(.caption)
+      ImportRecoveryList(model: model, expanded: $showingImportRecovery)
     }
     if let notice = model.importRecoveryNotice {
-      Text(notice).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
+      WorkbenchFittingText(notice, lines: 2, truncation: .tail).font(.caption2).foregroundStyle(.secondary)
     }
-    if model.recoveryCaptureURL != nil {
+    if model.screenshotAction != .capture {
+      captureRecoveryStatus
+    } else if let notice = model.captureNotice {
       HStack {
-        WorkbenchSymbol.photoUnavailable.label("截图待另存").font(.caption)
-        Spacer()
-        Button("另存") { model.saveRecoveredCapture() }
-        Button("在 Finder 查看") { model.revealRecoveredCapture() }
-      }
-    }
-    if model.captureRecoveryBlocked {
-      Button("检查本地数据文件夹") { model.revealDataFolder() }.font(.caption)
-    }
-    if let notice = model.captureNotice {
-      HStack {
-        Text(notice).font(.caption2).foregroundStyle(.secondary)
-        if let item = model.latestCaptureItem, !model.isPinned(item.id) {
-          Button("固定这张截图") { model.pinLatestCapture() }.font(.caption2)
-        }
+        WorkbenchFittingText(notice, lines: 2, truncation: .tail).font(.caption2).foregroundStyle(.secondary)
         if model.capturePermissionRequired {
           Button("授权录屏") { model.requestCapturePermission() }.font(.caption2)
         }
@@ -354,6 +302,206 @@ import SwiftUI
     }
     if let notice = model.colorNotice {
       Text(notice).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+    }
+  }
+
+  private var captureRecoveryStatus: some View {
+    HStack(spacing: 6) {
+      WorkbenchGlyph(.warning, size: 13).foregroundStyle(.orange).accessibilityHidden(true)
+      WorkbenchFittingText(model.captureNotice ?? model.screenshotAction.rawValue, lines: 2, truncation: .tail)
+        .font(.caption.weight(.medium))
+      Spacer(minLength: 0)
+      if model.captureRecoveryBlocked {
+        Button("显示文件夹") { model.revealDataFolder() }
+          .help("在访达中显示设计岛的数据文件夹")
+      } else {
+        let reason = model.recoveryWriteUnavailableReason
+        Button("另存…") { model.saveRecoveredCapture() }
+          .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 24, padding: 7))
+          .disabled(reason != nil)
+          .help(reason ?? "将截图保存到其他位置，成功后移除临时文件")
+          .accessibilityLabel("另存截图")
+        Button("在访达中显示") { model.revealRecoveredCapture() }
+          .help("定位待另存的截图临时文件")
+          .accessibilityLabel("在访达中显示待另存的截图")
+      }
+    }
+    .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24, padding: 5))
+    .padding(.leading, 10).padding(.trailing, 5).padding(.vertical, 5)
+    .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+  }
+
+  private func savedImageStatus(_ receipt: ImageSaveReceipt, item: ShelfItem) -> some View {
+    let pinned = model.isPinned(item.id)
+    let issue = LibraryMediaIssue.check(model.url(for: item), kind: .images)
+    let tagIssue = issue?.help ?? (prompts.mayEditTags ? nil : "当前无法保存标签")
+    let status: WorkbenchSymbol = pinned && !receipt.isScreenshot ? .pin : .selected
+    return HStack(spacing: 6) {
+      WorkbenchGlyph(issue == nil ? status : .warning, size: 13)
+        .foregroundStyle(issue != nil ? Color.orange : LibraryStyle.accent)
+        .accessibilityHidden(true)
+      Text(issue?.help ?? receipt.title(pinned: pinned))
+        .font(.caption.weight(.medium)).fixedSize(horizontal: true, vertical: false)
+      WorkbenchFittingText(item.title).font(.caption).foregroundStyle(.secondary)
+      Spacer(minLength: 0)
+      if receipt.isScreenshot {
+        let reason = model.pinActionUnavailableReason(for: item.id, imageIssue: issue?.help)
+        let action = pinned ? "取消固定，保留灵感库中的截图" : "固定这张截图到图钉栏"
+        Button {
+          guard model.imageSaveReceipt?.id == receipt.id else { return }
+          if pinned { model.unpin(item.id) } else { model.pinLatestCapture() }
+        } label: {
+          WorkbenchGlyph(pinned ? .pin : .pinOutline, size: 13).frame(width: 24, height: 24)
+        }
+        .buttonStyle(LibraryButtonStyle(emphasis: pinned ? .selected : .quiet, height: 24, padding: 0))
+        .disabled(reason != nil)
+        .help(reason ?? action)
+        .accessibilityLabel(pinned ? "取消固定这张截图" : action)
+      }
+      Button("查看") { model.previewPinnedImage(item.id) }
+        .disabled(issue != nil)
+        .help(issue?.help ?? "预览图片")
+      Button("标签") { prompts.editingTagsFor = item }
+        .disabled(tagIssue != nil)
+        .help(tagIssue ?? "编辑图片标签")
+      Button { model.imageSaveReceipt = nil } label: {
+        WorkbenchGlyph(.close, size: 10).frame(width: 24, height: 24)
+      }
+      .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24, padding: 0))
+      .help("关闭保存提示")
+      .accessibilityLabel("关闭保存提示")
+    }
+    .lineLimit(1)
+    .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24, padding: 5))
+    .padding(.leading, 10).padding(.trailing, 5).padding(.vertical, 5)
+    .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+  }
+}
+
+struct ImportRecoveryList: View {
+  @ObservedObject var model: WorkbenchModel
+  @Binding var expanded: Bool
+
+  var body: some View {
+    DisclosureGroup("待恢复素材 · \(model.recoveryItems.count)", isExpanded: $expanded) {
+      if expanded {
+        let writeIssue = model.recoveryWriteUnavailableReason
+        ScrollView {
+          LazyVStack(spacing: 4) {
+            ForEach(model.recoveryItems) { item in
+              row(item, writeIssue: writeIssue)
+            }
+          }.padding(.vertical, 2)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: CGFloat(min(3, model.recoveryItems.count)) * 32)
+      }
+    }
+    .font(.caption)
+  }
+
+  private func row(_ item: ShelfItem, writeIssue: String?) -> some View {
+    let file = model.recoveryFile(item)
+    let missing = "找不到待恢复的文件，请检查数据文件夹"
+    let saveIssue = file == nil ? missing : writeIssue
+    let retryIssue = saveIssue ?? (model.store == nil ? "灵感库不可用，可另存到其他位置" : nil)
+    return HStack(spacing: 6) {
+      Group {
+        if let file {
+          switch ShelfGalleryCategory.kind(of: item) {
+          case .images: GalleryThumbnail(file: file, revision: model.assetRevision)
+          case .videos: LibraryVideoPoster(file: file, revision: model.assetRevision, cropsToFill: true)
+          default: WorkbenchGlyph(.document, size: 14).foregroundStyle(LibraryStyle.muted)
+          }
+        } else {
+          WorkbenchGlyph(.warning, size: 14).foregroundStyle(.orange).help(missing)
+        }
+      }
+      .frame(width: 28, height: 28)
+      .background(LibraryStyle.well).clipShape(RoundedRectangle(cornerRadius: 5))
+      .accessibilityHidden(true)
+      WorkbenchFittingText(item.title)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityValue(saveIssue ?? "")
+      Button("重试") { model.retryRecovery(item) }
+        .disabled(retryIssue != nil)
+        .help(retryIssue ?? "重新导入灵感库")
+        .accessibilityLabel("重新导入 \(item.title)")
+      Button("另存…") { model.saveRecovery(item) }
+        .disabled(saveIssue != nil)
+        .help(saveIssue ?? "保存到资料库外，成功后移出待恢复列表")
+        .accessibilityLabel("另存 \(item.title)")
+    }
+    .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 26, padding: 6))
+  }
+}
+
+struct WebMediaImportSheet: View {
+  @ObservedObject var model: WorkbenchModel
+  @Binding var draft: String
+  let video: Bool
+  let close: (_ started: Bool) -> Void
+
+  private var address: URL? {
+    URL(string: draft.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(ShelfImageOrigin.webURL)
+  }
+
+  var body: some View {
+    let reason = model.webImportUnavailableReason(video: video)
+    let prompt = video ? "请输入 HTTP 或 HTTPS 视频直链" : "请输入 HTTP 或 HTTPS 图片网址"
+    let invalid = address == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    VStack(alignment: .leading, spacing: 14) {
+      Text(video ? "从视频网址导入" : "从图片网址保存").font(.headline)
+      TextField(video ? "MP4、MOV 或 M4V 直链" : "https://…", text: $draft)
+        .textFieldStyle(.roundedBorder)
+        .accessibilityLabel(video ? "视频网址" : "图片网址")
+      HStack(spacing: 8) {
+        if let message = reason ?? (invalid ? prompt : nil) {
+          WorkbenchFittingText(message, lines: 2, truncation: .tail)
+            .foregroundStyle(LibraryStyle.muted).font(.caption)
+        }
+        Spacer(minLength: 0)
+        Button("取消") { close(false) }
+          .buttonStyle(LibraryButtonStyle(emphasis: .quiet))
+          .keyboardShortcut(.cancelAction)
+        Button(video ? "导入" : "保存到灵感库") {
+          guard let address else { return }
+          let started = video ? model.saveWebVideo(address) : model.saveWebImage(address)
+          if started { close(true) }
+        }
+        .buttonStyle(LibraryButtonStyle(emphasis: .primary))
+        .keyboardShortcut(.defaultAction)
+        .disabled(reason != nil || address == nil)
+        .help(reason ?? (address == nil ? prompt : "保存到灵感库（回车）"))
+      }
+    }
+    .padding(20).frame(width: 400).background(LibraryStyle.chrome)
+    .preferredColorScheme(.dark)
+  }
+}
+
+struct LibraryImportProgress: View {
+  let remaining: Int
+  let compact: Bool
+  let cancel: () -> Void
+
+  var body: some View {
+    HStack(spacing: 5) {
+      ProgressView().controlSize(.small).accessibilityHidden(true)
+      Text("导入中 · 剩余 \(remaining) 项")
+        .font(.caption).monospacedDigit().lineLimit(1)
+      if !compact { Spacer(minLength: 2) }
+      Button(action: cancel) {
+        if compact {
+          Image(systemName: "xmark.circle").frame(width: 22, height: 22)
+        } else {
+          Text("取消导入")
+        }
+      }
+      .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 22, padding: compact ? 0 : 6))
+      .help("取消剩余 \(remaining) 项导入，保留已入库素材")
+      .accessibilityLabel("取消剩余 \(remaining) 项导入")
+      .accessibilityHint("保留已入库素材")
     }
   }
 }

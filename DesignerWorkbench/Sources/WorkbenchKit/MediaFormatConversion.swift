@@ -36,6 +36,14 @@ enum MediaConversionFormat: Hashable, Identifiable {
 enum MediaConversionDestination: String, CaseIterable, Identifiable {
   case replace = "替换原素材", copy = "另存为副本"
   var id: Self { self }
+
+  func actionTitle(for format: MediaConversionFormat) -> String {
+    self == .replace ? "替换为 \(format.label)" : "保存 \(format.label) 副本"
+  }
+
+  var actionHelp: String {
+    self == .replace ? "转换后替换灵感库中的原素材" : "将转换结果加入灵感库，保留原素材"
+  }
 }
 
 enum MediaConversionFailure: LocalizedError {
@@ -56,6 +64,15 @@ struct MediaConversionPlan {
   let formats: [MediaConversionFormat]
   var frameCount = 1
   var hasAlpha = false
+
+  func warnings(for format: MediaConversionFormat, destination: MediaConversionDestination) -> [String] {
+    var messages: [String] = []
+    if frameCount > 1 {
+      messages.append(destination == .replace ? "替换后仅保留首帧" : "副本仅包含首帧")
+    }
+    if hasAlpha && format == .image(.jpeg) { messages.append("透明区域将填充为白色") }
+    return messages
+  }
 }
 
 @MainActor enum MediaFormatConverter {
@@ -63,7 +80,7 @@ struct MediaConversionPlan {
   private static let exportPresets = [AVAssetExportPresetPassthrough, AVAssetExportPresetHighestQuality]
 
   static func prepare(file: URL, kind: ShelfGalleryCategory) async throws -> MediaConversionPlan {
-    guard let version = ThumbnailFileVersion.read(file) else { throw MediaConversionFailure.unreadable }
+    guard let version = ThumbnailFileVersion.read(file, for: kind) else { throw MediaConversionFailure.unreadable }
     var plan: MediaConversionPlan
     switch kind {
     case .images:
@@ -95,14 +112,14 @@ struct MediaConversionPlan {
       throw MediaConversionFailure.unsupported
     }
     guard !plan.formats.isEmpty else { throw MediaConversionFailure.unsupported }
-    guard ThumbnailFileVersion.read(file) == version else { throw MediaConversionFailure.sourceChanged }
+    guard version.matches(file) else { throw MediaConversionFailure.sourceChanged }
     return plan
   }
 
   static func convert(
     file: URL, version: ThumbnailFileVersion, to format: MediaConversionFormat, output: URL
   ) async throws {
-    guard ThumbnailFileVersion.read(file) == version else { throw MediaConversionFailure.sourceChanged }
+    guard version.matches(file) else { throw MediaConversionFailure.sourceChanged }
     switch format {
     case .image(let format):
       try await imageRenderer.save(file, version: version, edits: PhotoStudioEdits(), format: format, to: output)
@@ -115,7 +132,7 @@ struct MediaConversionPlan {
       try await convertVideo(file, to: format, output: output)
     }
     try Task.checkCancellation()
-    guard ThumbnailFileVersion.read(file) == version else { throw MediaConversionFailure.sourceChanged }
+    guard version.matches(file) else { throw MediaConversionFailure.sourceChanged }
   }
 
   private static func videoAsset(_ file: URL) -> AVURLAsset {
@@ -141,7 +158,7 @@ struct MediaConversionPlan {
           try await converted.loadTracks(withMediaType: .audio).count == audioTracks,
           try await converted.loadTracks(withMediaType: .video).count == videoTracks
         else { throw MediaConversionFailure.invalidOutput }
-        guard let size = try LocalStateIO.regularFileSize(output), size <= ShelfLimits().maxFileBytes
+        guard let size = try LocalStateIO.regularFileSize(output), size <= ShelfLimits.library.maxFileBytes
         else { throw ShelfError.fileTooLarge }
         return
       } catch {

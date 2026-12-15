@@ -39,6 +39,19 @@ enum ShelfGalleryCategory: String, CaseIterable {
   static var visibleCategories: [Self] { allCases.filter(\.isVisible) }
   var isVisible: Bool { self != .links }
   var supportsTags: Bool { self == .images || self == .videos }
+  var canFilterTags: Bool { self == .all || supportsTags }
+
+  func availableTags(in items: [ShelfItem], byID: [UUID: [String]]) -> [String] {
+    guard canFilterTags else { return [] }
+    var tags = Set<String>()
+    for item in items {
+      guard let values = byID[item.id], !values.isEmpty else { continue }
+      let kind = Self.kind(of: item)
+      guard kind.supportsTags && (self == .all || self == kind) else { continue }
+      tags.formUnion(values)
+    }
+    return tags.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+  }
 
   var title: String {
     switch self {
@@ -56,7 +69,8 @@ enum ShelfGalleryCategory: String, CaseIterable {
       let extensionName = (filename as NSString).pathExtension.lowercased()
       if ["webloc", "inetloc", "url"].contains(extensionName) { return .links }
       if ThumbnailLoader.supportedExtensions.contains(extensionName) { return .images }
-      if UTType(filenameExtension: extensionName)?.conforms(to: .movie) == true { return .videos }
+      if ["mp4", "mov", "m4v"].contains(extensionName)
+        || UTType(filenameExtension: extensionName)?.conforms(to: .movie) == true { return .videos }
       return .files
     }
     return webLink(for: item) == nil ? .notes : .links

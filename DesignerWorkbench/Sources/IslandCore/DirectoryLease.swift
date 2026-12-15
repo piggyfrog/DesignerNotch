@@ -2,8 +2,9 @@ import Darwin
 import Foundation
 
 /// Prevents two prototype/fork instances from concurrently overwriting the same local store.
-public final class DirectoryLease: Sendable {
-  private let descriptor: Int32
+public final class DirectoryLease: @unchecked Sendable {
+  private let mutex = NSLock()
+  private var descriptor: Int32?
   private let lockFile: URL
   private let root: URL
   public init(root: URL) throws {
@@ -28,6 +29,9 @@ public final class DirectoryLease: Sendable {
     descriptor = fd
   }
   public var isValid: Bool {
+    mutex.lock()
+    defer { mutex.unlock() }
+    guard let descriptor else { return false }
     guard LocalStateIO.isPlainDirectoryOrMissing(root) else { return false }
     var held = stat()
     var current = stat()
@@ -37,8 +41,13 @@ public final class DirectoryLease: Sendable {
     else { return false }
     return true
   }
-  deinit {
+  public func release() {
+    mutex.lock()
+    defer { mutex.unlock() }
+    guard let descriptor else { return }
+    self.descriptor = nil
     _ = flock(descriptor, LOCK_UN)
     Darwin.close(descriptor)
   }
+  deinit { release() }
 }

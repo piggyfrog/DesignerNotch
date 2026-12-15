@@ -45,13 +45,13 @@ public struct ShelfItem: Codable, Identifiable, Equatable, Sendable {
   public init(
     id: UUID = UUID(), title: String, filename: String? = nil, text: String? = nil,
     recoveryID: UUID? = nil, autoDescribeImage: Bool = false, autoDescribeVideo: Bool = false,
-    imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil
+    imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil, created: Date = Date()
   ) {
     self.id = id
     self.title = title
     self.filename = filename
     self.text = text
-    self.created = Date()
+    self.created = created
     self.recoveryID = recoveryID
     self.autoDescribeImage = autoDescribeImage ? true : nil
     self.autoDescribeVideo = autoDescribeVideo ? true : nil
@@ -110,9 +110,25 @@ public enum ShelfError: LocalizedError {
 public final class ShelfStore {
   public let root: URL
   public private(set) var items: [ShelfItem] = []
+  private var positions: [UUID: Int] = [:]
   private let limits: ShelfLimits
   private let copyIntoShelf: (URL, URL) throws -> Void
   private let writeAccess: () -> Bool
+  private let keepsDeletedItems: Bool
+  private var trash: ShelfTrashStore {
+    ShelfTrashStore(root: root.appendingPathComponent("RecentlyDeleted", isDirectory: true),
+      noteLimit: limits.maxNoteBytes, writeAccess: writeAccess)
+  }
+  public var deletedItems: [ShelfDeletedItem] {
+    keepsDeletedItems ? trash.entries(excluding: Set(items.map(\.id))) : []
+  }
+  public var deletedBytes: Int {
+    deletedItems.reduce(0) { total, entry in
+      if let text = entry.item.text { return total + text.utf8.count }
+      guard let file = trash.file(for: entry) else { return total }
+      return total + ((try? LocalStateIO.regularFileSize(file)) ?? 0)
+    }
+  }
   private var manifest: URL { root.appendingPathComponent("shelf.json") }
   private let manifestLimit = 32_000_000
   public var usedBytes: Int {
@@ -124,18 +140,21 @@ public final class ShelfStore {
   }
   public convenience init(
     root: URL, limits: ShelfLimits = ShelfLimits(), createIfMissing: Bool = true,
+    keepsDeletedItems: Bool = false,
     writeAccess: @escaping () -> Bool = { true }
   ) throws {
     try self.init(
-      root: root, limits: limits, createIfMissing: createIfMissing,
+      root: root, limits: limits, createIfMissing: createIfMissing, keepsDeletedItems: keepsDeletedItems,
       copyIntoShelf: { try FileManager.default.copyItem(at: $0, to: $1) }, writeAccess: writeAccess)
   }
   init(
     root: URL, limits: ShelfLimits, createIfMissing: Bool = true,
+    keepsDeletedItems: Bool = false,
     copyIntoShelf: @escaping (URL, URL) throws -> Void, writeAccess: @escaping () -> Bool = { true }
   ) throws {
     self.copyIntoShelf = copyIntoShelf
     self.writeAccess = writeAccess
+    self.keepsDeletedItems = keepsDeletedItems
     guard !createIfMissing || writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
     self.root = root
     self.limits = limits
@@ -162,32 +181,57 @@ public final class ShelfStore {
           guard ownedPath(for: item) != nil else { throw ShelfError.invalidMetadata }
         }
       }
-      items = decoded
+      updateItems(decoded)
     }
   }
+
+  // Index records, not file URLs. Each lookup still verifies the owned file on disk.
+  private func updateItems(_ records: [ShelfItem]) {
+    positions = Dictionary(uniqueKeysWithValues: records.indices.map { (records[$0].id, $0) })
+    items = records
+  }
+
+  public func item(withID id: UUID) -> ShelfItem? {
+    positions[id].map { items[$0] }
+  }
+
   private func persist(_ updated: [ShelfItem]) throws {
     let data = try JSONEncoder().encode(updated)
     guard data.count <= manifestLimit else { throw ShelfError.storageFull }
     guard writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
     try LocalStateIO.writeAtomic(data, to: manifest, maxBytes: manifestLimit)
-    items = updated
+    updateItems(updated)
   }
   private func checkCapacity(bytes: Int) throws {
     guard items.count < limits.maxItems else { throw ShelfError.tooManyItems }
     guard bytes <= limits.maxTotalBytes - usedBytes else { throw ShelfError.storageFull }
+    if keepsDeletedItems {
+      let capacity = try root.resourceValues(forKeys: [
+        .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey,
+      ])
+      if let available = capacity.volumeAvailableCapacityForImportantUsage
+        ?? capacity.volumeAvailableCapacity.map(Int64.init) {
+        guard Int64(bytes) <= max(0, available - 32_000_000) else {
+          throw CocoaError(.fileWriteOutOfSpace)
+        }
+      }
+    }
   }
   @discardableResult public func importCopy(
     from source: URL, title: String? = nil, recoveryID: UUID? = nil, autoDescribeImage: Bool = false,
     autoDescribeVideo: Bool = false,
-    imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil, editedCopy: Bool = false
+    imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil, editedCopy: Bool = false,
+    preservingMetadata: Bool = false, created: Date? = nil
   ) throws -> ShelfImportResult {
     guard writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
+    guard created?.timeIntervalSinceReferenceDate.isFinite ?? true else { throw ShelfError.invalidMetadata }
     if let recoveryID, items.contains(where: { $0.recoveryID == recoveryID }) {
       throw ShelfError.staleItem
     }
     let size = try importSize(of: source)
     let checksDuplicates = imageOrigin != nil && recoveryID == nil && !editedCopy
     if checksDuplicates, let match = duplicateImage(of: source, byteCount: size) {
+      if preservingMetadata { return ShelfImportResult(item: match, wasDuplicate: true) }
       return try reuseImage(match, origin: imageOrigin, sourceURL: sourceURL,
         autoDescribeImage: autoDescribeImage)
     }
@@ -201,17 +245,23 @@ public final class ShelfStore {
       let copiedSize = try importSize(of: destination)
       if checksDuplicates, let match = duplicateImage(of: destination, byteCount: copiedSize) {
         try FileManager.default.removeItem(at: destination)
+        if preservingMetadata { return ShelfImportResult(item: match, wasDuplicate: true) }
         return try reuseImage(match, origin: imageOrigin, sourceURL: sourceURL,
           autoDescribeImage: autoDescribeImage)
       }
       try checkCapacity(bytes: copiedSize)
       var item = ShelfItem(title: String(label.prefix(160)), filename: name, recoveryID: recoveryID,
-        autoDescribeImage: autoDescribeImage, autoDescribeVideo: autoDescribeVideo,
-        imageOrigin: imageOrigin, sourceURL: sourceURL)
-      if autoDescribeVideo && !editedCopy {
+        autoDescribeImage: autoDescribeImage && !preservingMetadata,
+        autoDescribeVideo: autoDescribeVideo && !preservingMetadata,
+        imageOrigin: imageOrigin, sourceURL: sourceURL, created: created ?? Date())
+      if preservingMetadata {
+        item.imageNamePending = false
+        item.videoNamePending = false
+      }
+      if autoDescribeVideo && !editedCopy && !preservingMetadata {
         item.videoNamePending = true
       }
-      if autoDescribeImage {
+      if autoDescribeImage && !preservingMetadata {
         item.imageNamePending = !editedCopy
         if !editedCopy && ImageContentTitle.needsReplacement(item.title) {
           item.originalImageTitle = item.title
@@ -375,7 +425,7 @@ public final class ShelfStore {
     return root.appendingPathComponent(filename)
   }
   public func fileURL(for item: ShelfItem) -> URL? {
-    guard items.contains(item), let path = ownedPath(for: item),
+    guard self.item(withID: item.id) == item, let path = ownedPath(for: item),
       let values = try? path.resourceValues(forKeys: [
         .isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey,
       ]),
@@ -384,7 +434,7 @@ public final class ShelfStore {
     return path
   }
   private func currentRecord(_ item: ShelfItem) throws -> ShelfItem {
-    guard let current = items.first(where: { $0.id == item.id }), current == item else {
+    guard let current = self.item(withID: item.id), current == item else {
       throw ShelfError.staleItem
     }
     return current
@@ -396,7 +446,7 @@ public final class ShelfStore {
     try FileManager.default.copyItem(at: source, to: destination)
   }
   /// Partial failure preserves the destination copy; never rolls back by deleting user-visible output.
-  public func moveOwnedCopy(_ item: ShelfItem, to destination: URL) throws {
+  public func moveOwnedCopy(_ item: ShelfItem, to destination: URL, wasPinned: Bool = false) throws {
     let current = try currentRecord(item)
     guard let source = fileURL(for: current) else { throw CocoaError(.fileNoSuchFile) }
     guard destination.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
@@ -408,7 +458,7 @@ public final class ShelfStore {
       throw CocoaError(.fileWriteInvalidFileName)
     }
     try FileManager.default.copyItem(at: source, to: destination)
-    do { try remove(item) } catch { throw ShelfError.partialMove }
+    do { try remove(item, wasPinned: wasPinned) } catch { throw ShelfError.partialMove }
   }
   private func deleteCopies(_ records: [ShelfItem]) throws {
     var failures = 0
@@ -421,16 +471,71 @@ public final class ShelfStore {
     if failures > 0 { throw ShelfError.cleanupIncomplete(failures) }
   }
 
-  public func remove(_ item: ShelfItem) throws {
-    guard items.contains(where: { $0.id == item.id }) else { return }
+  public func remove(_ item: ShelfItem, wasPinned: Bool = false) throws {
+    guard positions[item.id] != nil else { return }
     let current = try currentRecord(item)
+    if keepsDeletedItems { try prepareDeletedCopy(current, wasPinned: wasPinned) }
     try persist(items.filter { $0.id != current.id })
     try deleteCopies([current])
   }
   public func clear() throws {
     let old = items
+    if keepsDeletedItems {
+      for item in old { try prepareDeletedCopy(item, wasPinned: false) }
+    }
     try persist([])
     try deleteCopies(old)
+  }
+
+  public func fileURL(forDeleted entry: ShelfDeletedItem) -> URL? {
+    guard keepsDeletedItems, positions[entry.id] == nil else { return nil }
+    return trash.file(for: entry)
+  }
+
+  @discardableResult public func restoreDeleted(_ id: UUID) throws -> ShelfItem {
+    guard keepsDeletedItems, writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
+    if let active = self.item(withID: id) { return active }
+    let entry = try trash.entry(id)
+    let item = entry.item
+    if let recoveryID = item.recoveryID, items.contains(where: { $0.recoveryID == recoveryID }) {
+      throw ShelfError.staleItem
+    }
+    var copiedFile: URL?
+    do {
+      if item.filename != nil {
+        guard let source = trash.file(for: entry), let destination = ownedPath(for: item),
+          !items.contains(where: { $0.filename == item.filename })
+        else { throw ShelfError.staleItem }
+        try checkCapacity(bytes: try importSize(of: source))
+        if try LocalStateIO.itemExists(destination) {
+          guard (try? LocalStateIO.regularFileSize(destination)) != nil,
+            FileManager.default.contentsEqual(atPath: source.path, andPath: destination.path)
+          else { throw CocoaError(.fileWriteFileExists) }
+        } else {
+          copiedFile = destination
+          try copyIntoShelf(source, destination)
+          guard FileManager.default.contentsEqual(atPath: source.path, andPath: destination.path) else {
+            throw CocoaError(.fileReadCorruptFile)
+          }
+        }
+      } else {
+        try checkCapacity(bytes: item.text?.utf8.count ?? 0)
+      }
+      try persist([item] + items)
+    } catch {
+      if let copiedFile { try? FileManager.default.removeItem(at: copiedFile) }
+      throw error
+    }
+    // A cleanup interruption is harmless: the active ID hides any remaining snapshot.
+    try? trash.discard(id)
+    return item
+  }
+
+  private func prepareDeletedCopy(_ item: ShelfItem, wasPinned: Bool) throws {
+    guard writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
+    let source = fileURL(for: item)
+    if item.filename != nil && source == nil { throw CocoaError(.fileNoSuchFile) }
+    try trash.prepare(item, source: source, wasPinned: wasPinned)
   }
 }
 

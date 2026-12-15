@@ -13,7 +13,7 @@ import PromptInferenceProtocol
   }
 
   // Tags live as long as their assets, including images no longer pinned.
-  private static let recordLimit = 2 * ShelfLimits().maxItems
+  private static let recordLimit = 2 * ShelfLimits.library.maxItems
   private static let byteLimit = recordLimit * 10_240
   private let file: URL
   private let writeAccess: () -> Bool
@@ -91,6 +91,25 @@ import PromptInferenceProtocol
   static func manualTag(_ input: String) -> String? {
     let label = input.trimmingCharacters(in: .whitespacesAndNewlines)
     return isLegacyLabel(label) ? label : nil
+  }
+
+  static func importedTag(_ input: String) -> String? {
+    let label = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    return isCompactLabel(label) ? label : nil
+  }
+
+  /// External libraries keep their original metadata in the import receipt. Only values
+  /// supported by the current editor are mapped into its editable fields.
+  func mergeImported(tags: [String], description: String?, for id: UUID) throws {
+    try checkWritable()
+    guard Self.validTags(tags), description.map({ Self.cleanDescription($0) == $0 }) ?? true
+    else { throw CocoaError(.coderInvalidValue) }
+    var updated = entries
+    var entry = updated[id] ?? Entry(text: nil, updated: Date())
+    if Self.tags(entry) == nil { entry.tags = tags }
+    if Self.description(entry) == nil { entry.description = description }
+    updated[id] = entry
+    try persist(updated)
   }
 
   private static func isCompactLabel(_ label: String) -> Bool {

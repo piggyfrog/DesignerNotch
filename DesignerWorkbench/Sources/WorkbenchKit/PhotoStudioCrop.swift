@@ -46,6 +46,26 @@ enum PhotoCrop {
     func point(in rect: CGRect) -> CGPoint {
       CGPoint(x: left ? rect.minX : rect.maxX, y: top ? rect.minY : rect.maxY)
     }
+
+    func handle(in box: CGRect) -> Handle {
+      let point = point(in: box)
+      // Preserve a central area for moving the crop even at the minimum zoom.
+      let insideX = min(13, box.width / 4)
+      let insideY = min(13, box.height / 4)
+      let hit = CGRect(x: point.x - (left ? 13 : insideX), y: point.y - (top ? 13 : insideY),
+        width: 13 + insideX, height: 13 + insideY)
+      let side: CGFloat = min(box.width, box.height) < 22 ? 9 : 11
+      let center = CGPoint(
+        x: point.x + (left ? -1 : 1) * max(0, side / 2 - insideX),
+        y: point.y + (top ? -1 : 1) * max(0, side / 2 - insideY))
+      let mark = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
+      return Handle(hit: hit, mark: mark)
+    }
+  }
+
+  struct Handle {
+    let hit: CGRect
+    let mark: CGRect
   }
 
   static func centered(ratio: CGFloat, about point: CGPoint) -> CGRect {
@@ -107,7 +127,15 @@ struct PhotoCropOverlay: View {
   let size: CGSize
   let ratio: CGFloat?
   let onEditingChanged: (Bool) -> Void
-  @State private var dragStart: CGRect?
+  private struct Drag {
+    let crop: CGRect
+    let corner: PhotoCrop.Corner?
+  }
+
+  @Environment(\.isEnabled) private var enabled
+  @State private var dragStart: Drag?
+  @State private var hovered: PhotoCrop.Corner?
+  @GestureState private var dragging = false
 
   var body: some View {
     let box = CGRect(x: crop.minX * size.width, y: crop.minY * size.height,
@@ -123,53 +151,82 @@ struct PhotoCropOverlay: View {
           for line in 1...2 {
             let x = box.minX + box.width * CGFloat(line) / 3
             let y = box.minY + box.height * CGFloat(line) / 3
-            path.move(to: CGPoint(x: x, y: box.minY))
-            path.addLine(to: CGPoint(x: x, y: box.maxY))
-            path.move(to: CGPoint(x: box.minX, y: y))
-            path.addLine(to: CGPoint(x: box.maxX, y: y))
+            if box.width >= 24 {
+              path.move(to: CGPoint(x: x, y: box.minY))
+              path.addLine(to: CGPoint(x: x, y: box.maxY))
+            }
+            if box.height >= 24 {
+              path.move(to: CGPoint(x: box.minX, y: y))
+              path.addLine(to: CGPoint(x: box.maxX, y: y))
+            }
           }
         }
         context.stroke(guides, with: .color(.white.opacity(0.55)), lineWidth: 0.7)
         context.stroke(Path(box), with: .color(.white), lineWidth: 1)
       }
       .allowsHitTesting(false)
-      Color.clear
-        .contentShape(Rectangle())
-        .frame(width: box.width, height: box.height)
-        .position(x: box.midX, y: box.midY)
-        .gesture(drag(corner: nil))
+      if crop != PhotoCrop.full {
+        Color.clear
+          .frame(width: box.width, height: box.height)
+          .contentShape(Rectangle())
+          .gesture(drag(corner: nil))
+          .help("拖动裁切框调整位置")
+          .position(x: box.midX, y: box.midY)
+      }
       ForEach(PhotoCrop.Corner.allCases, id: \.self) { corner in
-        let point = corner.point(in: box)
-        RoundedRectangle(cornerRadius: 2)
-          .fill(.white)
-          .frame(width: 11, height: 11)
-          .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(.black.opacity(0.4)) }
-          .frame(width: 26, height: 26).contentShape(Rectangle())
-          .position(x: point.x, y: point.y)
+        let handle = corner.handle(in: box)
+        let active = enabled && (dragStart == nil ? hovered : dragStart?.corner) == corner
+        let shape = RoundedRectangle(cornerRadius: 2)
+        Color.clear
+          .frame(width: handle.hit.width, height: handle.hit.height)
+          .overlay {
+            shape.fill(active ? LibraryStyle.accent : .white)
+              .overlay(shape.strokeBorder(active ? .white : .black.opacity(0.4)))
+              .frame(width: handle.mark.width, height: handle.mark.height)
+              .offset(x: handle.mark.midX - handle.hit.midX, y: handle.mark.midY - handle.hit.midY)
+              .allowsHitTesting(false)
+          }
+          .contentShape(Rectangle())
           .gesture(drag(corner: corner))
+          .onHover { inside in
+            if inside { hovered = corner }
+            else if hovered == corner { hovered = nil }
+          }
+          .help(ratio == nil ? "拖动调整裁切范围" : "按所选比例调整裁切范围")
+          .position(x: handle.hit.midX, y: handle.hit.midY)
       }
     }
     .frame(width: size.width, height: size.height)
     .coordinateSpace(name: "photo-crop-canvas")
     .accessibilityHidden(true)
+    .onChange(of: dragging) { _, active in if !active { finishDrag() } }
+    .onDisappear {
+      hovered = nil
+      finishDrag()
+    }
   }
 
   private func drag(corner: PhotoCrop.Corner?) -> some Gesture {
     DragGesture(minimumDistance: 1, coordinateSpace: .named("photo-crop-canvas"))
+      .updating($dragging) { _, active, _ in active = true }
       .onChanged { value in
+        guard size.width > 0, size.height > 0 else { return }
         if dragStart == nil {
-          dragStart = crop
+          dragStart = Drag(crop: crop, corner: corner)
           onEditingChanged(true)
         }
-        guard let original = dragStart else { return }
+        guard let original = dragStart?.crop else { return }
         let delta = CGSize(width: value.translation.width / size.width,
           height: value.translation.height / size.height)
         crop = corner.map { PhotoCrop.resize(original, corner: $0, by: delta, ratio: ratio) }
           ?? PhotoCrop.move(original, by: delta)
       }
-      .onEnded { _ in
-        dragStart = nil
-        onEditingChanged(false)
-      }
+      .onEnded { _ in finishDrag() }
+  }
+
+  private func finishDrag() {
+    guard dragStart != nil else { return }
+    dragStart = nil
+    onEditingChanged(false)
   }
 }

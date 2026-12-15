@@ -14,7 +14,7 @@ enum ShelfDragProvider {
     ) { completion in
       let fresh = URL(fileURLWithPath: file.path)
       guard file.isFileURL, let size = try? LocalStateIO.regularFileSize(fresh),
-        size <= 100_000_000,
+        size <= ShelfLimits.library.maxFileBytes,
         (try? fresh.resourceValues(forKeys: [.isAliasFileKey]))?.isAliasFile != true
       else {
         completion(nil, false, CocoaError(.fileNoSuchFile))

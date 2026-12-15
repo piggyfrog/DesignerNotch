@@ -80,12 +80,17 @@ struct ChromeNativeFraming {
       let executable = URL(fileURLWithPath: arguments[0]).resolvingSymlinksInPath()
       let appURL = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       guard appURL.pathExtension == "app", let app = Bundle(url: appURL) else { throw ChromeCaptureError.appMissing }
+      try WorkbenchSession.validateSelectedLibrary(bundle: app)
       let root = WorkbenchSession.dataRoot(bundle: app)
       let inbox = ChromeCaptureInbox(root: root)
       let notchDrag = ChromeNotchDrag(root: root)
 
       while let bytes = try ChromeNativeFraming.read(from: input) {
         do {
+          try WorkbenchSession.validateSelectedLibrary(bundle: app)
+          guard WorkbenchSession.dataRoot(bundle: app).standardizedFileURL == root.standardizedFileURL else {
+            throw ChromeCaptureError.libraryChanged
+          }
           let message = try JSONDecoder().decode(Message.self, from: bytes)
           var reply = ChromeCaptureReply(ok: true)
           switch message.op {

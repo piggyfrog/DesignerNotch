@@ -7,6 +7,21 @@ import IslandCore
     let background: CGRect
     let textRect: CGRect
     let text: NSAttributedString
+    let clipped: Bool
+
+    func helpRect(in bounds: CGRect) -> CGRect? {
+      guard clipped else { return nil }
+      let inset = ReferenceFrameGeometry.edgeHitWidth + 0.5
+      let rect = background.intersection(bounds.insetBy(dx: inset, dy: inset))
+      return rect.isEmpty ? nil : rect
+    }
+
+    func help(at point: CGPoint, in bounds: CGRect) -> String? {
+      guard helpRect(in: bounds)?.contains(point) == true,
+        NSBezierPath(roundedRect: background, xRadius: 6, yRadius: 6).contains(point)
+      else { return nil }
+      return text.string
+    }
   }
   private static let drawingOptions: NSString.DrawingOptions = [
     .usesLineFragmentOrigin, .truncatesLastVisibleLine,
@@ -16,8 +31,8 @@ import IslandCore
     var fullLabels = 0
   }
 
-  static func draw(_ description: String, in bounds: CGRect) {
-    for chip in layout(description, in: bounds) {
+  static func draw(_ chips: [Layout]) {
+    for chip in chips {
       NSColor.black.withAlphaComponent(0.78).setFill()
       NSBezierPath(roundedRect: chip.background, xRadius: 6, yRadius: 6).fill()
       chip.text.draw(with: chip.textRect, options: drawingOptions, context: nil)
@@ -84,7 +99,7 @@ import IslandCore
       }
       let pill = CGRect(x: x, y: y, width: width, height: height)
       result.chips.append(Layout(
-        background: pill, textRect: pill.insetBy(dx: paddingX, dy: paddingY), text: text))
+        background: pill, textRect: pill.insetBy(dx: paddingX, dy: paddingY), text: text, clipped: width < idealWidth))
       x = pill.maxX + gap
     }
     return result

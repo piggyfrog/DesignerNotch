@@ -5,7 +5,11 @@ import PromptInferenceProtocol
 import SwiftUI
 
 @MainActor public final class ImagePromptCoordinator: ObservableObject {
-  enum Job: Equatable { case automatic, manual, draft, download, regenerate(UUID) }
+  enum Job: Equatable { case automatic, pinned, gallery, draft, download, regenerate(UUID) }
+
+  public enum PinDescriptionAction: Equatable {
+    case generate, showInstallation, cancel, disabled(String)
+  }
 
   enum ModelInstallation: Equatable {
     case idle, downloading(Double), verifying, installing, failed(String), cancelled, completed
@@ -61,8 +65,25 @@ import SwiftUI
     let model = Self.modelID
     return URL(string: "https://huggingface.co/\(model.repository)/tree/\(model.revision)")!
   }
-  public var isDescribingPinnedImages: Bool { job == .manual }
+  public var isDescribingPinnedImages: Bool { job == .pinned }
   var isProcessingImports: Bool { job == .automatic }
+  var isGeneratingMetadata: Bool { isDescribingPinnedImages || isProcessingImports || job == .gallery }
+  public var pinDescriptionAction: PinDescriptionAction {
+    if isDescribingPinnedImages { return .cancel }
+    guard let model, !model.pinnedImages.isEmpty else { return .disabled("暂无固定图片") }
+    guard !isBusy else { return .disabled("本地模型正在处理其他任务") }
+    let pins = savedPins(in: model)
+    guard !pins.isEmpty else {
+      let waiting = model.pinnedImages.contains { model.isPendingClipboardPin($0.id) }
+      return .disabled(waiting ? "图片入库后可生成标签和描述" : "找不到固定图片")
+    }
+    guard pins.contains(where: { needsMetadata($0) || needsContentTitle($0) }) else {
+      return .disabled("固定图片的信息已齐全")
+    }
+    guard available else { return .disabled("本地推理组件不可用") }
+    guard mayEditTags else { return .disabled("当前无法保存标签和描述") }
+    return installed ? .generate : .showInstallation
+  }
   func isRegeneratingAsset(_ id: UUID) -> Bool { job == .regenerate(id) }
   var mayEditTags: Bool { model?.mayWrite == true && descriptionStore.readable && writeAccess() }
   var canSaveDescription: Bool {
@@ -264,6 +285,13 @@ import SwiftUI
     publishMetadata()
   }
 
+  func importMetadata(tags: [String], description: String?, for id: UUID) throws {
+    guard mayEditTags, let model, model.items.contains(where: { $0.id == id })
+    else { throw CocoaError(.fileWriteNoPermission) }
+    try descriptionStore.mergeImported(tags: tags, description: description, for: id)
+    publishMetadata()
+  }
+
   func generateDraft() {
     guard !isBusy, mayEditTags, available, installed, let item = selectedItem,
       let source = source(for: item) else { return }
@@ -316,7 +344,7 @@ import SwiftUI
   private func source(for item: ShelfItem, includeVideos: Bool = false) -> Source? {
     let kind = ShelfGalleryCategory.kind(of: item)
     guard kind == .images || (includeVideos && kind == .videos),
-      let file = model?.url(for: item), let version = ThumbnailFileVersion.read(file)
+      let file = model?.url(for: item), let version = ThumbnailFileVersion.read(file, for: kind)
     else { return nil }
     return Source(id: item.id, title: item.title, file: file, version: version, isVideo: kind == .videos)
   }
@@ -324,7 +352,7 @@ import SwiftUI
   private func isCurrent(_ source: Source) -> Bool {
     guard let model, let item = (model.items + model.clipboardItems).first(where: { $0.id == source.id })
     else { return false }
-    return model.url(for: item) == source.file && ThumbnailFileVersion.read(source.file) == source.version
+    return model.url(for: item) == source.file && source.version.matches(source.file)
   }
 
   func needsMetadata(_ item: ShelfItem) -> Bool {
@@ -375,20 +403,23 @@ import SwiftUI
     try model.applyImageContentTitles(imageTitles)
   }
 
+  private func savedPins(in model: WorkbenchModel) -> [ShelfItem] {
+    model.pinnedImages.prefix(24).compactMap { pin in
+      guard !model.isPendingClipboardPin(pin.id) else { return nil }
+      return model.items.first(where: { $0.id == pin.id })
+        ?? model.clipboardItems.first(where: { $0.id == pin.id })
+    }
+  }
+
   public func describePinnedImages() {
     guard let model else { return }
-    let assets = model.items + model.clipboardItems
-    let pins = model.pinnedImages.prefix(24).compactMap { pin -> ShelfItem? in
-      guard !model.isPendingClipboardPin(pin.id) else { return nil }
-      return assets.first(where: { $0.id == pin.id })
-    }
-    generateMetadata(for: pins, job: .manual)
+    generateMetadata(for: savedPins(in: model), job: .pinned)
   }
 
   func describeGalleryImages(_ ids: [UUID]) {
     guard let model else { return }
     let selected = Set(ids)
-    generateMetadata(for: model.items.filter { selected.contains($0.id) }, job: .manual)
+    generateMetadata(for: model.items.filter { selected.contains($0.id) }, job: .gallery)
   }
 
   func regenerateGalleryAsset(_ id: UUID) {
@@ -442,7 +473,11 @@ import SwiftUI
   }
 
   public func cancelPinnedImageDescriptions() {
-    if isDescribingPinnedImages || isProcessingImports { cancel() }
+    if isDescribingPinnedImages { cancel() }
+  }
+
+  func cancelMetadataGeneration() {
+    if isGeneratingMetadata { cancel() }
   }
 
   private func generateMetadata(for items: [ShelfItem], job: Job) {
@@ -471,7 +506,7 @@ import SwiftUI
         try await coordinator.infer(sources) { results in
           guard let model = coordinator.model, !results.isEmpty else { return }
           let inventory: Set<UUID>? = if model.store != nil && model.clipboardLibrary != nil {
-            Set((model.items + model.clipboardItems).map(\.id))
+            Set((model.items + model.clipboardItems).map(\.id)).union(model.deletedItems.map(\.id))
           } else { nil }
           var titles = results.filter { namingIDs.contains($0.key) }.compactMapValues(\.title)
           for (id, result) in results where videoNamingIDs.contains(id) {
@@ -522,7 +557,7 @@ import SwiftUI
         var inputs: [PromptImageInput] = []
         for source in group {
           try Task.checkCancellation()
-          guard ThumbnailFileVersion.read(source.file) == source.version else { continue }
+          guard source.version.matches(source.file) else { continue }
           let input = if source.isVideo {
             try? await PromptImageSnapshot.makeVideo(
               id: source.id, source: source.file, directory: temp)
@@ -532,7 +567,7 @@ import SwiftUI
           }
           try Task.checkCancellation()
           guard let input,
-            ThumbnailFileVersion.read(source.file) == source.version
+            source.version.matches(source.file)
           else { continue }
           inputs.append(input)
         }

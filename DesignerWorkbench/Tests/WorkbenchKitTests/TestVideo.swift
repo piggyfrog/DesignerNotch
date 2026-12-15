@@ -2,12 +2,24 @@ import AVFoundation
 import XCTest
 
 @MainActor enum TestVideo {
-  static func write(to file: URL, transform: CGAffineTransform = .identity) async throws {
+  /// A valid, sparse QuickTime free-space atom exercises large local files without a long encode.
+  static func appendFreeSpace(to file: URL, atomSize: UInt32 = 100_000_008) throws {
+    let handle = try FileHandle(forWritingTo: file)
+    defer { try? handle.close() }
+    let offset = try handle.seekToEnd()
+    var length = atomSize.bigEndian
+    try handle.write(contentsOf: withUnsafeBytes(of: &length) { Data($0) })
+    try handle.write(contentsOf: Data("free".utf8))
+    try handle.truncate(atOffset: offset + UInt64(atomSize))
+  }
+
+  static func write(to file: URL, transform: CGAffineTransform = .identity, frameRate: Int32 = 30) async throws {
     let writer = try AVAssetWriter(url: file, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
       AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 96,
     ])
     input.transform = transform
+    if frameRate > 100 { input.mediaTimeScale = frameRate * 10 }
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
       kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
       kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 96,
@@ -29,12 +41,12 @@ import XCTest
         memset(pixels, index < 45 ? 70 : 155, CVPixelBufferGetDataSize(pixelBuffer))
       }
       CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
-      let time = CMTime(value: Int64(index), timescale: 30)
+      let time = CMTime(value: Int64(index), timescale: frameRate)
       guard adaptor.append(pixelBuffer, withPresentationTime: time) else {
         throw writer.error ?? CocoaError(.fileWriteUnknown)
       }
     }
-    writer.endSession(atSourceTime: CMTime(value: 3, timescale: 1))
+    writer.endSession(atSourceTime: CMTime(value: 90, timescale: frameRate))
     input.markAsFinished()
     await writer.finishWriting()
     guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }

@@ -1,7 +1,8 @@
 import AVFoundation
 import SwiftUI
+import UniformTypeIdentifiers
 
-@MainActor private enum VideoPosters {
+@MainActor enum VideoPosters {
   final class Frame {
     let image: CGImage?
     let duration: Double
@@ -19,11 +20,19 @@ import SwiftUI
     return cache
   }()
 
-  static func frame(for file: URL, revision: UInt64) async -> Frame? {
-    let key = "\(revision):\(file.absoluteString)" as NSString
+  static func frame(for file: URL, revision: UInt64, originalExtension: String? = nil) async -> Frame? {
+    let key = "\(revision):\(originalExtension ?? ""):\(file.absoluteString)" as NSString
     if let cached = cache.object(forKey: key) { return cached }
 
-    let asset = AVURLAsset(url: file)
+    // A deleted movie retains its bytes under a .data name. Use its recorded format
+    // for this preview without renaming, copying or restoring the original.
+    var options: [String: Any] = [:]
+    if file.isFileURL, file.pathExtension == "data", let originalExtension,
+      let type = UTType(filenameExtension: originalExtension), type.conforms(to: .movie),
+      let mime = type.preferredMIMEType {
+      options[AVURLAssetOverrideMIMETypeKey] = mime
+    }
+    let asset = AVURLAsset(url: file, options: options)
     guard let duration = try? await LibraryVideo.loadDuration(of: asset), !Task.isCancelled else { return nil }
     let generator = AVAssetImageGenerator(asset: asset)
     generator.appliesPreferredTrackTransform = true
@@ -42,11 +51,13 @@ struct LibraryVideoPoster: View {
   let file: URL?
   let revision: UInt64
   var cropsToFill = false
+  var originalExtension: String? = nil
   @State private var loaded: VideoPosters.Frame?
 
   private struct Request: Hashable {
     let file: URL?
     let revision: UInt64
+    let originalExtension: String?
   }
 
   var body: some View {
@@ -61,29 +72,52 @@ struct LibraryVideoPoster: View {
       .frame(width: geometry.size.width, height: geometry.size.height)
       .clipped()
       .overlay {
-        Image(systemName: "play.fill")
-          .font(.system(size: 12, weight: .semibold))
-          .foregroundStyle(.white)
-          .frame(width: 32, height: 32)
-          .background(.black.opacity(0.65), in: Circle())
-      }
-      .overlay(alignment: .topTrailing) {
-        if let duration = loaded?.duration {
-          Text(LibraryVideo.timeLabel(duration))
-            .font(.caption2.weight(.semibold).monospacedDigit())
+        if geometry.size.width < 84 || geometry.size.height < 68 {
+          compactBadge
+        } else {
+          // Leave room for the time label above the play symbol on shorter cards.
+          let diameter = min(32, geometry.size.height - 52)
+          Image(systemName: "play.fill")
+            .font(.system(size: diameter * 0.4, weight: .semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 5).padding(.vertical, 3)
-            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
-            .padding(7)
+            .frame(width: diameter, height: diameter)
+            .background(.black.opacity(0.65), in: Circle())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topTrailing) {
+              if let duration = loaded?.duration {
+                Text(LibraryVideo.timeLabel(duration))
+                  .font(.caption2.weight(.semibold).monospacedDigit())
+                  .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
+                  .padding(.horizontal, 5).padding(.vertical, 3)
+                  .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
+                  .padding(6)
+              }
+            }
+            .allowsHitTesting(false)
         }
       }
     }
     .accessibilityHidden(true)
-    .task(id: Request(file: file, revision: revision)) {
+    .task(id: Request(file: file, revision: revision, originalExtension: originalExtension)) {
       loaded = nil
       guard let file else { return }
-      let frame = await VideoPosters.frame(for: file, revision: revision)
+      let frame = await VideoPosters.frame(for: file, revision: revision, originalExtension: originalExtension)
       if !Task.isCancelled { loaded = frame }
+    }
+  }
+
+  @ViewBuilder private var compactBadge: some View {
+    let badge = Image(systemName: "film")
+      .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+      .frame(width: 18, height: 16)
+      .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
+      .padding(3)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+      .contentShape(Rectangle())
+    if let duration = loaded?.duration {
+      badge.help("视频时长 \(LibraryVideo.timeLabel(duration))")
+    } else {
+      badge
     }
   }
 }

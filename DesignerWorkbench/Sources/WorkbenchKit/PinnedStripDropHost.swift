@@ -32,8 +32,9 @@ import SwiftUI
   override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { update(sender) }
   override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { update(sender) }
   override func draggingExited(_ sender: (any NSDraggingInfo)?) { highlight(false) }
+  override func draggingEnded(_ sender: any NSDraggingInfo) { highlight(false) }
   override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-    NativeWorkbenchDrop.canReceiveImage(sender, model: model)
+    update(sender) == .copy
   }
   override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
     highlight(false)
@@ -47,7 +48,9 @@ import SwiftUI
   }
 
   private func highlight(_ active: Bool) {
-    layer?.borderColor = NSColor.controlAccentColor.cgColor
-    layer?.borderWidth = active ? 1 : 0
+    let width: CGFloat = active ? 1 : 0
+    guard let layer, layer.borderWidth != width else { return }
+    if active { layer.borderColor = NSColor.controlAccentColor.cgColor }
+    layer.borderWidth = width
   }
 }

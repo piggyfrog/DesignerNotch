@@ -26,6 +26,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     WorkbenchApplicationSupport.installEditingMenu(applicationName: "设计岛")
     let session = WorkbenchSession(root: WorkbenchSession.dataRoot())
     self.session = session
+    session.onRequestLibrarySwitch = { [weak self] root in self?.switchLibrary(to: root) }
     NSApp.mainMenu?.items.first?.submenu?.insertItem(
       withTitle: "打开灵感库窗口", action: #selector(openShelf), keyEquivalent: "l", at: 0).target = self
     panel = DesignerNotchPanel(session: session)
@@ -44,6 +45,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     menu.addItem(withTitle: "完全隐藏（从菜单恢复）", action: #selector(hideIsland), keyEquivalent: "")
     menu.addItem(withTitle: "打开工作台", action: #selector(openWorkbench), keyEquivalent: "")
     menu.addItem(withTitle: "打开灵感库窗口", action: #selector(openShelf), keyEquivalent: "")
+    menu.addItem(withTitle: "资料库管理…", action: #selector(openLibraryManagement), keyEquivalent: "")
     menu.addItem(withTitle: "剪贴板库", action: #selector(openClipboardLibrary), keyEquivalent: "")
     menu.addItem(withTitle: "打开内嵌终端", action: #selector(openTerminal), keyEquivalent: "")
     menu.addItem(withTitle: "恢复上次参考窗", action: #selector(restoreReferences), keyEquivalent: "")
@@ -72,6 +74,11 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
         Task { @MainActor [weak self] in self?.panel?.restoreAfterLock() }
       })
     panel?.show()
+    do { try WorkbenchSession.validateSelectedLibrary() }
+    catch {
+      session.openLibraryManagement()
+      session.reportLibrarySwitchError("之前选择的资料库无法访问。请连接对应磁盘，或重新选择资料库。当前显示的是默认库。")
+    }
   }
   func applicationDidBecomeActive(_ notification: Notification) { session?.refreshImageViews() }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -96,6 +103,39 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     session?.shutdown()
     for observer in observers { DistributedNotificationCenter.default().removeObserver(observer) }
   }
+  private func switchLibrary(to root: URL) {
+    guard let current = session, current.canSwitchLibrary else {
+      session?.reportLibrarySwitchError("请先完成正在进行的操作，再切换资料库。")
+      return
+    }
+    if WorkbenchSession.dataRoot().standardizedFileURL == root.standardizedFileURL { return }
+    let replacement = WorkbenchSession(root: root)
+    guard replacement.libraryReady else {
+      replacement.shutdown()
+      current.reportLibrarySwitchError("目标资料库不可写、正在使用或记录不完整。")
+      return
+    }
+    do {
+      try WorkbenchSession.selectLibraryLocation(root)
+    } catch {
+      replacement.shutdown()
+      current.reportLibrarySwitchError("无法保存资料库位置。\(error.localizedDescription)")
+      return
+    }
+    panel?.prepareForTermination()
+    current.shutdown()
+    panel?.closeLibraryWindows()
+    panel = nil
+    session = replacement
+    replacement.onRequestLibrarySwitch = { [weak self] root in self?.switchLibrary(to: root) }
+    panel = DesignerNotchPanel(session: replacement)
+    replacement.startClipboardServices()
+    replacement.startChromeCapture()
+    panel?.show()
+    replacement.openInspirationLibrary()
+  }
+
+  @objc private func openLibraryManagement() { session?.openLibraryManagement() }
   @objc private func openMusicCard() { _ = panel?.openMusicCard() }
   @objc private func importMusicLyrics() { panel?.music.chooseTimedLyrics() }
   @objc private func openTerminal() { panel?.openEmbeddedTerminal() }
@@ -115,6 +155,11 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     session?.restoreReferenceWindows()
   }
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    if menuItem.action == #selector(capture) {
+      guard let session else { return false }
+      menuItem.title = session.screenshotAction.rawValue
+      return !session.isScreenInteracting && !session.isPresentingDialog && !session.isImporting
+    }
     if menuItem.action == #selector(importMusicLyrics) {
       return panel?.music.canImportLyrics == true && panel?.canConceal == true
     }
@@ -509,7 +554,8 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     activeTogglePanel?.orderFrontRegardless()
   }
   func openEmbeddedTerminal() {
-    guard !locked, !session.isScreenInteracting, !session.isPresentingDialog, !session.isImporting
+    guard !locked, !session.isScreenInteracting, !session.isPresentingDialog, !session.isImporting,
+      session.terminal.phase != .ending
     else { return }
     restoreVisibility()
     session.selectTab(3)
@@ -685,7 +731,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     guard !session.isPresentingDialog, !session.isImporting, NSEvent.pressedMouseButtons == 0 else { return }
     guard !session.isDraggingPinnedImage else { return }
     // Crossing between the island's windows does not start the exit timer.
-    guard !pointerInsideIsland, !pointerInMusicToolsHoverRegion else { return }
+    guard !pointerInsideIsland, !pointerInMusicToolsHoverRegion, !crossingColorHistoryGap else { return }
     interaction.pointerExited(at: ProcessInfo.processInfo.systemUptime)
     guard hoverTask == nil, let deadline = interaction.exitDeadline else { return }
     hoverRevision &+= 1
@@ -698,7 +744,8 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       guard !Task.isCancelled, !self.locked, !self.isConcealed, !self.menuTracking,
         !self.session.isScreenInteracting, !self.session.isPresentingDialog,
         !self.session.isImporting, !self.session.isDraggingPinnedImage,
-        !self.pointerInsideIsland, !self.pointerInMusicToolsHoverRegion, NSEvent.pressedMouseButtons == 0
+        !self.pointerInsideIsland, !self.pointerInMusicToolsHoverRegion, !self.crossingColorHistoryGap,
+        NSEvent.pressedMouseButtons == 0
       else { self.interaction.cancelExit(); return }
       if self.interaction.advance(to: ProcessInfo.processInfo.systemUptime) {
         self.hideColorHistory()
@@ -718,11 +765,11 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   private func isInsideIsland(_ point: CGPoint) -> Bool {
     if session.pinStripAccessoryContains(point) { return true }
     if displayEntry(at: point) != nil { return true }
-    if isVisible && !ignoresMouseEvents && frame.contains(point)
-      && (!compactMusicShown || visual.bodyContains(point)) { return true }
-    let windows = [colorHistoryPanel].compactMap { $0 } + stripActionPanels
-    if windows.contains(where: {
-      $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(point)
+    if isVisible && !ignoresMouseEvents && frame.contains(point) && visual.bodyContains(point) { return true }
+    if let history = colorHistoryPanel, history.isVisible, !history.ignoresMouseEvents,
+      IslandAccessoryShape.colorHistory.contains(point, in: history.frame) { return true }
+    if stripActionPanels.contains(where: {
+      $0.isVisible && !$0.ignoresMouseEvents && IslandAccessoryShape.stripActions.contains(point, in: $0.frame)
     }) { return true }
     // The outline itself is paint. Only actual windows with visible controls extend the hit area.
     return toolbarPanels.contains(where: {
@@ -833,6 +880,20 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     hideAnimatedWindows()
     updateToggleVisibility()
   }
+  func closeLibraryWindows() {
+    NotificationCenter.default.removeObserver(self)
+    subscriptions.removeAll()
+    for window in toolbarPanels + stripActionPanels + Array(togglePanels.values) {
+      window.contentView = nil
+      window.close()
+    }
+    colorHistoryPanel?.contentView = nil
+    colorHistoryPanel?.close()
+    outlinePanel?.contentView = nil
+    outlinePanel?.close()
+    contentView = nil
+    close()
+  }
   func hideForLock() {
     displayGeneration = UUID()
     locked = true
@@ -883,25 +944,49 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     guard !locked, !isConcealed, !session.isScreenInteracting, outlinePanel?.isVisible == true else { return }
     applyVisual(visual)
   }
+  private var crossingColorHistoryGap: Bool {
+    guard let history = colorHistoryPanel, history.isVisible, colorHistoryTask != nil else { return false }
+    return layout.crossesColorHistoryGap(NSEvent.mouseLocation, history: history.frame)
+  }
+
+  func enteredOtherToolbarTool() {
+    guard colorHistoryTask != nil || colorHistoryPanel?.isVisible == true,
+      layout.shouldDismissColorHistoryForTool(at: NSEvent.mouseLocation)
+    else { return }
+    hideColorHistory()
+  }
+
   func colorHistoryHover(_ hovering: Bool) {
     colorHistoryTask?.cancel()
-    hoverTask?.cancel(); hoverTask = nil
-    guard !locked, !isConcealed, !session.isScreenInteracting, !session.isPresentingDialog,
-      !menuTracking
-    else {
+    colorHistoryTask = nil
+    guard canConceal, !isConcealed, !menuTracking, interaction.toolbarShown,
+      !session.recentColors.isEmpty, let history = colorHistoryPanel else {
       hideColorHistory()
+      return
+    }
+    if hovering {
+      hoverTask?.cancel(); hoverTask = nil
+      interaction.cancelExit()
+      guard !history.isVisible else { return }
+    } else if !history.isVisible {
       return
     }
     colorHistoryTask = Task { @MainActor [weak self] in
       try? await Task.sleep(for: .milliseconds(hovering ? 140 : 240))
       guard !Task.isCancelled, let self else { return }
+      self.colorHistoryTask = nil
+      let pointer = NSEvent.mouseLocation
+      let overPicker = self.layout.primaryActionFrame(left: true).contains(pointer)
       if hovering {
-        guard !self.session.recentColors.isEmpty, self.interaction.toolbarShown,
+        guard overPicker, self.canConceal, !self.isConcealed, !self.menuTracking,
+          !self.session.recentColors.isEmpty, self.interaction.toolbarShown,
           NSEvent.pressedMouseButtons == 0 else { return }
-        self.colorHistoryPanel?.setFrame(
+        history.setFrame(
           self.layout.colorHistoryFrame(count: self.session.recentColors.count), display: true)
-        self.colorHistoryPanel?.orderFrontRegardless()
+        history.orderFrontRegardless()
       } else {
+        // AppKit can deliver the picker exit after the history window's entry.
+        guard !overPicker, !IslandAccessoryShape.colorHistory.contains(pointer, in: history.frame) else { return }
         self.hideColorHistory()
         self.hover(false)
       }
@@ -1107,6 +1192,7 @@ private struct DesignerNotchRoot: View {
   @ObservedObject var session: WorkbenchSession
   @State private var dropTargeted = false
   var body: some View {
+    let silhouette = IslandOutlineSlice(outline: panel.visual.outline, canvas: panel.visual.bodyCanvas)
     ZStack(alignment: .top) {
       if panel.musicCardShown || panel.visual.musicOpacity > 0 {
         ZStack(alignment: .top) {
@@ -1170,7 +1256,7 @@ private struct DesignerNotchRoot: View {
       .accessibilityHidden(!panel.pinStripVisible)
     }
     .foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .clipShape(IslandOutlineSlice(outline: panel.visual.outline, canvas: panel.visual.bodyCanvas))
+    .clipShape(silhouette)
     .onChange(of: dropTargeted) { _, targeted in if targeted { panel.revealForDrop() } }
     .onDrop(
       of: panel.expanded && session.selectedTab != 3 ? WorkbenchSession.acceptedDropTypes : [],
@@ -1181,7 +1267,10 @@ private struct DesignerNotchRoot: View {
       if accepted || session.isPresentingDialog { panel.revealForDrop() }
       return accepted
     }
-    .contentShape(Rectangle()).onHover { panel.hover($0) }
+    .contentShape(silhouette)
+    .onHover { inside in
+      panel.hover(inside && panel.visual.bodyContains(NSEvent.mouseLocation))
+    }
     .modifier(
       WorkbenchExitCommand(enabled: session.selectedTab != 3, collapse: { panel.collapse() })
     )

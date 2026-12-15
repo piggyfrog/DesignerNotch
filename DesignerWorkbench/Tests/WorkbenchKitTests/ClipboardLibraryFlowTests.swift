@@ -6,6 +6,98 @@ import XCTest
 @testable import WorkbenchKit
 
 final class ClipboardLibraryFlowTests: XCTestCase {
+  @MainActor func testJournalWriteFailureStopsTheCountdownAndCanBeRetriedPerImage() throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = WorkbenchSession(root: root.appendingPathComponent("state"))
+    defer { session.shutdown() }
+    let model = session.model
+    let file = root.appendingPathComponent("sample.png")
+    let now = Date().addingTimeInterval(-60)
+    for variant in 0..<2 {
+      try TestRaster.writePNG(to: file, variant: variant)
+      XCTAssertTrue(try model.saveClipboardContents(.image(Data(contentsOf: file)), now: now))
+    }
+    let first = try XCTUnwrap(model.clipboardIntents.first)
+    let second = try XCTUnwrap(model.clipboardIntents.last)
+    XCTAssertNotEqual(first.id, second.id)
+    XCTAssertEqual(first.secondsRemaining(at: now), 6)
+    XCTAssertEqual(first.secondsRemaining(at: .distantPast), 6)
+    XCTAssertEqual(first.secondsRemaining(at: first.deadline.addingTimeInterval(-0.1)), 1)
+    XCTAssertEqual(first.secondsRemaining(at: .distantFuture), 0)
+    XCTAssertTrue(session.clearPinnedImagesHelp.contains("尚未完成的入库"))
+    let journal = model.root.appendingPathComponent("ClipboardLibrary/pin-intents.json")
+    let original = try Data(contentsOf: journal)
+    let conflict = Data("simulated conflicting write".utf8)
+    try conflict.write(to: journal)
+    model.tickClipboard(now: now.addingTimeInterval(7))
+    XCTAssertNil(model.latestClipboardCountdown)
+    XCTAssertEqual(model.clipboardRetryCount, 2)
+    XCTAssertTrue(model.clipboardIntents.allSatisfy { $0.phase == .pending })
+    XCTAssertEqual(try Data(contentsOf: journal), conflict)
+    XCTAssertTrue(model.items.isEmpty)
+    XCTAssertTrue(session.clearPinnedImagesHelp.contains("结束入库重试"))
+    let lastTick = model.clipboardNow
+    try original.write(to: journal)
+    model.tickClipboard(now: now.addingTimeInterval(17))
+    XCTAssertEqual(model.clipboardNow, lastTick)
+    XCTAssertTrue(model.items.isEmpty)
+
+    try TestRaster.writePNG(to: file, variant: 3)
+    XCTAssertTrue(try model.saveClipboardContents(.image(Data(contentsOf: file))))
+    let latest = try XCTUnwrap(model.latestClipboardCountdown)
+    XCTAssertTrue(session.clearPinnedImagesHelp.contains("入库和重试"))
+    model.pauseClipboard(true, reason: "test")
+    model.retryClipboardPromotions(only: first.id)
+    XCTAssertEqual(model.clipboardRetryCount, 2)
+    model.pauseClipboard(false, reason: "test")
+    XCTAssertEqual(model.latestClipboardCountdown?.id, latest.id)
+    XCTAssertEqual(model.clipboardIntents.first?.deadline, first.deadline)
+    model.retryClipboardPromotions(only: first.id)
+    XCTAssertEqual(model.items.map(\.recoveryID), [first.clipboardID])
+    XCTAssertEqual(model.clipboardRetryCount, 1)
+    XCTAssertEqual(model.clipboardAttempted, [second.id])
+    XCTAssertEqual(model.latestClipboardCountdown?.id, latest.id)
+    model.cancelClipboardPin(second.id)
+    model.cancelClipboardPin(latest.id)
+    XCTAssertTrue(model.clipboardAttempted.isEmpty)
+    XCTAssertEqual(model.clipboardRetryCount, 0)
+    XCTAssertEqual(model.clipboardItems.count, 3)
+    XCTAssertEqual(model.pinnedImages.count, 1)
+    XCTAssertEqual(session.clearPinnedImagesHelp, "保留灵感库素材和剪贴板副本")
+  }
+
+  @MainActor func testCopyResultMatchesTheIsolatedPasteboardAndLeavesOtherPanelsAlone() throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let model = WorkbenchModel(root: root.appendingPathComponent("state"))
+    model.shelfNotice = "Original notice"
+    XCTAssertTrue(try model.saveClipboardContents(.text("sample text")))
+    let text = try XCTUnwrap(model.clipboardItems.first)
+    XCTAssertTrue(model.copyClipboardItem(text, to: board))
+    XCTAssertEqual(board.string(forType: .string), "sample text")
+    model.removeClipboardItem(text)
+    let revision = board.changeCount
+    XCTAssertFalse(model.copyClipboardItem(text, to: board))
+    XCTAssertEqual(board.changeCount, revision)
+
+    let bytes = try image(root)
+    XCTAssertTrue(try model.saveClipboardContents(.image(bytes)))
+    let picture = try XCTUnwrap(model.clipboardItems.first)
+    XCTAssertTrue(model.copyClipboardItem(picture, to: board))
+    XCTAssertEqual(board.data(forType: .png), try ClipboardReader.normalizedImage(bytes))
+    XCTAssertTrue(ClipboardWriter.isOwnWrite(board.changeCount, on: board))
+    XCTAssertEqual(model.shelfNotice, "Original notice")
+    XCTAssertEqual(model.clipboardItems, [picture])
+    XCTAssertTrue(model.items.isEmpty)
+    let beforeFailure = board.changeCount
+    XCTAssertFalse(model.copyImage(text, to: board, showNotice: false))
+    XCTAssertEqual(board.changeCount, beforeFailure)
+    XCTAssertEqual(model.shelfNotice, "Original notice")
+  }
+
   @MainActor func testNewClipboardOfferWaitsForValidatedDragAndPendingImageCancellation() throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -323,6 +415,25 @@ final class ClipboardLibraryFlowTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: inspirationURL), data)
     XCTAssertEqual(model.pinnedImages.first?.id, inspiration.id)
   }
+  @MainActor func testUnpinFromClipboardAfterPromotionKeepsBothFiles() throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let data = try image(root)
+    let model = WorkbenchModel(root: root.appendingPathComponent("state"))
+    let now = Date(timeIntervalSince1970: 200)
+    try model.saveClipboardContents(.image(data), now: now)
+    let clip = try XCTUnwrap(model.clipboardItems.first)
+    XCTAssertEqual(model.pinTargetID(clip), clip.id)
+    model.tickClipboard(now: now.addingTimeInterval(6))
+    let archived = try XCTUnwrap(model.items.first)
+    XCTAssertEqual(model.pinTargetID(clip), archived.id)
+    model.unpin(model.pinTargetID(clip))
+    XCTAssertTrue(model.pinnedImages.isEmpty)
+    XCTAssertEqual(model.pinTargetID(clip), clip.id)
+    XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(model.url(for: clip))), data)
+    XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(model.url(for: archived))), data)
+  }
+
   @MainActor func testDeleteInspirationAndClearNeverDeleteClipboardCopies() throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -412,6 +523,8 @@ final class ClipboardLibraryFlowTests: XCTestCase {
     XCTAssertEqual(model.clipboardItems.count, 1)
     XCTAssertTrue(model.items.isEmpty)
     XCTAssertEqual(model.clipboardIntents.first?.phase, .committing)
+    XCTAssertNil(model.latestClipboardCountdown)
+    XCTAssertEqual(model.clipboardRetryCount, 1)
     model.tickClipboard(now: now.addingTimeInterval(10))
     XCTAssertTrue(model.items.isEmpty)
     try FileManager.default.removeItem(at: state.appendingPathComponent("Shelf/shelf.json"))
@@ -458,7 +571,54 @@ final class ClipboardLibraryFlowTests: XCTestCase {
     XCTAssertEqual(model.pinnedImages.count, 24)
     XCTAssertEqual(model.clipboardItems.count, 1)
     XCTAssertTrue(model.clipboardIntents.isEmpty)
+    let clip = try XCTUnwrap(model.clipboardItems.first)
+    XCTAssertTrue(model.pinBarFull)
+    XCTAssertEqual(model.pinActionUnavailableReason(for: clip.id), "图钉栏已满，请先取消固定一张图片")
+    let pin = try XCTUnwrap(model.pinnedImages.first)
+    XCTAssertNil(model.pinActionUnavailableReason(for: pin.id, imageIssue: "无法读取图片"))
+    model.unpin(pin.id)
+    XCTAssertFalse(model.pinBarFull)
+    XCTAssertNil(model.pinActionUnavailableReason(for: clip.id))
+    XCTAssertTrue(model.pinClipboardRecord(clip))
+    XCTAssertTrue(model.pinBarFull)
+    XCTAssertNil(model.pinActionUnavailableReason(for: clip.id))
+    model.unpin(clip.id)
+    XCTAssertFalse(model.pinBarFull)
+    XCTAssertEqual(model.clipboardItems, [clip])
   }
+  @MainActor func testRestoringAPinRespectsTheClipboardCountdownSlot() throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkbenchModel(root: root.appendingPathComponent("state"))
+    let source = root.appendingPathComponent("TEST-original.png")
+    for variant in 1...24 {
+      try TestRaster.writePNG(to: source, variant: variant)
+      XCTAssertTrue(model.importFile(source))
+      XCTAssertTrue(model.pin(try XCTUnwrap(model.items.first)))
+    }
+    let removed = try XCTUnwrap(model.items.first)
+    model.remove(removed)
+    XCTAssertEqual(model.pinnedImages.count, 23)
+    try model.saveClipboardContents(.image(image(root)))
+    let intent = try XCTUnwrap(model.clipboardIntents.first)
+    XCTAssertEqual(model.pinnedImages.count, 24)
+    XCTAssertTrue(model.pinBarFull)
+    XCTAssertNil(model.pinActionUnavailableReason(for: intent.clipboardID))
+    XCTAssertTrue(model.restoreDeleted(removed.id))
+    XCTAssertTrue(model.items.contains { $0.id == removed.id })
+    XCTAssertFalse(model.isPinned(removed.id))
+    XCTAssertEqual(model.pinnedImages.count, 24)
+    XCTAssertTrue(model.isPinned(intent.clipboardID))
+
+    model.tickClipboard(now: intent.deadline)
+    XCTAssertTrue(model.clipboardIntents.isEmpty)
+    XCTAssertEqual(model.pinnedImages.count, 24)
+    let promoted = try XCTUnwrap(model.items.first { $0.recoveryID == intent.clipboardID })
+    XCTAssertTrue(model.isPinned(promoted.id))
+    XCTAssertNil(model.pinActionUnavailableReason(for: model.pinTargetID(try XCTUnwrap(model.clipboardItems.first))))
+    XCTAssertEqual(model.clipboardItems.count, 1)
+  }
+
   @MainActor func testLockPausesPromotionAndResumeProvidesFreshRemovalWindow() throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }

@@ -11,6 +11,59 @@ private final class PayloadReadCounter: @unchecked Sendable {
   var count: Int { lock.withLock { value } }
 }
 final class TransferBoundaryTests: XCTestCase {
+  @MainActor func testQueueCapacityAndBatchLimitGiveDifferentActionsBeforeReadingAnyPayload() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkbenchModel(root: root)
+    let generation = model.beginImports(count: 24)
+    _ = model.beginImports(count: 23)
+    let counter = PayloadReadCounter()
+    XCTAssertTrue(model.canBeginImports(count: 1))
+    XCTAssertFalse(WorkbenchDropReceiver.accept([provider(counter), provider(counter)], model: model))
+    XCTAssertEqual(model.error, "当前还可导入 1 项，请分批导入或稍后重试")
+    _ = model.beginImports(count: 1)
+    XCTAssertFalse(WorkbenchDropReceiver.accept([provider(counter)], model: model))
+    XCTAssertEqual(model.error, "导入队列已满，请稍后重试")
+    XCTAssertEqual(counter.count, 0)
+    XCTAssertEqual(model.pendingImports, 48)
+    let url = try XCTUnwrap(URL(string: "https://example.invalid/sample"))
+    XCTAssertFalse(model.saveWebImage(url))
+    XCTAssertFalse(model.saveWebVideo(url))
+    XCTAssertTrue(model.webImageImports.isEmpty)
+    XCTAssertTrue(model.webVideoImports.isEmpty)
+    XCTAssertEqual(model.pendingImports, 48)
+    model.completeImport(generation) {}
+    XCTAssertNil(model.webImportUnavailableReason(video: false))
+    XCTAssertNil(model.webImportUnavailableReason(video: true))
+    model.cancelPendingImports()
+    XCTAssertEqual(model.pendingImports, 0)
+  }
+
+  @MainActor func testWebImportExplainsBusyKindAndReadOnlyOrInvalidInputWithoutStartingADownload() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkbenchModel(root: root)
+    let url = try XCTUnwrap(URL(string: "https://example.invalid/sample"))
+    model.webImageImports[UUID()] = Task {}
+    XCTAssertFalse(model.saveWebImage(url))
+    XCTAssertEqual(model.error, "正在从网址导入图片")
+    XCTAssertNil(model.webImportUnavailableReason(video: true))
+    model.webVideoImports[UUID()] = Task {}
+    XCTAssertFalse(model.saveWebVideo(url))
+    XCTAssertEqual(model.error, "正在从网址导入视频")
+    model.cancelPendingImports()
+    XCTAssertFalse(model.saveWebVideo(root))
+    XCTAssertFalse(model.saveWebImage(root))
+    XCTAssertEqual(model.pendingImports, 0)
+    XCTAssertTrue(model.webImageImports.isEmpty)
+    XCTAssertTrue(model.webVideoImports.isEmpty)
+    let readOnly = WorkbenchModel(root: root, storageWritable: false)
+    XCTAssertFalse(readOnly.saveWebImage(url))
+    XCTAssertFalse(readOnly.saveWebVideo(url))
+    XCTAssertEqual(readOnly.error, "资料库不可写")
+    XCTAssertEqual(readOnly.pendingImports, 0)
+  }
+
   private func provider(_ counter: PayloadReadCounter) -> NSItemProvider {
     let provider = NSItemProvider()
     provider.registerDataRepresentation(

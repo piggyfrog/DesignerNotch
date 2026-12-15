@@ -8,6 +8,11 @@ public struct ClipboardPinIntent: Codable, Identifiable, Equatable, Sendable {
   public let clipboardID: UUID
   public var deadline: Date
   public var phase: Phase
+
+  public func secondsRemaining(at date: Date) -> Int {
+    let seconds = deadline.timeIntervalSince(date)
+    return seconds.isFinite ? Int(min(6, max(0, ceil(seconds)))) : 0
+  }
 }
 
 /// Separate owned copies and a durable promotion journal. No access to the system pasteboard.
@@ -35,7 +40,7 @@ public final class ClipboardLibraryStore {
     journalBytes = try LocalStateIO.readIfPresent(journal, maxBytes: 32_000)
     intents =
       try journalBytes.map { try JSONDecoder().decode([ClipboardPinIntent].self, from: $0) } ?? []
-    guard intents.count <= 24, Set(intents.map(\.id)).count == intents.count,
+    guard intents.count <= PinnedImageStore.maximumCount, Set(intents.map(\.id)).count == intents.count,
       Set(intents.map(\.clipboardID)).count == intents.count,
       intents.allSatisfy({ $0.deadline.timeIntervalSince1970.isFinite })
     else { throw ShelfError.invalidMetadata }
@@ -103,7 +108,7 @@ public final class ClipboardLibraryStore {
       throw ShelfError.staleItem
     }
     if let existing = intents.first(where: { $0.clipboardID == item.id }) { return existing }
-    guard intents.count < 24 else { throw PinnedImageError.limit }
+    guard intents.count < PinnedImageStore.maximumCount else { throw PinnedImageError.limit }
     let value = ClipboardPinIntent(
       id: UUID(), clipboardID: item.id,
       deadline: now.addingTimeInterval(6), phase: .pending)
@@ -116,12 +121,12 @@ public final class ClipboardLibraryStore {
     try save(intents.filter { $0.id != id })
   }
   /// Restart gives pending images a fresh visible six seconds. Interrupted commits remain retryable.
-  public func rearmPending(now: Date) throws {
-    guard intents.contains(where: { $0.phase == .pending }) else { return }
+  public func rearmPending(now: Date, excluding failed: Set<UUID> = []) throws {
+    guard intents.contains(where: { $0.phase == .pending && !failed.contains($0.id) }) else { return }
     try save(
       intents.map { original in
         var value = original
-        if value.phase == .pending { value.deadline = now.addingTimeInterval(6) }
+        if value.phase == .pending && !failed.contains(value.id) { value.deadline = now.addingTimeInterval(6) }
         return value
       })
   }

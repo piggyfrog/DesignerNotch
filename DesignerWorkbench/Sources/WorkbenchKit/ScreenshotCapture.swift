@@ -26,11 +26,26 @@ struct ScreenshotPermission {
 
 public struct ScreenshotFeedback: Equatable, Identifiable, Sendable {
   public enum Kind: Equatable, Sendable { case permission, recovery, failure }
+  public enum Action: String, Sendable {
+    case capture = "区域截图"
+    case recovery = "上一张截图待另存"
+    case blocked = "无法读取截图恢复记录"
+
+    init(recoveryURL: URL?, blocked: Bool) {
+      self = blocked ? .blocked : recoveryURL != nil ? .recovery : .capture
+    }
+  }
   public static let permissionGuidance =
     "请在系统设置中为设计岛开启录屏权限，然后重新打开应用。"
   public let kind: Kind
   public let message: String
   public let id = UUID()
+}
+
+extension WorkbenchModel {
+  var screenshotAction: ScreenshotFeedback.Action {
+    .init(recoveryURL: recoveryCaptureURL, blocked: captureRecoveryBlocked)
+  }
 }
 
 /// No screen is read until the user explicitly requests a capture.

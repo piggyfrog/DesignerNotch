@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import ImageIO
 import IslandCore
 
 @MainActor enum ReferenceScreenAreas {
@@ -17,6 +16,7 @@ import IslandCore
 
 @MainActor protocol ReferenceWindowHosting: AnyObject {
   func show()
+  func place(at point: CGPoint, in areas: [CGRect])
   func hide()
   func dismiss()
   func constrainToScreens()
@@ -25,9 +25,30 @@ import IslandCore
 
 enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, screenshot }
 
+enum ReferenceAction: Equatable {
+  case open, show, full, hidden
+  var available: Bool { self == .open || self == .show }
+
+  var menuTitle: String {
+    switch self {
+    case .open: "打开悬浮参考图"
+    case .show: "显示已打开的参考图"
+    case .full: "悬浮参考图（已达 \(ReferenceWindowStore.openLimit) 张上限）"
+    case .hidden: "悬浮参考图（暂不可用）"
+    }
+  }
+  var unavailableReason: String? {
+    switch self {
+    case .open, .show: nil
+    case .full: "已打开 \(ReferenceWindowStore.openLimit) 张参考图，请先关闭一张"
+    case .hidden: "参考图暂时隐藏，恢复显示后可用"
+    }
+  }
+}
+
 @MainActor final class ReferenceWindowCoordinator {
   typealias Factory = (
-    ReferenceWindowState, WorkbenchModel,
+    ReferenceWindowState, WorkbenchModel, ReferenceImageDetails,
     @escaping (ReferenceWindowState) -> Void, @escaping () -> Void
   ) -> any ReferenceWindowHosting
   private weak var model: WorkbenchModel?
@@ -36,7 +57,7 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
   private var store: ReferenceWindowStore?
   private var records: [ReferenceWindowState] = []
   private var windows: [UUID: any ReferenceWindowHosting] = [:]
-  private var imageDescriptions: [UUID: String] = [:]
+  private var imageTags: [UUID: [String]] = [:]
   private var saveTask: Task<Void, Never>?
   private var subscriptions = Set<AnyCancellable>()
   private var hiddenReasons: Set<ReferenceWindowHideReason> = []
@@ -45,8 +66,8 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
   init(
     model: WorkbenchModel,
     workAreas: @escaping () -> [CGRect] = { ReferenceScreenAreas.current() },
-    factory: @escaping Factory = { state, model, changed, closed in
-      ReferenceImagePanel(state: state, model: model, changed: changed, closed: closed)
+    factory: @escaping Factory = { state, model, details, changed, closed in
+      ReferenceImagePanel(state: state, model: model, details: details, changed: changed, closed: closed)
     }
   ) {
     self.model = model
@@ -60,23 +81,31 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
       records = store.items
     } catch { model.referenceNotice = "无法读取参考窗设置。" }
     model.$items.dropFirst().sink { [weak self] _ in
+      guard self?.records.isEmpty == false else { return }
       Task { @MainActor [weak self] in self?.reconcile() }
     }.store(in: &subscriptions)
     publishCounts()
   }
-  @discardableResult func open(_ id: UUID, at point: CGPoint? = nil, restoring: Bool = false)
-    -> Bool
-  {
+  func action(for id: UUID, placement: Bool) -> ReferenceAction {
+    // Only a deliberate placement can resume a folded island. Lock and capture still win.
+    guard !stopped, !hidden || (placement && hiddenReasons == [.islandConcealed]) else { return .hidden }
+    if windows[id] != nil { return .show }
+    return windows.count < ReferenceWindowStore.openLimit ? .open : .full
+  }
+
+  @discardableResult func open(
+    _ id: UUID, at point: CGPoint? = nil, restoring: Bool = false, preview: PinDragThumbnail? = nil
+  ) -> Bool {
     guard let model, !stopped else { return false }
     if let point, !point.x.isFinite || !point.y.isFinite { return false }
-    // The island may be folded while its image row is available by hover. A completed
-    // local pin placement may resume that UI concealment; screen lock still wins.
-    let resumesFromFold = point != nil && !restoring && hiddenReasons == [.islandConcealed]
-    guard !hidden || resumesFromFold else {
+    let action = action(for: id, placement: point != nil && !restoring)
+    guard action != .hidden else {
       WorkbenchInteractionLog.record("reference-open-rejected hidden")
       return false
     }
+    let resumesFromFold = hidden
     if let window = windows[id] {
+      if let point { window.place(at: point, in: workAreas()) }
       if resumesFromFold {
         setHidden(false, reason: .islandConcealed)
       } else {
@@ -84,38 +113,38 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
       }
       return true
     }
-    guard windows.count < 4 else {
+    guard action != .full else {
       WorkbenchInteractionLog.record("reference-open-rejected capacity")
-      model.referenceNotice = "最多同时打开 4 个参考窗。"
+      model.referenceNotice = action.unavailableReason
       return false
     }
     guard restoring || model.isPinned(id), let file = model.pinnedFile(id),
-      let pixelSize = ReferenceImageDetails.size(file), ThumbnailLoader.load(file) != nil
+      let details = ReferenceImageDetails(file: file, revision: model.assetRevision, preview: preview)
     else {
       WorkbenchInteractionLog.record("reference-open-rejected source")
       model.referenceNotice = "无法打开参考图。请重新导入。"
       return false
     }
+    let pixelSize = details.pixelSize
     var record =
       records.first(where: { $0.id == id })
       ?? ReferenceWindowState(id: id, frame: CGRect(x: 120, y: 160, width: 380, height: 360))
-    record.frame = ReferenceFrameGeometry.fitted(
-      record.frame, imageSize: pixelSize, to: workAreas())
+    let areas = workAreas()
     if let point {
-      record.frame.origin = CGPoint(
-        x: point.x - record.frame.width / 2,
-        y: point.y - record.frame.height / 2)
-    } else if !records.contains(where: { $0.id == id }), let area = workAreas().first {
-      record.frame.origin = CGPoint(
-        x: area.maxX - record.frame.width - 24, y: area.maxY - record.frame.height - 24)
+      record.frame = ReferenceFrameGeometry.placed(record.frame, at: point, imageSize: pixelSize, in: areas)
+    } else {
+      record.frame = ReferenceFrameGeometry.fitted(record.frame, imageSize: pixelSize, to: areas)
+      if !records.contains(where: { $0.id == id }), let area = areas.first {
+        record.frame.origin = CGPoint(
+          x: area.maxX - record.frame.width - 24, y: area.maxY - record.frame.height - 24)
+        record.frame = ReferenceFrameGeometry.fitted(record.frame, imageSize: pixelSize, to: [area])
+      }
     }
-    record.frame = ReferenceFrameGeometry.fitted(
-      record.frame, imageSize: pixelSize, to: workAreas())
     record.isOpen = true
     let window = factory(
-      record, model, { [weak self] in self?.changed($0) }, { [weak self] in self?.closed(id) })
+      record, model, details, { [weak self] in self?.changed($0) }, { [weak self] in self?.closed(id) })
     if resumesFromFold { setHidden(false, reason: .islandConcealed) }
-    window.setImageDescription(imageDescriptions[id])
+    window.setImageDescription(badgeText(for: id))
     windows[id] = window
     upsert(record)
     model.referenceNotice =
@@ -126,12 +155,18 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
     window.show()
     return true
   }
-  func updateImageDescriptions(_ descriptions: [UUID: String]) {
+  private func badgeText(for id: UUID) -> String? {
+    guard let labels = imageTags[id], !labels.isEmpty else { return nil }
+    return labels.prefix(3).joined(separator: PinnedImageDescriptionStore.labelSeparator)
+  }
+
+  func updateImageTags(_ tags: [UUID: [String]]) {
     guard !stopped else { return }
-    let old = imageDescriptions
-    imageDescriptions = descriptions
-    for (id, window) in windows where old[id] != descriptions[id] {
-      window.setImageDescription(descriptions[id])
+    // Share the immutable tag snapshot. Only open references need display strings.
+    let old = imageTags
+    imageTags = tags
+    for (id, window) in windows where old[id]?.prefix(3) != tags[id]?.prefix(3) {
+      window.setImageDescription(badgeText(for: id))
     }
   }
   func restore() {
@@ -142,7 +177,7 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
   private func upsert(_ record: ReferenceWindowState) {
     records.removeAll { $0.id == record.id }
     if record.isOpen {
-      while records.filter(\.isOpen).count >= 4,
+      while records.filter(\.isOpen).count >= ReferenceWindowStore.openLimit,
         let pending = records.firstIndex(where: { $0.isOpen && windows[$0.id] == nil })
       {
         records[pending].isOpen = false
@@ -181,9 +216,8 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
     return true
   }
   func reconcile() {
-    guard !stopped, let model else { return }
-    let current = Set(model.items.map(\.id))
-    let missing = Set(records.map(\.id)).subtracting(current)
+    guard !stopped, !records.isEmpty, let shelf = model?.store else { return }
+    let missing = Set(records.lazy.map(\.id).filter { shelf.item(withID: $0) == nil })
     guard !missing.isEmpty else { return }
     for id in missing {
       let window = windows.removeValue(forKey: id)
@@ -224,6 +258,7 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
     guard !stopped else { return }
     flush()
     stopped = true
+    imageTags.removeAll()
     // Keep isOpen for explicit restoration next launch; close never touches shelf files.
     let existing = Array(windows.values)
     windows.removeAll()
@@ -231,25 +266,29 @@ enum ReferenceWindowHideReason: Hashable { case screenLock, islandConcealed, scr
     publishCounts()
   }
   private func publishCounts() {
+    if windows.count < ReferenceWindowStore.openLimit,
+      model?.referenceNotice == ReferenceAction.full.unavailableReason {
+      model?.referenceNotice = nil
+    }
     model?.referenceOpenCount = windows.count
     model?.referenceRestoreCount = records.filter { $0.isOpen && windows[$0.id] == nil }.count
   }
 }
 
 /// Exact source proportions (including EXIF orientation), without full-resolution decoding.
-enum ReferenceImageDetails {
-  static func size(_ file: URL) -> CGSize? {
-    guard let version = ThumbnailFileVersion.read(file),
-      let source = CGImageSourceCreateWithURL(
-        file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-      let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let w = p[kCGImagePropertyPixelWidth] as? Double,
-      let h = p[kCGImagePropertyPixelHeight] as? Double,
-      w.isFinite, h.isFinite, w > 0, h > 0, w * h <= 64_000_000,
-      ThumbnailFileVersion.read(file) == version
+struct ReferenceImageDetails {
+  let pixelSize: CGSize
+  let thumbnail: PinDragThumbnail
+  init?(file: URL, revision: UInt64, preview: PinDragThumbnail?) {
+    guard let thumbnail = PinDragThumbnail.verified(for: file, revision: revision, reusing: preview),
+      let pixelSize = Self.size(file), thumbnail.request.version?.matches(file) == true
     else { return nil }
-    let rotated = (5...8).contains(p[kCGImagePropertyOrientation] as? Int ?? 1)
-    return CGSize(width: rotated ? h : w, height: rotated ? w : h)
+    self.pixelSize = pixelSize
+    self.thumbnail = thumbnail
+  }
+  static func size(_ file: URL) -> CGSize? {
+    guard let metadata = ThumbnailLoader.metadata(file) else { return nil }
+    return CGSize(width: metadata.pixelWidth, height: metadata.pixelHeight)
   }
 }
 
@@ -263,19 +302,16 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
   private var correctingFrame = false
   private var closing = false
   init(
-    state: ReferenceWindowState, model: WorkbenchModel,
+    state: ReferenceWindowState, model: WorkbenchModel, details: ReferenceImageDetails,
     changed: @escaping (ReferenceWindowState) -> Void, closed: @escaping () -> Void
   ) {
     record = state
     self.changed = changed
     self.closed = closed
-    pixelSize =
-      model.pinnedFile(state.id).flatMap(ReferenceImageDetails.size)
-      ?? CGSize(width: state.frame.width - 8, height: state.frame.height - 8)
+    pixelSize = details.pixelSize
     super.init(
       contentRect: state.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
       defer: false)
-    title = (model.items.first(where: { $0.id == state.id })?.title ?? "参考图") + " · 悬浮参考"
     level = .floating
     isFloatingPanel = true
     hidesOnDeactivate = false
@@ -291,7 +327,7 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     WorkbenchAppearance.apply(to: self)
     surface = ReferenceImageSurface(
-      model: model, id: state.id, pixelSize: pixelSize,
+      model: model, id: state.id, pixelSize: pixelSize, preview: details.thumbnail,
       frameChanged: { [weak self] frame in self?.apply(frame) },
       sizeChanged: { [weak self] size in
         self?.pixelSize = size
@@ -307,6 +343,11 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
   func show() {
     orderFrontRegardless()
     surface.syncHover()
+  }
+  func place(at point: CGPoint, in areas: [CGRect]) {
+    guard !closing, !correctingFrame else { return }
+    surface.cancelInteraction(restore: false)
+    apply(ReferenceFrameGeometry.placed(frame, at: point, imageSize: pixelSize, in: areas))
   }
   func setImageDescription(_ description: String?) { surface.setImageDescription(description) }
   func hide() {
@@ -353,16 +394,23 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     apply(
       ReferenceFrameGeometry.fitted(frame, imageSize: pixelSize, to: ReferenceScreenAreas.current())
     )
+    if isVisible { surface.syncHover() }
   }
 }
 
 @MainActor private final class ReferenceCloseButton: NSButton {
+  var hovering = false {
+    didSet {
+      guard hovering != oldValue else { return }
+      toolTip = hovering ? "关闭参考图" : nil
+      needsDisplay = true
+    }
+  }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func draw(_ dirtyRect: NSRect) {
     guard let c = NSGraphicsContext.current?.cgContext else { return }
-    ReferenceBadgeDrawing.draw(
-      .close, in: bounds, color: isHighlighted ? NSColor.darkGray.cgColor : NSColor.black.cgColor,
-      context: c)
+    let fill = NSColor(white: isHighlighted ? 0.34 : hovering ? 0.22 : 0, alpha: 1)
+    ReferenceBadgeDrawing.draw(.close, in: bounds, color: fill.cgColor, context: c)
   }
 }
 
@@ -421,7 +469,87 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
   }
 }
 
-@MainActor private final class ReferenceImageSurface: NSView {
+enum ReferenceOverlayState: Equatable {
+  case hidden, details, closeHovered, moving
+
+  var showsDetails: Bool { self == .details || self == .closeHovered }
+
+  init(pointer: CGPoint?, in bounds: CGRect, gesture: ReferenceFrameGesture?) {
+    if let gesture {
+      self = gesture.showsPin ? .moving : .hidden
+    } else if let pointer, ReferenceFrameGeometry.hit(pointer, in: bounds) != nil {
+      self = ReferenceFrameGeometry.closeContains(pointer, in: bounds, visible: true)
+        ? .closeHovered : .details
+    } else {
+      self = .hidden
+    }
+  }
+}
+
+@MainActor enum ReferenceResizeCursor {
+  static func cursor(for edges: ReferenceResizeEdges) -> NSCursor {
+    if #available(macOS 15, *), let position = position(for: edges) {
+      return .frameResize(position: position, directions: .all)
+    }
+    return fallback(for: edges)
+  }
+
+  @available(macOS 15, *)
+  static func position(for edges: ReferenceResizeEdges) -> NSCursor.FrameResizePosition? {
+    switch edges {
+    case [.top, .left]: .topLeft
+    case [.top, .right]: .topRight
+    case [.bottom, .left]: .bottomLeft
+    case [.bottom, .right]: .bottomRight
+    case .top: .top
+    case .bottom: .bottom
+    case .left: .left
+    case .right: .right
+    default: nil
+    }
+  }
+
+  static func fallback(for edges: ReferenceResizeEdges) -> NSCursor {
+    switch edges {
+    case [.top, .left], [.bottom, .right]: descending
+    case [.top, .right], [.bottom, .left]: ascending
+    case .top, .bottom: .resizeUpDown
+    case .left, .right: .resizeLeftRight
+    default: .arrow
+    }
+  }
+
+  private static let descending = diagonal(rising: false)
+  private static let ascending = diagonal(rising: true)
+
+  // The public frame-resize cursors aren't available on macOS 14.
+  private static func diagonal(rising: Bool) -> NSCursor {
+    let image = NSImage(size: CGSize(width: 20, height: 20), flipped: false) { _ in
+      func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: rising ? y : 20 - y) }
+      let path = NSBezierPath()
+      path.move(to: point(4, 4))
+      path.line(to: point(16, 16))
+      path.move(to: point(4, 10))
+      path.line(to: point(4, 4))
+      path.line(to: point(10, 4))
+      path.move(to: point(10, 16))
+      path.line(to: point(16, 16))
+      path.line(to: point(16, 10))
+      path.lineJoinStyle = .round
+      path.lineCapStyle = .round
+      NSColor.white.setStroke()
+      path.lineWidth = 4
+      path.stroke()
+      NSColor.black.setStroke()
+      path.lineWidth = 2
+      path.stroke()
+      return true
+    }
+    return NSCursor(image: image, hotSpot: CGPoint(x: 10, y: 10))
+  }
+}
+
+@MainActor final class ReferenceImageSurface: NSView, NSViewToolTipOwner {
   private weak var model: WorkbenchModel?
   private let id: UUID
   private var pixelSize: CGSize
@@ -429,18 +557,21 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
   private let sizeChanged: (CGSize) -> Void
   private let closeAction: () -> Void
   private let closeButton = ReferenceCloseButton()
-  private var image: NSImage?
+  private(set) var image: NSImage? {
+    didSet { updateBadges() }
+  }
   private var imageDescription: String?
+  private var badges: [ReferenceDescriptionBadge.Layout] = []
   private var request: ThumbnailRequest?
   private var imageTask: Task<Void, Never>?
   private var subscription: AnyCancellable?
   private var tracking: NSTrackingArea?
-  private var hovering = false
+  private var overlay = ReferenceOverlayState.hidden
   private var gesture: ReferenceFrameGesture?
   private var stopped = false
   var interacting: Bool { gesture != nil }
   init(
-    model: WorkbenchModel, id: UUID, pixelSize: CGSize,
+    model: WorkbenchModel, id: UUID, pixelSize: CGSize, preview: PinDragThumbnail? = nil,
     frameChanged: @escaping (CGRect) -> Void, sizeChanged: @escaping (CGSize) -> Void,
     close: @escaping () -> Void
   ) {
@@ -459,22 +590,33 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     closeButton.action = #selector(closeReference)
     closeButton.isBordered = false
     closeButton.setAccessibilityLabel("关闭悬浮参考图")
-    closeButton.toolTip = "关闭参考图"
+    closeButton.isHidden = true
     addSubview(closeButton)
     setAccessibilityRole(.image)
-    setAccessibilityLabel("悬浮参考图：" + (model.items.first(where: { $0.id == id })?.title ?? "图片"))
-    subscription = model.objectWillChange.sink { [weak self] _ in
+    subscription = model.$items.combineLatest(model.$assetRevision).dropFirst().sink { [weak self] _ in
       Task { @MainActor [weak self] in self?.refresh() }
     }
-    refresh()
+    refresh(preview: preview)
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil { updateTitle() }
+  }
+  private func updateTitle() {
+    let title = model?.store?.item(withID: id)?.title ?? "图片"
+    let label = "悬浮参考图：" + title
+    if accessibilityLabel() != label { setAccessibilityLabel(label) }
+    let caption = title + " · 悬浮参考"
+    if let window, window.title != caption { window.title = caption }
+  }
   override var acceptsFirstResponder: Bool { true }
   override var needsPanelToBecomeKey: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func setFrameSize(_ newSize: NSSize) {
     super.setFrameSize(newSize)
-    updateBadge()
+    closeButton.frame = ReferenceFrameGeometry.badgeRect(in: bounds)
+    updateBadges()
     needsDisplay = true
   }
   override func updateTrackingAreas() {
@@ -487,17 +629,15 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     super.updateTrackingAreas()
   }
   override func mouseEntered(with event: NSEvent) {
-    hovering = true
-    updateBadge()
+    mouseMoved(with: event)
   }
   override func mouseExited(with event: NSEvent) {
-    hovering = false
-    updateBadge()
+    updateOverlay(at: nil)
   }
   override func mouseMoved(with event: NSEvent) {
-    hovering = true
-    updateBadge()
-    updateCursor(convert(event.locationInWindow, from: nil))
+    let point = convert(event.locationInWindow, from: nil)
+    updateOverlay(at: point)
+    updateCursor(point)
   }
   override func cursorUpdate(with event: NSEvent) {
     updateCursor(convert(event.locationInWindow, from: nil))
@@ -513,34 +653,32 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     }
     let hit = gesture?.mode ?? ReferenceFrameGeometry.hit(point, in: bounds)
     switch hit {
-    case .resize(let edges):
-      if edges.contains(.left) || edges.contains(.right) {
-        NSCursor.resizeLeftRight.set()
-      } else {
-        NSCursor.resizeUpDown.set()
-      }
+    case .resize(let edges): ReferenceResizeCursor.cursor(for: edges).set()
     case .move: NSCursor.openHand.set()
     case .none: NSCursor.arrow.set()
     }
   }
   func syncHover() {
-    if let window {
-      hovering = bounds.contains(
-        convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil))
-    } else {
-      hovering = false
-    }
-    updateBadge()
+    updateOverlay(at: window.map {
+      convert($0.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+    })
   }
   func suspend() {
     cancelInteraction(restore: true)
-    hovering = false
-    updateBadge()
+    updateOverlay(at: nil)
   }
-  private func updateBadge() {
-    closeButton.frame = ReferenceFrameGeometry.badgeRect(in: bounds)
-    closeButton.isHidden = stopped || !hovering || gesture != nil
-    needsDisplay = true
+  private func updateOverlay(at point: CGPoint?) {
+    let next = stopped ? .hidden : ReferenceOverlayState(pointer: point, in: bounds, gesture: gesture)
+    guard next != overlay else { return }
+    // Moving between the image and close button only repaints the button.
+    let detailsChanged = overlay.showsDetails != next.showsDetails
+    if detailsChanged || overlay == .moving || next == .moving {
+      needsDisplay = true
+    }
+    overlay = next
+    if detailsChanged { updateBadges() }
+    closeButton.isHidden = !next.showsDetails
+    closeButton.hovering = next == .closeHovered
   }
   override func hitTest(_ point: NSPoint) -> NSView? {
     let local = convert(point, from: superview)
@@ -559,7 +697,7 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     window.makeFirstResponder(self)
     gesture = ReferenceFrameGesture(
       frame: window.frame, pointer: window.convertPoint(toScreen: event.locationInWindow), mode: mode, imageSize: pixelSize)
-    updateBadge()
+    updateOverlay(at: nil)
   }
   override func mouseDragged(with event: NSEvent) {
     guard var current = gesture, let window else { return }
@@ -567,19 +705,21 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     let updated = current.update(
       pointer: window.convertPoint(toScreen: event.locationInWindow), areas: ReferenceScreenAreas.current())
     gesture = current
+    updateOverlay(at: nil)
     if let updated { frameChanged(updated) }
-    updateBadge()
     updateCursor(convert(event.locationInWindow, from: nil))
   }
   override func mouseUp(with event: NSEvent) {
-    guard var current = gesture else { return }
+    guard var current = gesture, let window else { return }
     WorkbenchInteractionLog.record("reference-pointer-up")
+    let screenPoint = window.convertPoint(toScreen: event.locationInWindow)
     let frame = current.finish(cancelled: false, areas: ReferenceScreenAreas.current())
     gesture = nil
     frameChanged(frame)
-    hovering = bounds.contains(convert(event.locationInWindow, from: nil))
-    updateBadge()
-    updateCursor(convert(event.locationInWindow, from: nil))
+    // Fitting the released window to a screen can move it away from the pointer.
+    let point = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+    updateOverlay(at: point)
+    updateCursor(point)
   }
   func cancelInteraction(restore: Bool) {
     guard var current = gesture else { return }
@@ -587,7 +727,7 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     if restore {
       frameChanged(current.finish(cancelled: true, areas: ReferenceScreenAreas.current()))
     }
-    updateBadge()
+    syncHover()
   }
   override func cancelOperation(_ sender: Any?) {
     if gesture != nil { cancelInteraction(restore: true) } else { closeAction() }
@@ -622,33 +762,69 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
   func setImageDescription(_ description: String?) {
     guard description != imageDescription else { return }
     imageDescription = description
-    needsDisplay = true
+    setAccessibilityHelp(description)
+    updateBadges()
+    if overlay.showsDetails { needsDisplay = true }
   }
-  func refresh() {
+  private func updateBadges() {
+    if !badges.isEmpty {
+      removeAllToolTips()
+      badges.removeAll()
+    }
+    guard !stopped, overlay.showsDetails, image != nil, let imageDescription else { return }
+    badges = ReferenceDescriptionBadge.layout(imageDescription, in: bounds)
+    for chip in badges {
+      if let rect = chip.helpRect(in: bounds) {
+        addToolTip(rect, owner: self, userData: nil)
+      }
+    }
+  }
+  func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+    userData data: UnsafeMutableRawPointer?) -> String {
+    guard overlay == .details else { return "" }
+    for chip in badges {
+      if let label = chip.help(at: point, in: bounds) { return label }
+    }
+    return ""
+  }
+  func refresh(preview: PinDragThumbnail? = nil) {
     guard !stopped, let model else { return }
+    updateTitle()
     let next = ThumbnailRequest(file: model.pinnedFile(id), revision: model.assetRevision)
     guard next != request else { return }
+    // Reactivation bumps the library revision even when these pixels haven't changed.
+    if let request, request.file == next.file, request.version == next.version,
+      image != nil || imageTask != nil { return }
     request = next
     imageTask?.cancel()
-    image = nil
-    needsDisplay = true
+    guard let file = next.file, let version = next.version else {
+      imageTask = nil
+      image = nil
+      needsDisplay = true
+      return
+    }
+    let hasPreview = preview?.request == next
+    if let preview, hasPreview {
+      image = NSImage(cgImage: preview.image, size: .zero)
+    }
+    if hasPreview || image == nil { needsDisplay = true }
     imageTask = Task { @MainActor [weak self] in
-      let pixels: CGImage?
-      if let file = next.file {
-        pixels = await ThumbnailPipeline.shared.load(file, maxPixelSize: 1600)
-      } else {
-        pixels = nil
-      }
+      let pixels = await ThumbnailPipeline.shared.load(file, maxPixelSize: 1600)
       guard !Task.isCancelled, let self, !self.stopped, self.request == next else { return }
+      self.imageTask = nil
+      guard version.matches(file) else {
+        self.refresh()
+        return
+      }
       if let pixels {
-        self.image = NSImage(
-          cgImage: pixels, size: CGSize(width: pixels.width, height: pixels.height))
-        if let file = next.file, let size = ReferenceImageDetails.size(file), size != self.pixelSize
-        {
+        if !hasPreview, let size = ReferenceImageDetails.size(file), size != self.pixelSize {
           self.cancelInteraction(restore: false)
           self.pixelSize = size
           self.sizeChanged(size)
         }
+        self.image = NSImage(cgImage: pixels, size: .zero)
+      } else {
+        self.image = nil
       }
       self.needsDisplay = true
     }
@@ -658,7 +834,16 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     gesture = nil
     imageTask?.cancel()
     subscription = nil
-    closeButton.isHidden = true
+    updateOverlay(at: nil)
+  }
+  var imageFrame: CGRect {
+    // Both resolutions use the source aspect ratio, independent of thumbnail rounding.
+    let inner = bounds.insetBy(dx: ReferenceFrameGeometry.border, dy: ReferenceFrameGeometry.border)
+    guard !inner.isEmpty, pixelSize.width > 0, pixelSize.height > 0 else { return .zero }
+    let scale = min(inner.width / pixelSize.width, inner.height / pixelSize.height)
+    let size = CGSize(width: pixelSize.width * scale, height: pixelSize.height * scale)
+    return CGRect(x: inner.midX - size.width / 2, y: inner.midY - size.height / 2,
+      width: size.width, height: size.height)
   }
   override func draw(_ dirtyRect: NSRect) {
     guard let c = NSGraphicsContext.current?.cgContext else { return }
@@ -671,29 +856,22 @@ private final class ReferenceImagePanel: NSPanel, NSWindowDelegate, ReferenceWin
     c.addPath(ReferenceFrameGeometry.innerPath(in: bounds))
     c.clip()
     if let image {
-      let inner = bounds.insetBy(
-        dx: ReferenceFrameGeometry.border, dy: ReferenceFrameGeometry.border)
-      let scale = min(inner.width / image.size.width, inner.height / image.size.height)
-      let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-      image.draw(
-        in: CGRect(
-          x: inner.midX - size.width / 2, y: inner.midY - size.height / 2, width: size.width,
-          height: size.height))
-      if hovering, gesture == nil, !stopped, let imageDescription {
-        ReferenceDescriptionBadge.draw(imageDescription, in: bounds)
-      }
+      image.draw(in: imageFrame)
+      ReferenceDescriptionBadge.draw(badges)
     } else {
       NSColor.black.setFill()
       bounds.insetBy(dx: 4, dy: 4).fill()
-      let text = NSAttributedString(
-        string: "图片暂不可用",
-        attributes: [
-          .foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 11),
-        ])
-      text.draw(at: CGPoint(x: 12, y: max(8, bounds.midY - 6)))
+      if imageTask == nil {
+        let text = NSAttributedString(
+          string: "图片暂不可用",
+          attributes: [
+            .foregroundColor: NSColor.white.withAlphaComponent(0.72), .font: NSFont.systemFont(ofSize: 11),
+          ])
+        text.draw(at: CGPoint(x: 12, y: max(8, bounds.midY - 6)))
+      }
     }
     c.restoreGState()
-    if gesture?.showsPin == true {
+    if overlay == .moving {
       ReferenceBadgeDrawing.draw(
         .pin, in: ReferenceFrameGeometry.badgeRect(in: bounds), context: c)
     }

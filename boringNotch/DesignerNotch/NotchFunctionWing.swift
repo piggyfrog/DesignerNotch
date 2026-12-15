@@ -13,11 +13,11 @@ struct NotchUnifiedToolbar: View {
     let canvas = panel.visual.toolbarCanvas
 
     HStack(spacing: 0) {
-      NotchFunctionWing(panel: panel, session: session, music: panel.music, left: true)
+      NotchFunctionWing(panel: panel, session: session, music: panel.music, terminal: session.terminal, left: true)
       Color.clear
         .frame(width: min(panel.layout.notchWidth, outline.header.width))
         .allowsHitTesting(false).accessibilityHidden(true)
-      NotchFunctionWing(panel: panel, session: session, music: panel.music, left: false)
+      NotchFunctionWing(panel: panel, session: session, music: panel.music, terminal: session.terminal, left: false)
     }
     .padding(.leading, max(0, outline.header.minX - canvas.minX))
     .frame(width: canvas.width, height: canvas.height, alignment: .topLeading)
@@ -32,11 +32,18 @@ struct NotchFunctionWing: View {
   @ObservedObject var panel: DesignerNotchPanel
   @ObservedObject var session: WorkbenchSession
   @ObservedObject var music: AppleMusicMonitor
+  @ObservedObject var terminal: EmbeddedTerminalSession
   let left: Bool
   @State private var dropTargeted = false
-  @State private var hoveringPlayback = false
 
   private var fitsMusicAndEyedropper: Bool { left && panel.toolbarReservesMusicSlot }
+  private var unavailableReason: String? {
+    if session.isScreenInteracting { return session.isCapturing ? "正在截图" : "正在取色" }
+    if music.choosingLyrics { return "正在选择歌词文件" }
+    if session.isPresentingDialog { return "请先关闭当前对话框" }
+    if session.isImporting { return "资料库正在处理素材" }
+    return nil
+  }
 
   private var actions: [NotchToolbarAction] {
     let capacity = panel.expandedToolbarLayout ?? panel.layout
@@ -73,7 +80,7 @@ struct NotchFunctionWing: View {
     .clipped()
     .contentShape(Rectangle())
     .foregroundStyle(.white)
-    .disabled(session.isPresentingDialog || session.isScreenInteracting || session.isImporting)
+    .disabled(unavailableReason != nil)
     .onHover { panel.hover($0) }
     .onChange(of: dropTargeted) { _, targeted in if targeted { panel.revealForDrop() } }
     .onDrop(of: WorkbenchSession.acceptedDropTypes, isTargeted: $dropTargeted) { providers in
@@ -84,6 +91,8 @@ struct NotchFunctionWing: View {
   }
 
   private var musicButton: some View {
+    let reason = unavailableReason ?? (session.isDraggingPinnedImage ? "正在拖动图钉" : nil)
+    let info = NotchToolInformation("Apple Music 播放卡", help: "打开 Apple Music 播放卡", unavailable: reason)
     let tools = panel.visual.toolsOpacity
     let idle = music.state.showsActivity ? 1 - tools : 0
     let active = fitsMusicAndEyedropper ? tools * (music.state.showsActivity ? 1 : panel.visual.extraToolbarOpacity) : 0
@@ -92,18 +101,18 @@ struct NotchFunctionWing: View {
       _ = panel.openMusicCard()
     } label: {
       WorkbenchGlyph(.music, size: 16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.white.opacity(0.16 * panel.visual.expandedMusicOpacity), in: RoundedRectangle(cornerRadius: 5))
-        .padding(3).contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(NotchToolStyle(restingOpacity: 0.16 * panel.visual.expandedMusicOpacity,
+      interactive: opacity > 0.5))
     .frame(width: panel.layout.toolbarActionWidth, height: panel.layout.toolbarHeight)
+    .modifier(NotchToolHelp(text: info.help))
+    .accessibilityLabel(info.label)
+    .disabled(!info.enabled)
+    .onHover { if $0 && opacity > 0.5 { panel.enteredOtherToolbarTool() } }
     .padding(.trailing, panel.musicToolbarInset)
     .opacity(Double(opacity))
     .allowsHitTesting(opacity > 0.5)
     .accessibilityHidden(opacity <= 0.5)
-    .help("打开 Apple Music 播放卡")
-    .accessibilityLabel("Apple Music 播放卡")
   }
 
   @ViewBuilder private var idlePlaybackButton: some View {
@@ -115,22 +124,19 @@ struct NotchFunctionWing: View {
 
   private func playbackButton(opacity: CGFloat, interactive: Bool) -> some View {
     let playback = music.state.playback
-    let available = music.state.canControl
-    let label = available ? playback?.playPauseLabel ?? "播放或暂停" : "播放或暂停不可用"
+    let info = NotchToolInformation.playback(playback, busy: music.busy, unavailable: unavailableReason)
+    let visible = interactive && opacity > 0.5
     return Button { music.control(.playPause) } label: {
       WorkbenchGlyph(playback?.playPauseSymbol ?? .play, size: 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.white.opacity(available && hoveringPlayback ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 5))
-        .padding(3).contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(NotchToolStyle(interactive: visible))
     .frame(width: panel.layout.toolbarActionWidth, height: panel.layout.toolbarHeight)
-    .disabled(!available || music.busy)
-    .onHover { hoveringPlayback = $0 }
-    .opacity(Double(opacity) * (available ? 1 : 0.42))
-    .allowsHitTesting(interactive && opacity > 0.5)
-    .accessibilityHidden(!interactive || opacity <= 0.5)
-    .help(label).accessibilityLabel(label)
+    .modifier(NotchToolHelp(text: info.help)).accessibilityLabel(info.label)
+    .onHover { if $0 && visible { panel.enteredOtherToolbarTool() } }
+    .disabled(!info.enabled)
+    .opacity(Double(opacity))
+    .allowsHitTesting(visible)
+    .accessibilityHidden(!visible)
   }
 
   private func functionButton(_ action: NotchToolbarAction) -> some View {
@@ -141,25 +147,33 @@ struct NotchFunctionWing: View {
       && (!isContextual || panel.expanded)
       && (action != .collapse || panel.presentation != .compact)
 
-    return NotchFunctionButton(
-      title: action.title,
-      selected: action.tab.map { panel.expanded && session.selectedTab == $0 } ?? false,
-      action: {
-        switch action {
-        case .eyedropper: session.pickColor()
-        case .screenshot: session.startScreenshot(revealShelf: false)
-        case .collapse: panel.foldFromToolbar()
-        default:
-          if let tab = action.tab { panel.selectFunction(tab) }
-        }
+    let selected = action.tab.map { panel.expanded && session.selectedTab == $0 } ?? false
+    let historyUnavailable = action == .eyedropper && !session.colorHistoryAvailable
+    let info = action.information(screenshot: session.screenshotAction,
+      hasRecentColors: !session.recentColors.isEmpty,
+      unavailable: unavailableReason ?? (historyUnavailable ? "无法读取取色历史" : nil),
+      terminalPhase: terminal.phase)
+    return Button {
+      switch action {
+      case .eyedropper: session.pickColor()
+      case .screenshot: session.startScreenshot(revealShelf: false)
+      case .collapse: panel.foldFromToolbar()
+      default:
+        if let tab = action.tab { panel.selectFunction(tab) }
       }
-    ) {
-      WorkbenchGlyph(action.symbol, size: action.symbolSize)
+    } label: {
+      WorkbenchGlyph(action.symbol, size: action.symbolSize).frame(width: 18, height: 18)
     }
+    .buttonStyle(NotchToolStyle(selected: selected, interactive: isInteractive))
+    .modifier(NotchToolHelp(text: info.help))
+    .accessibilityLabel(info.label)
+    .disabled(!info.enabled)
+    .accessibilityAddTraits(selected ? [.isSelected] : [])
     .frame(width: panel.layout.toolbarActionWidth, height: panel.layout.toolbarHeight)
     .opacity(Double(opacity))
     .onHover { hovering in
       if action == .eyedropper { panel.colorHistoryHover(hovering) }
+      else if hovering && isInteractive { panel.enteredOtherToolbarTool() }
     }
     .contextMenu {
       if action == .eyedropper {
@@ -174,27 +188,80 @@ struct NotchFunctionWing: View {
   }
 }
 
-private struct NotchFunctionButton<Glyph: View>: View {
-  let title: String
-  let selected: Bool
-  let action: () -> Void
-  @ViewBuilder var glyph: () -> Glyph
+private struct NotchToolHelp: ViewModifier {
+  let text: String?
+  @ViewBuilder func body(content: Content) -> some View {
+    if let text { content.help(text) } else { content }
+  }
+}
+
+struct IslandRoundButtonStyle: ButtonStyle {
+  var restingOpacity: Double = 0
+
+  func makeBody(configuration: Configuration) -> some View {
+    IslandRoundButtonFace(configuration: configuration, restingOpacity: restingOpacity)
+  }
+}
+
+private struct IslandRoundButtonFace: View {
+  let configuration: ButtonStyleConfiguration
+  let restingOpacity: Double
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var hovering = false
+
+  var body: some View {
+    let high = contrast == .increased
+    let highlight = configuration.isPressed ? (high ? 0.30 : 0.22) : hovering ? (high ? 0.20 : 0.12) : 0
+    configuration.label
+      .background(.white.opacity(restingOpacity + (enabled ? highlight : 0)), in: Circle())
+      .contentShape(Circle())
+      .opacity(enabled ? 1 : 0.45)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hovering)
+      .onHover { hovering = $0 }
+      .onDisappear { hovering = false }
+  }
+}
+
+private struct NotchToolStyle: ButtonStyle {
+  var selected = false
+  var restingOpacity: Double = 0
+  let interactive: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    NotchToolFace(configuration: configuration, style: self)
+  }
+}
+
+/// The idle and expanded playback controls coexist during transitions. Each owns its hover.
+private struct NotchToolFace: View {
+  let configuration: ButtonStyleConfiguration
+  let style: NotchToolStyle
   @State private var hovering = false
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.isEnabled) private var isEnabled
+  private var active: Bool { isEnabled && style.interactive }
+  private var fill: Double {
+    let high = contrast == .increased
+    let base = style.selected ? (high ? 0.28 : 0.18) : style.restingOpacity
+    guard active else { return base }
+    if configuration.isPressed { return high ? 0.42 : 0.32 }
+    if hovering { return base > 0 ? (high ? 0.35 : 0.24) : (high ? 0.20 : 0.12) }
+    return base
+  }
+
   var body: some View {
-    Button(action: action) {
-      glyph().frame(width: 18, height: 18)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-          .white.opacity(selected ? (contrast == .increased ? 0.28 : 0.18) : hovering ? 0.10 : 0),
-          in: RoundedRectangle(cornerRadius: 5)
-        )
-        .overlay(alignment: .bottom) {
-          if selected { Capsule().fill(.white).frame(width: 9, height: 2).padding(.bottom, 2) }
-        }.padding(3).contentShape(Rectangle())
-    }.buttonStyle(.plain).opacity(isEnabled ? 1 : 0.45).help(title).accessibilityLabel(title)
-      .accessibilityAddTraits(selected ? [.isSelected] : [])
-      .onHover { hovering = $0 }
+    configuration.label
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(.white.opacity(fill), in: RoundedRectangle(cornerRadius: 5))
+      .overlay(alignment: .bottom) {
+        if style.selected { Capsule().fill(.white).frame(width: 9, height: 2).padding(.bottom, 2) }
+      }
+      .padding(3).contentShape(Rectangle())
+      .opacity(isEnabled ? 1 : 0.45)
+      .onHover { hovering = $0 && style.interactive }
+      .onChange(of: style.interactive) { _, interactive in if !interactive { hovering = false } }
+      .onDisappear { hovering = false }
   }
 }

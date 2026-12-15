@@ -38,6 +38,37 @@ final class ShelfStoreTests: XCTestCase {
     XCTAssertThrowsError(try store.importCopy(from: root.appendingPathComponent("missing")))
     XCTAssertTrue(store.items.isEmpty)
   }
+
+  func testLookupFollowsCommittedItemsAndStillChecksFilesOnDisk() throws {
+    let (root, original, _) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let folder = root.appendingPathComponent("gallery")
+    let store = try ShelfStore(root: folder, keepsDeletedItems: true)
+    let first = try store.importCopy(from: original).item
+    let file = try XCTUnwrap(store.fileURL(for: first))
+    try store.add(text: "第二条")
+    let second = try XCTUnwrap(store.items.first)
+    try store.add(text: "第三条")
+    let third = try XCTUnwrap(store.items.first)
+    for record in [first, second, third] { XCTAssertEqual(store.item(withID: record.id), record) }
+    try store.remove(second)
+    XCTAssertNil(store.item(withID: second.id))
+    XCTAssertEqual(store.item(withID: first.id), first)
+    XCTAssertEqual(store.item(withID: third.id), third)
+    XCTAssertEqual(try store.restoreDeleted(second.id), second)
+    let reopened = try ShelfStore(root: folder, keepsDeletedItems: true)
+    for record in [first, second, third] { XCTAssertEqual(reopened.item(withID: record.id), record) }
+    XCTAssertEqual(reopened.fileURL(for: first), file)
+    try FileManager.default.removeItem(at: file)
+    XCTAssertNil(reopened.fileURL(for: first))
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: original)
+    XCTAssertNil(reopened.fileURL(for: first))
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.copyItem(at: original, to: file)
+    XCTAssertEqual(reopened.fileURL(for: first), file)
+    try reopened.clear()
+    for record in [first, second, third] { XCTAssertNil(reopened.item(withID: record.id)) }
+  }
   func testUnsafeManifestCannotEscapeShelf() throws {
     let (root, original, store) = try fixture()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -115,6 +146,8 @@ final class ShelfStoreTests: XCTestCase {
     XCTAssertEqual(renamed.imageOrigin, item.imageOrigin)
     XCTAssertEqual(renamed.sourceURL, source)
     XCTAssertFalse(renamed.needsImageContentTitle)
+    XCTAssertEqual(store.item(withID: item.id), renamed)
+    XCTAssertNil(store.fileURL(for: item))
     XCTAssertEqual(store.fileURL(for: renamed), file)
     XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: image))
   }
@@ -205,6 +238,8 @@ final class ShelfStoreTests: XCTestCase {
     XCTAssertEqual(replacement.item.imageOrigin, .web)
     XCTAssertEqual(replacement.item.sourceURL, origin)
     XCTAssertTrue(replacement.removedPreviousFile)
+    XCTAssertEqual(store.item(withID: imported.id), replacement.item)
+    XCTAssertNil(store.fileURL(for: imported))
     XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
     XCTAssertEqual(try Data(contentsOf: original), Data("temporary test material".utf8))
     XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.fileURL(for: replacement.item))), data)
@@ -225,6 +260,8 @@ final class ShelfStoreTests: XCTestCase {
     let candidate = root.appendingPathComponent("converted.png")
     try Data("new data".utf8).write(to: candidate)
     XCTAssertThrowsError(try store.replaceOwnedCopy(item, with: candidate, title: "original.png"))
+    XCTAssertEqual(store.item(withID: item.id), item)
+    XCTAssertEqual(store.fileURL(for: item), saved)
     XCTAssertEqual(try ShelfStore(root: store.root).items, [item])
     XCTAssertEqual(try Data(contentsOf: saved), try Data(contentsOf: original))
     let files = try FileManager.default.contentsOfDirectory(atPath: store.root.path)

@@ -3,6 +3,17 @@ import Combine
 import IslandCore
 import SwiftUI
 
+extension PinStripAccessoryMode {
+  var actionHelp: String? {
+    switch self {
+    case .hidden: nil
+    case .paste: "粘贴到剪贴板库"
+    case .dragTrash: "拖入以取消固定，素材保留在灵感库"
+    case .clipboardCancel: "取消固定和入库，保留剪贴板副本"
+    }
+  }
+}
+
 extension WorkbenchSession {
   /// The shell supplies AppKit global coordinates. Storage and drag validation stay in WorkbenchKit.
   public func configurePinStripAccessory(frame: CGRect?, level: Int) {
@@ -55,7 +66,7 @@ extension WorkbenchSession {
       panel?.orderOut(nil)
       return
     }
-    let pending = model.clipboardIntents.last(where: { $0.phase == .pending })
+    let pending = model.latestClipboardCountdown
     let previousMode = mode
     mode = PinStripAccessoryPolicy.mode(
       dragIntent: model.activePinDrag?.intent,
@@ -91,19 +102,17 @@ extension WorkbenchSession {
       host = hosting
       panel = window
     }
-    let seconds =
-      pending.map { max(0, Int(ceil($0.deadline.timeIntervalSince(model.clipboardNow)))) } ?? 0
+    let seconds = pending?.secondsRemaining(at: model.clipboardNow) ?? 0
     let pendingID = pending?.id
     if mode != previousMode || panel?.frame != frame { targetView?.resetDragTarget() }
-    targetView?.toolTip =
-      mode == .dragTrash
-      ? "拖入以取消固定" : mode == .paste ? "粘贴到剪贴板库" : "取消固定"
+    // Countdown ticks should not restart a tooltip already under the pointer.
+    if targetView?.toolTip != mode.actionHelp { targetView?.toolTip = mode.actionHelp }
     let actionMode = mode
     host?.rootView = PinStripAccessoryContent(
       mode: mode, seconds: seconds, pendingID: pendingID,
       perform: { [weak self, weak model] in
         guard let self, let model else { return }
-        let currentPending = model.clipboardIntents.last(where: { $0.phase == .pending })
+        let currentPending = model.latestClipboardCountdown
         let currentMode = PinStripAccessoryPolicy.mode(
           dragIntent: model.activePinDrag?.intent, hasPendingClipboard: currentPending != nil,
           pasteOffered: model.clipboardPasteOfferRevision != nil, stripVisible: self.configuredFrame != nil)
@@ -159,25 +168,51 @@ private struct PinStripAccessoryContent: View {
     Group {
       if mode == .dragTrash {
         WorkbenchGlyph(.trash, size: 17).frame(width: 21, height: 21)
-          .accessibilityLabel("拖入以取消固定")
+          .accessibilityLabel("拖入以取消固定，素材保留在灵感库")
       } else if mode == .paste {
         Button(action: perform) {
           WorkbenchGlyph(.paste, size: 17).frame(width: 21, height: 21)
-            .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Circle())
-        }.buttonStyle(.plain).accessibilityLabel("粘贴到剪贴板库")
+        }.accessibilityLabel("粘贴到剪贴板库")
       } else if mode == .clipboardCancel {
         Button(action: perform) {
           VStack(spacing: 1) {
             WorkbenchGlyph(.trash, size: 14).frame(width: 17, height: 17)
             Text("\(seconds) 秒").font(.system(size: 9, weight: .medium, design: .monospaced))
-          }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Circle())
-        }.buttonStyle(.plain)
-          .accessibilityLabel("取消固定，剩余 \(seconds) 秒")
+          }
+        }
+          .accessibilityLabel("取消固定和入库，保留剪贴板副本，剩余 \(seconds) 秒")
+          .disabled(seconds == 0)
           .id(pendingID)
       }
     }
+    .buttonStyle(PinAccessoryButtonStyle())
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .foregroundStyle(.white)
     .preferredColorScheme(.dark)
+  }
+}
+
+private struct PinAccessoryButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    PinAccessoryButtonFace(configuration: configuration)
+  }
+}
+
+private struct PinAccessoryButtonFace: View {
+  let configuration: ButtonStyleConfiguration
+  @State private var hovering = false
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  var body: some View {
+    let shape = Circle().inset(by: 1)
+    let highlight = configuration.isPressed ? 0.28 : contrast == .increased ? 0.22 : 0.14
+    let active = enabled && (hovering || configuration.isPressed)
+    configuration.label
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(shape.fill(.white.opacity(active ? highlight : 0)))
+      .contentShape(shape)
+      .onHover { hovering = $0 }
+      .onDisappear { hovering = false }
   }
 }

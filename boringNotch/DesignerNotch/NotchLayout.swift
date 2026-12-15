@@ -231,12 +231,25 @@ struct NotchLayout {
   }
   func colorHistoryFrame(count: Int) -> CGRect {
     let width = min(204, max(1, visible.width - 24))
-    let height = min(CGFloat(min(5, max(1, count))) * 32 + 28, max(1, visible.height - 24))
+    let height = min(ColorHistoryRange.height(count: count), max(1, visible.height - 24))
     let wing = primaryActionFrame(left: true)
     let x = min(max(wing.midX - width / 2, visible.minX + 12), visible.maxX - width - 12)
     let top = min(wing.minY - 4, visible.maxY)
     return CGRect(x: x, y: max(visible.minY + 12, top - height), width: width, height: height)
   }
+
+  /// Only defer retraction while traversing the short gap. This is never a click target.
+  func crossesColorHistoryGap(_ point: CGPoint, history: CGRect) -> Bool {
+    let picker = primaryActionFrame(left: true)
+    return point.y >= history.maxY && point.y < picker.minY
+      && point.x >= max(picker.minX, history.minX) && point.x < min(picker.maxX, history.maxX)
+  }
+
+  /// Ignore delayed enter events from overlapping controls during the toolbar transition.
+  func shouldDismissColorHistoryForTool(at point: CGPoint) -> Bool {
+    toolbarContainsControl(at: point) && !primaryActionFrame(left: true).contains(point)
+  }
+
   var compactSize: CGSize {
     CGSize(
       width: min(hasNotchRegion ? notchWidth + 96 : 218, availableWidth),
@@ -265,7 +278,7 @@ struct NotchLayout {
       size = expanded
     case .musicCard:
       let contentHeight: CGFloat = showsMusicActivity ? (usesHorizontalMusicCard ? MusicCardMetrics.coverSize : 142) : 92
-      let feedbackHeight: CGFloat = musicCommandFailed ? 24 : 0
+      let feedbackHeight: CGFloat = musicCommandFailed ? MusicCardMetrics.feedbackHeight : 0
       size = CGSize(
         width: toolbarContainerFrame.width,
         height: min(contentHeight + MusicCardMetrics.inset * 2 + feedbackHeight + recoveryBandHeight,

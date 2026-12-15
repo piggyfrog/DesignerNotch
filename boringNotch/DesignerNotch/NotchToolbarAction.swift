@@ -1,6 +1,29 @@
 import Foundation
 import WorkbenchKit
 
+struct NotchToolInformation {
+  let label: String
+  let help: String?
+  let enabled: Bool
+
+  init(_ label: String, help: String?, unavailable: String?) {
+    self.label = label
+    enabled = unavailable == nil
+    self.help = unavailable.map { label + "\n" + $0 } ?? help
+  }
+
+  static func playback(_ state: AppleMusicPlayback?, busy: Bool, unavailable: String?) -> Self {
+    guard let state, state != .stopped else {
+      return Self("播放或暂停", help: nil, unavailable: unavailable ?? "当前没有可控制的曲目")
+    }
+    return musicControl(state.playPauseLabel, busy: busy, unavailable: unavailable)
+  }
+
+  static func musicControl(_ label: String, busy: Bool, unavailable: String? = nil) -> Self {
+    Self(label, help: label, unavailable: unavailable ?? (busy ? "正在更新播放状态" : nil))
+  }
+}
+
 /// Expanded navigation only exposes existing local workbench functions.
 enum NotchToolbarAction: String, Identifiable {
   case library, eyedropper, screenshot, collapse, playPause, clipboard, terminal
@@ -27,13 +50,34 @@ enum NotchToolbarAction: String, Identifiable {
     switch self {
     case .library: "灵感库"
     case .eyedropper: "取色"
-    case .screenshot: "区域截屏"
+    case .screenshot: ScreenshotFeedback.Action.capture.rawValue
     case .collapse: "折叠设计岛"
     case .playPause: "播放或暂停"
     case .clipboard: "剪贴板"
     case .terminal: "终端"
     }
   }
+  func information(
+    screenshot: ScreenshotFeedback.Action, hasRecentColors: Bool, unavailable: String?,
+    terminalPhase: EmbeddedTerminalSession.Phase = .idle
+  ) -> NotchToolInformation {
+    let label = self == .screenshot ? screenshot.rawValue : title
+    var help: String? = label
+    var reason = unavailable
+    // The history opens under the pointer before the system tooltip would cover its first row.
+    if self == .eyedropper && hasRecentColors { help = nil }
+    if self == .screenshot && screenshot == .capture { help = "区域截图并保存到灵感库" }
+    if self == .terminal {
+      switch terminalPhase {
+      case .idle: break
+      case .running: help = "聚焦当前终端"
+      case .ending: reason = reason ?? "正在结束会话"
+      case .exited, .failed: help = "重新打开终端"
+      }
+    }
+    return NotchToolInformation(label, help: help, unavailable: reason)
+  }
+
   var symbol: WorkbenchSymbol {
     switch self {
     case .library: .library

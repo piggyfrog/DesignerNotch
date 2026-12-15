@@ -34,6 +34,11 @@ final class ColorSamplingTests: XCTestCase {
     XCTAssertEqual(pasteboard.string(forType: .string), "TEST-original-clipboard")
     XCTAssertTrue(model.copyColor(color, to: pasteboard))
     XCTAssertEqual(pasteboard.string(forType: .string), color.hex)
+    XCTAssertEqual(model.colorNotice, "已复制 " + color.hex)
+    model.colorNotice = "无法保存颜色。"
+    XCTAssertTrue(model.copyColor(color, to: pasteboard, showNotice: false))
+    XCTAssertEqual(pasteboard.string(forType: .string), color.hex)
+    XCTAssertEqual(model.colorNotice, "无法保存颜色。")
     XCTAssertFalse(model.copyColor(try XCTUnwrap(PickedColor(hex: "#000000")), to: pasteboard))
     XCTAssertEqual(WorkbenchModel(root: root).recentColors, [color])
     // Duplicated completion cannot record another color.

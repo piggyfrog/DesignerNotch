@@ -55,6 +55,15 @@ public enum ReferenceFrameGeometry {
       y: min(max(frame.midY - size.height / 2, safe.minY), safe.maxY - size.height),
       width: size.width, height: size.height)
   }
+  /// At a seam between displays, the pointer can be on a different screen than most of the window.
+  public static func placed(_ frame: CGRect, at point: CGPoint, imageSize: CGSize, in areas: [CGRect]) -> CGRect {
+    guard point.x.isFinite, point.y.isFinite else { return fitted(frame, imageSize: imageSize, to: areas) }
+    let centered = CGRect(x: point.x - frame.width / 2, y: point.y - frame.height / 2,
+      width: frame.width, height: frame.height)
+    let target = areas.first { $0.width >= 64 && $0.height >= 64 && $0.contains(point) }
+    return fitted(centered, imageSize: imageSize, to: target.map { [$0] } ?? areas)
+  }
+
   /// Local coordinates use AppKit's bottom-left origin. Close-button hits are handled before this.
   public static func hit(_ point: CGPoint, in bounds: CGRect) -> ReferenceFrameHit? {
     guard outerPath(in: bounds).contains(point) else { return nil }

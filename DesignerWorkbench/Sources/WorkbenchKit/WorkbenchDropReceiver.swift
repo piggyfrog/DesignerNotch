@@ -19,8 +19,8 @@ import UniformTypeIdentifiers
         && types.contains { provider.hasItemConformingToTypeIdentifier($0) }
     }
     guard !accepted.isEmpty else { return false }
-    guard model.canBeginImports(count: accepted.count) else {
-      model.error = "每次最多拖入 24 项。请分批导入。"
+    if let reason = model.importLimitReason(count: accepted.count) {
+      model.error = reason
       return false
     }
     let generation = model.beginImports(count: accepted.count)

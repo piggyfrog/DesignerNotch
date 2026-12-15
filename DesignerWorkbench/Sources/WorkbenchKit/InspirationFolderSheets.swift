@@ -73,9 +73,9 @@ import SwiftUI
     let selected = candidateIDs.subtracting(excluded)
 
     VStack(alignment: .leading, spacing: 12) {
-      Text("走查 \(folder.name)").font(.title3.weight(.semibold))
-      Text(folder.description).font(.callout).foregroundStyle(LibraryStyle.muted)
-        .lineLimit(4).textSelection(.enabled)
+      WorkbenchFittingText("走查 \(folder.name)").font(.title3.weight(.semibold))
+      WorkbenchFittingText(folder.description, lines: 4, truncation: .tail)
+        .font(.callout).foregroundStyle(LibraryStyle.muted).textSelection(.enabled)
       LibraryStyle.divider
       if candidates.isEmpty {
         LibraryEmptyState(title: "未找到匹配图片", symbol: "magnifyingglass")
@@ -151,16 +151,16 @@ import SwiftUI
           .background(LibraryStyle.well, in: RoundedRectangle(cornerRadius: 5))
           .clipShape(RoundedRectangle(cornerRadius: 5))
           .contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityLabel("预览 \(item.title)")
+      }.buttonStyle(.plain).accessibilityLabel("预览 \(item.title)").help("预览图片")
       VStack(alignment: .leading, spacing: 4) {
-        Text(item.title).font(.subheadline.weight(.medium)).lineLimit(1)
-        Text(candidate.terms.joined(separator: " · "))
-          .font(.caption).foregroundStyle(LibraryStyle.accent).lineLimit(1)
+        WorkbenchFittingText(item.title).font(.subheadline.weight(.medium))
+        WorkbenchFittingText(candidate.terms.joined(separator: " · "), truncation: .tail)
+          .font(.caption).foregroundStyle(LibraryStyle.accent)
       }
       Spacer(minLength: 4)
       if let current {
-        Label(current, systemImage: "folder").font(.caption)
-          .foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 115)
+        Label { WorkbenchFittingText(current) } icon: { Image(systemName: "folder") }
+          .font(.caption).foregroundStyle(.secondary).frame(maxWidth: 115)
       }
     }
     .padding(8)

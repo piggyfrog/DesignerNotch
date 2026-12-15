@@ -11,10 +11,11 @@ public struct PinnedImage: Codable, Identifiable, Equatable, Sendable {
 
 public enum PinnedImageError: LocalizedError {
   case limit
-  public var errorDescription: String? { "最多固定 24 张图片。" }
+  public var errorDescription: String? { "最多固定 \(PinnedImageStore.maximumCount) 张图片。" }
 }
 
 public final class PinnedImageStore {
+  public static let maximumCount = 24
   public private(set) var items: [PinnedImage] = []
   private let file: URL
   private let writeAccess: () -> Bool
@@ -25,7 +26,7 @@ public final class PinnedImageStore {
     if let data = try LocalStateIO.readIfPresent(file, maxBytes: 32_000) {
       items = try JSONDecoder().decode([PinnedImage].self, from: data)
     }
-    guard items.count <= 24, Set(items.map(\.id)).count == items.count,
+    guard items.count <= Self.maximumCount, Set(items.map(\.id)).count == items.count,
       items.allSatisfy({ !$0.title.isEmpty && $0.title.utf8.count <= 1024 })
     else { throw CocoaError(.fileReadCorruptFile) }
   }
@@ -37,7 +38,7 @@ public final class PinnedImageStore {
   }
   public func add(id: UUID, title: String) throws {
     guard !items.contains(where: { $0.id == id }) else { return }
-    guard items.count < 24 else { throw PinnedImageError.limit }
+    guard items.count < Self.maximumCount else { throw PinnedImageError.limit }
     var title = String(title.prefix(160))
     while title.utf8.count > 1024 { title.removeLast() }
     if title.isEmpty { title = "固定图片" }

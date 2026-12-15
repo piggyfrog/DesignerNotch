@@ -4,6 +4,7 @@ import SwiftUI
 
 @MainActor struct LibraryVideoTimeline: View {
   struct Preview {
+    let fraction: Double
     let image: CGImage
     let timeLabel: String
   }
@@ -11,6 +12,7 @@ import SwiftUI
   let playbackFraction: Double
   let duration: Double
   let preview: Preview?
+  var precision: LibraryVideo.TimePrecision = .centiseconds
   var isEnabled: Bool = true
   let onHover: (Double?) -> Void
   let onScrub: (Double) -> Void
@@ -63,15 +65,14 @@ import SwiftUI
       .accessibilityAdjustableAction(adjust)
       .overlay(alignment: .bottomLeading) {
         if isEnabled, let hoverFraction {
-          let bubbleWidth = min(width, preview == nil ? 74 : 168)
-          let edge = min(max(0, width * hoverFraction - bubbleWidth / 2), width - bubbleWidth)
-          thumbnail(at: hoverFraction, width: bubbleWidth)
-            .offset(x: edge, y: -height - 5)
+          let frame = preview?.fraction == hoverFraction ? preview : nil
+          thumbnail(at: hoverFraction, width: width, frame: frame)
+            .offset(y: -height - 5)
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("时间轴预览 \(preview?.timeLabel ?? "")")
+            .accessibilityLabel("时间轴预览 \(frame?.timeLabel ?? timeLabel(hoverFraction))")
             .accessibilityAddTraits(.isImage)
-            .accessibilityHidden(preview == nil)
+            .accessibilityHidden(frame == nil)
         }
       }
     }
@@ -129,23 +130,34 @@ import SwiftUI
     onScrubCancel()
   }
 
-  private func thumbnail(at fraction: Double, width: CGFloat) -> some View {
+  private func thumbnail(at fraction: Double, width: CGFloat, frame: Preview?) -> some View {
     let shape = RoundedRectangle(cornerRadius: LibraryStyle.corner)
-    return VStack(spacing: 0) {
-      if let preview {
-        Image(decorative: preview.image, scale: 1)
-          .resizable().scaledToFit()
-          .frame(width: width, height: width * 9 / 16)
-          .background(LibraryStyle.well)
-      }
-      Text(preview?.timeLabel ?? timeLabel(fraction))
-        .font(.caption2.monospacedDigit().weight(.medium))
-        .foregroundStyle(LibraryStyle.text)
-        .frame(width: width, height: 24)
+    let imageWidth = min(width, 168)
+    let labelWidth = min(width, (availableDuration >= 3600 ? 94 : 74) + (precision == .milliseconds ? 7 : 0))
+    // Clamp each element separately so decoding a frame never shifts the time under the pointer.
+    func leading(_ elementWidth: CGFloat) -> CGFloat {
+      min(max(0, width * fraction - elementWidth / 2), width - elementWidth)
     }
-    .background(LibraryStyle.panel)
-    .clipShape(shape)
-    .overlay(shape.strokeBorder(LibraryStyle.stroke))
+    return VStack(alignment: .leading, spacing: 4) {
+      if let frame {
+        Image(decorative: frame.image, scale: 1)
+          .resizable().scaledToFit()
+          .frame(width: imageWidth, height: imageWidth * 9 / 16)
+          .background(LibraryStyle.panel)
+          .clipShape(shape)
+          .overlay(shape.strokeBorder(LibraryStyle.stroke))
+          .offset(x: leading(imageWidth))
+      }
+      Text(frame?.timeLabel ?? timeLabel(fraction))
+        .font(.caption2.monospacedDigit().weight(.medium))
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .foregroundStyle(LibraryStyle.text)
+        .frame(width: labelWidth, height: 24)
+        .background(LibraryStyle.panel, in: Capsule())
+        .overlay(Capsule().strokeBorder(LibraryStyle.stroke))
+        .offset(x: leading(labelWidth))
+    }
+    .fixedSize()
     .shadow(color: .black.opacity(0.48), radius: 9, y: 4)
   }
 
@@ -170,6 +182,6 @@ import SwiftUI
   }
 
   private func timeLabel(_ fraction: Double) -> String {
-    LibraryVideo.timeLabel(fraction * availableDuration, precise: true)
+    precision.label(fraction * availableDuration)
   }
 }

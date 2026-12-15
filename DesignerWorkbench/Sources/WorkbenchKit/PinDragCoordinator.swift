@@ -54,47 +54,97 @@ import UniformTypeIdentifiers
   }
 }
 
+struct PinDragThumbnail {
+  let request: ThumbnailRequest
+  let image: CGImage
+
+  static func verified(for file: URL, revision: UInt64, reusing preview: Self?) -> Self? {
+    let request = ThumbnailRequest(file: file, revision: revision)
+    guard let version = request.version else { return nil }
+    if let preview, preview.request == request { return preview }
+    guard let image = ThumbnailLoader.load(file), version.matches(file) else { return nil }
+    return Self(request: request, image: image)
+  }
+}
+
 @MainActor struct PinDragTile<Content: View>: NSViewRepresentable {
   let model: WorkbenchModel
   let id: UUID
   let title: String
-  let click: () -> Void
-  @ViewBuilder let content: () -> Content
+  let expand: () -> Void
+  @ViewBuilder let content: (PinDragSourceView) -> Content
   func makeNSView(context: Context) -> PinDragSourceView {
-    let view = PinDragSourceView(model: model, id: id, title: title, click: click)
-    view.setContent(NSHostingView(rootView: content()))
+    let view = PinDragSourceView(model: model, id: id, title: title, click: expand)
+    view.setContent(NSHostingView(rootView: content(view)))
     return view
   }
   func updateNSView(_ view: PinDragSourceView, context: Context) {
-    view.click = click
+    view.expand = expand
+    if model.activePinDrag == nil { view.resetDragTarget() }
     view.updateTitle(title)
-    (view.subviews.first as? NSHostingView<Content>)?.rootView = content()
+    (view.subviews.first as? NSHostingView<Content>)?.rootView = content(view)
   }
 }
 
 @MainActor final class PinDragSourceView: PinDropView, NSDraggingSource {
   let id: UUID
-  private(set) var itemTitle: String
-  var click: () -> Void
+  private(set) var itemTitle = ""
+  private var referenceIssue: String?
+  private var imageState = PinImageState.loading
+  var thumbnail: PinDragThumbnail? { imageState.thumbnail }
+  private var issue: String? { imageState.problem ?? referenceIssue }
+  var expand: () -> Void
   private var down: NSEvent?
-  private var dragging = false
+  private var insertionMark: PinInsertionMark?
+  private var dragging = false {
+    didSet { if dragging != oldValue { refreshToolTip() } }
+  }
   private var transaction: PinDragTransaction?
   private var exportDelegate: ShelfCopyPromise?
   init(model: WorkbenchModel, id: UUID, title: String, click: @escaping () -> Void) {
     self.id = id
-    itemTitle = title
-    self.click = click
+    self.expand = click
     super.init(model: model, target: { _ in .pin(id) })
     registerForDraggedTypes(registeredDraggedTypes + NativeWorkbenchDrop.imageTypes)
     setAccessibilityRole(.button)
     updateTitle(title)
   }
   func updateTitle(_ title: String) {
-    guard toolTip != title else { return }
+    let issue = model?.referenceAction(for: id, placement: true).unavailableReason
+    guard itemTitle != title || referenceIssue != issue else { return }
     itemTitle = title
+    referenceIssue = issue
     setAccessibilityLabel("固定图片：" + title)
-    toolTip = title
-    setAccessibilityHelp(toolTip)
+    refreshHelp()
+  }
+  func updateImage(_ state: PinImageState) {
+    let oldProblem = imageState.problem
+    imageState = state
+    if oldProblem != state.problem { refreshHelp() }
+  }
+  private func refreshHelp() {
+    setAccessibilityHelp(issue ?? "点按预览，拖出悬浮参考图，按住 Option 拖出副本")
+    refreshToolTip()
+  }
+  private func refreshToolTip() {
+    let hint = issue.map { itemTitle + "\n" + $0 } ?? itemTitle
+    let value = dragging || targeted ? nil : hint
+    if toolTip != value { toolTip = value }
+  }
+  override func targetChanged() {
+    refreshToolTip()
+    insertionMark?.removeFromSuperview()
+    insertionMark = nil
+    guard targeted, let model, let source = model.activePinDrag?.itemID,
+      let pins = model.pinsStore?.items,
+      let from = pins.firstIndex(where: { $0.id == source }),
+      let to = pins.firstIndex(where: { $0.id == id }), from != to else { return }
+    // The store removes the source and inserts it at the target's original index.
+    let mark = PinInsertionMark(frame: bounds)
+    mark.after = from < to
+    mark.autoresizingMask = [.width, .height]
+    addSubview(mark, positioned: .above, relativeTo: nil)
+    insertionMark = mark
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
   override func isAccessibilityElement() -> Bool { true }
@@ -102,7 +152,12 @@ import UniformTypeIdentifiers
     bounds.contains(convert(point, from: superview)) ? self : nil
   }
   override func accessibilityPerformPress() -> Bool {
-    click()
+    openPreview()
+  }
+  @discardableResult private func openPreview() -> Bool {
+    guard let model, model.isPinned(id), !dragging, !targeted, model.activePinDrag == nil else { return false }
+    expand()
+    model.previewPinnedImage(id, preview: thumbnail)
     return true
   }
   // Matching native thumbnail targets can receive an external image as well as reorder a pin.
@@ -130,13 +185,14 @@ import UniformTypeIdentifiers
     dragging = false
   }
   override func mouseDragged(with event: NSEvent) {
-    guard !dragging, let down, let model else { return }
+    guard !dragging, imageState.problem == nil, let down, let model else { return }
     let dx = event.locationInWindow.x - down.locationInWindow.x
     let dy = event.locationInWindow.y - down.locationInWindow.y
     guard hypot(dx, dy) >= 4 else { return }
     let intent: PinDragIntent = down.modifierFlags.contains(.option) ? .exportCopy : .reference
-    guard let file = model.pinnedFile(id), let transaction = model.beginPinDrag(id, intent: intent)
+    guard let start = model.beginPinDrag(id, intent: intent, thumbnail: thumbnail)
     else { return }
+    let (transaction, file, pixels) = start
     self.transaction = transaction
     WorkbenchInteractionLog.record("pin-drag-start")
     dragging = true
@@ -155,19 +211,12 @@ import UniformTypeIdentifiers
     let drag = NSDraggingItem(pasteboardWriter: writer)
     let location = convert(down.locationInWindow, from: nil)
     let image: NSImage
-    if let pixels = ThumbnailLoader.load(file) {
-      if intent == .reference {
-        image = ReferenceBadgeDrawing.dragPreview(pixels)
-      } else {
-        let scale = min(44 / CGFloat(pixels.width), 44 / CGFloat(pixels.height))
-        image = NSImage(
-          cgImage: pixels,
-          size: CGSize(
-            width: CGFloat(pixels.width) * scale,
-            height: CGFloat(pixels.height) * scale))
-      }
+    if intent == .reference {
+      image = ReferenceBadgeDrawing.dragPreview(pixels)
     } else {
-      image = NSImage(size: CGSize(width: 44, height: 44))
+      let scale = min(44 / CGFloat(pixels.width), 44 / CGFloat(pixels.height))
+      image = NSImage(cgImage: pixels,
+        size: CGSize(width: CGFloat(pixels.width) * scale, height: CGFloat(pixels.height) * scale))
     }
     drag.setDraggingFrame(
       CGRect(
@@ -178,27 +227,37 @@ import UniformTypeIdentifiers
     session.animatesToStartingPositionsOnCancelOrFail = intent == .exportCopy
   }
   override func mouseUp(with event: NSEvent) {
-    if down != nil, !dragging, model?.isPinned(id) == true,
-      bounds.contains(convert(event.locationInWindow, from: nil))
-    {
-      click()
+    if down != nil, bounds.contains(convert(event.locationInWindow, from: nil)) {
+      openPreview()
     }
     down = nil
   }
   override func rightMouseDown(with event: NSEvent) {
-    guard let model else { return }
+    guard let menu = pinMenu() else { return }
+    NSMenu.popUpContextMenu(menu, with: event, for: self)
+  }
+  func pinMenu() -> NSMenu? {
+    guard let model, let pins = model.pinsStore?.items,
+      let index = pins.firstIndex(where: { $0.id == id }) else { return nil }
     let menu = NSMenu()
-    for (title, selector) in [
-      ("打开悬浮参考图", #selector(openReference)), ("向左移", #selector(shiftPinLeft)),
-      ("向右移", #selector(shiftPinRight)), ("取消固定", #selector(unpin)),
+    menu.autoenablesItems = false
+    let writable = model.mayWrite
+    let reference = model.referenceAction(for: id)
+    let reason = imageState.problem ?? (model.pinnedFile(id) == nil ? "无法读取图片" : reference.unavailableReason)
+    for (title, selector, enabled) in [
+      (reference.menuTitle, #selector(openReference), reason == nil),
+      ("向左移", #selector(shiftPinLeft), writable && index > 0),
+      ("向右移", #selector(shiftPinRight), writable && index + 1 < pins.count),
+      ("取消固定", #selector(unpin), writable),
     ] {
       let item = menu.addItem(withTitle: title, action: selector, keyEquivalent: "")
       item.target = self
-      item.isEnabled = title == "打开悬浮参考图" || model.mayWrite
+      item.isEnabled = enabled
+      if selector == #selector(openReference) { item.toolTip = reason }
     }
-    NSMenu.popUpContextMenu(menu, with: event, for: self)
+    return menu
   }
-  @objc private func openReference() { _ = model?.openReference(id) }
+  @objc private func openReference() { _ = model?.openReference(id, preview: thumbnail) }
   @objc private func shiftPinLeft() { model?.movePin(id, by: -1) }
   @objc private func shiftPinRight() { model?.movePin(id, by: 1) }
   @objc private func unpin() { model?.unpin(id) }
@@ -228,17 +287,31 @@ import UniformTypeIdentifiers
   }
 }
 
+/// Draw above the hosted thumbnail, with a dark keyline for light photographs.
+@MainActor private final class PinInsertionMark: NSView {
+  var after = false
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func draw(_ dirtyRect: NSRect) {
+    let rect = CGRect(x: after ? bounds.maxX - 6 : bounds.minX + 3,
+      y: bounds.minY + 7, width: 3, height: max(0, bounds.height - 14))
+    NSColor.black.withAlphaComponent(0.64).setFill()
+    NSBezierPath(roundedRect: rect.insetBy(dx: -1, dy: -1), xRadius: 2.5, yRadius: 2.5).fill()
+    NSColor.white.setFill()
+    NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
+  }
+}
+
 @MainActor class PinDropView: NSView {
   static let type = NSPasteboard.PasteboardType(PinnedImageDrag.typeIdentifier)
   weak var model: WorkbenchModel?
   private let target: (CGPoint) -> PinDropTarget
   private let overlay: Bool
-  private(set) var targeted = false
-  var isFloatingTrashWell = false
-  func resetDragTarget() {
-    targeted = false
-    needsDisplay = true
+  private(set) var targeted = false {
+    didSet { if targeted != oldValue { targetChanged() } }
   }
+  func targetChanged() { needsDisplay = true }
+  var isFloatingTrashWell = false
+  func resetDragTarget() { targeted = false }
   init(model: WorkbenchModel, target: @escaping (CGPoint) -> PinDropTarget, overlay: Bool = false) {
     self.model = model
     self.target = target
@@ -251,6 +324,12 @@ import UniformTypeIdentifiers
     child.frame = bounds
     child.autoresizingMask = [.width, .height]
     addSubview(child)
+  }
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    if isFloatingTrashWell,
+      !PinStripAccessoryPolicy.contains(convert(point, from: superview), in: bounds)
+    { return nil }
+    return super.hitTest(point)
   }
   private func payload(_ sender: NSDraggingInfo) -> (Data, PinDropTarget)? {
     guard let source = sender.draggingSource as? PinDragSourceView, source.model === model,
@@ -266,25 +345,24 @@ import UniformTypeIdentifiers
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { update(sender) }
   override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { update(sender) }
   private func update(_ sender: NSDraggingInfo) -> NSDragOperation {
-    guard let model else { return [] }
+    guard let model else {
+      resetDragTarget()
+      return []
+    }
     targeted =
       payload(sender).map { model.pinDropAction($0.0, target: $0.1) != PinDropAction.none } ?? false
-    needsDisplay = true
     return targeted ? .generic : []
   }
-  override func draggingExited(_ sender: NSDraggingInfo?) {
-    targeted = false
-    needsDisplay = true
-  }
+  override func draggingExited(_ sender: NSDraggingInfo?) { resetDragTarget() }
+  override func draggingEnded(_ sender: NSDraggingInfo) { resetDragTarget() }
   override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
     let accepted = update(sender) == .generic
     if accepted { sender.animatesToDestination = false }
     return accepted
   }
   override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    resetDragTarget()
     guard let (data, target) = payload(sender) else { return false }
-    targeted = false
-    needsDisplay = true
     let accepted = model?.completePinDrop(data, target: target) == true
     WorkbenchInteractionLog.record("pin-drop accepted=\(accepted)")
     return accepted
@@ -306,9 +384,6 @@ import UniformTypeIdentifiers
         path.lineWidth = 2
         path.stroke()
       }
-    } else if targeted {
-      NSColor.controlAccentColor.withAlphaComponent(0.3).setFill()
-      NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
     }
   }
 }

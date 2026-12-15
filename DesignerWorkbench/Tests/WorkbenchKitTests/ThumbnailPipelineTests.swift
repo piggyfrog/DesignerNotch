@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import IslandCore
 import XCTest
 
 @testable import WorkbenchKit
@@ -43,6 +44,47 @@ final class ThumbnailPipelineTests: XCTestCase {
     try TestRaster.writePNG(to: file)
     return file
   }
+
+  func testMovieLimitAppliesOnlyToExplicitMoviesAndChangesInvalidateVersions() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = try fixture(root, name: "local.mov")
+    let handle = try FileHandle(forWritingTo: file)
+    defer { try? handle.close() }
+    let imageLimit = UInt64(ShelfLimits().maxFileBytes)
+    let movieLimit = UInt64(ShelfLimits.library.maxFileBytes)
+    XCTAssertEqual(LibraryMediaIssue.check(nil, kind: .images), .unreadable)
+    XCTAssertEqual(LibraryMediaIssue.check(nil, kind: .videos), .unreadable)
+    XCTAssertEqual(LibraryMediaIssue.check(nil, kind: .files), .unreadable)
+    XCTAssertNil(LibraryMediaIssue.check(nil, kind: .notes))
+    try handle.truncate(atOffset: 0)
+    XCTAssertEqual(LibraryMediaIssue.check(file, kind: .videos), .unreadable)
+    XCTAssertNil(LibraryMediaIssue.check(file, kind: .files))
+    try handle.truncate(atOffset: imageLimit)
+    let imageVersion = try XCTUnwrap(ThumbnailFileVersion.read(file))
+    XCTAssertTrue(imageVersion.matches(file))
+
+    try handle.truncate(atOffset: imageLimit + 1)
+    XCTAssertFalse(imageVersion.matches(file))
+    XCTAssertNil(ThumbnailFileVersion.read(file))
+    XCTAssertNil(ThumbnailFileVersion.read(file, for: .files))
+    XCTAssertNotNil(ThumbnailFileVersion.read(file, for: .videos))
+    let link = root.appendingPathComponent("link.mov")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+    XCTAssertNil(ThumbnailFileVersion.read(link, for: .videos))
+    XCTAssertEqual(LibraryMediaIssue.check(link, kind: .videos), .unreadable)
+
+    try handle.truncate(atOffset: movieLimit)
+    let movieVersion = try XCTUnwrap(ThumbnailFileVersion.read(file, for: .videos))
+    XCTAssertTrue(movieVersion.matches(file))
+    XCTAssertNil(LibraryMediaIssue.check(file, kind: .videos))
+    try handle.truncate(atOffset: movieLimit + 1)
+    XCTAssertFalse(movieVersion.matches(file))
+    XCTAssertNil(ThumbnailFileVersion.read(file, for: .videos))
+    XCTAssertEqual(LibraryMediaIssue.check(file, kind: .videos), .tooLarge(.videos))
+    XCTAssertNil(LibraryMediaIssue.check(file, kind: .files))
+  }
+
   func testSameVersionCoalescesAndReopeningUsesCache() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

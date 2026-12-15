@@ -6,6 +6,177 @@ import XCTest
 @testable import WorkbenchKit
 
 @MainActor final class VideoCollectionTests: XCTestCase {
+  func testReplaySeeksToTheBeginningOnlyAtPlaybackEndAndRespectsCancellation() async throws {
+    let folder = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("replay.mov")
+    try await TestVideo.write(to: url)
+    let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+    let duration = try await LibraryVideo.loadDuration(of: asset)
+    let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+    player.isMuted = true
+    defer { player.pause(); player.replaceCurrentItem(with: nil) }
+    let last = CMTime(value: 89, timescale: 30)
+    XCTAssertEqual(VideoPlaybackAction(playing: false, position: last, duration: duration), .play)
+    XCTAssertEqual(VideoPlaybackAction(playing: true, position: duration, duration: duration), .pause)
+    let reachedEnd = await player.seek(to: duration, toleranceBefore: .zero, toleranceAfter: .zero)
+    XCTAssertTrue(reachedEnd)
+    let action = VideoPlaybackAction(playing: false, position: player.currentTime(), duration: duration)
+    XCTAssertEqual(action, .replay)
+    XCTAssertEqual(action.title, "从头播放")
+    let cancelled = Task { @MainActor in try await VideoPlaybackAction.replay(player) }
+    cancelled.cancel()
+    do {
+      try await cancelled.value
+      XCTFail("A cancelled restart must not play")
+    } catch is CancellationError {}
+    XCTAssertEqual(player.currentTime(), duration)
+    XCTAssertEqual(player.timeControlStatus, .paused)
+    try await VideoPlaybackAction.replay(player)
+    XCTAssertLessThan(player.currentTime(), last)
+    XCTAssertNotEqual(player.timeControlStatus, .paused)
+  }
+
+  func testVolumeMuteAndDragToZeroRestoreTheLastAudibleSetting() {
+    let player = AVPlayer()
+    var volume = VideoPlayerVolume()
+    volume.adjust(to: 0.63)
+    volume.editingChanged(true)
+    volume.adjust(to: 0.01)
+    volume.adjust(to: 0)
+    volume.editingChanged(false)
+    volume.apply(to: player)
+    XCTAssertTrue(player.isMuted)
+    XCTAssertEqual(volume.sliderValue, 0)
+    XCTAssertEqual(volume.muteAction, "取消静音")
+    XCTAssertEqual(volume.percentage, "0%")
+    XCTAssertEqual(volume.symbol, "speaker.slash")
+
+    volume.toggleMute()
+    volume.apply(to: player)
+    XCTAssertFalse(player.isMuted)
+    XCTAssertEqual(player.volume, 0.63, accuracy: 0.001)
+    XCTAssertEqual(volume.percentage, "63%")
+    XCTAssertEqual(volume.sliderValue, 0.63)
+    XCTAssertEqual(volume.muteAction, "静音")
+    volume.toggleMute()
+    volume.apply(to: player)
+    XCTAssertTrue(player.isMuted)
+    volume.adjust(to: 0.2)
+    volume.apply(to: player)
+    XCTAssertFalse(player.isMuted)
+    XCTAssertEqual(player.volume, 0.2, accuracy: 0.001)
+    XCTAssertEqual(volume.percentage, "20%")
+    volume.adjust(to: .nan)
+    XCTAssertEqual(volume.percentage, "20%")
+    volume.adjust(to: 1.2)
+    XCTAssertEqual(volume.percentage, "100%")
+  }
+
+  func testVolumeFollowsNativeControlsWhenReturningFromTrim() {
+    let player = AVPlayer()
+    var volume = VideoPlayerVolume()
+    player.volume = 0.37
+    player.isMuted = true
+    volume.sync(from: player)
+    XCTAssertEqual(volume.sliderValue, 0)
+    XCTAssertEqual(volume.muteAction, "取消静音")
+    volume.toggleMute()
+    volume.apply(to: player)
+    XCTAssertEqual(volume.percentage, "37%")
+    XCTAssertFalse(player.isMuted)
+    player.volume = 0
+    volume.sync(from: player)
+    XCTAssertTrue(volume.isMuted)
+    volume.toggleMute()
+    XCTAssertEqual(volume.percentage, "37%")
+    player.volume = 0.71
+    volume.sync(from: player)
+    XCTAssertFalse(volume.isMuted)
+    XCTAssertEqual(volume.percentage, "71%")
+  }
+
+  func testTrimControlsReportWhySavingIsUnavailableAndKeepValidBoundaries() throws {
+    var clip = VideoTrimSelection(duration: CMTime(value: 3, timescale: 1))
+    XCTAssertTrue(clip.canTrim)
+    XCTAssertEqual(clip.saveIssue, "先调整起点或终点，再另存片段")
+    XCTAssertNil(clip.setBoundary(.nan, isStart: true))
+    XCTAssertEqual(clip.setBoundary(0.4, isStart: true), 0.4)
+    XCTAssertNil(clip.saveIssue)
+    XCTAssertEqual(clip.setBoundary(0.2, isStart: false), 0.5)
+    XCTAssertEqual(try clip.range().duration.seconds, 0.1, accuracy: 0.000001)
+    XCTAssertEqual(clip.setBoundary(1.8, isStart: true), 0.4)
+    XCTAssertEqual(clip.setBoundary(-1, isStart: true), 0)
+    XCTAssertEqual(clip.setBoundary(5, isStart: false), 3)
+    XCTAssertNotNil(clip.saveIssue)
+    var short = VideoTrimSelection(duration: CMTime(value: 1, timescale: 10))
+    XCTAssertFalse(short.canTrim)
+    XCTAssertEqual(short.saveIssue, "视频不超过 0.1 秒，无法再裁剪")
+    XCTAssertNil(short.setBoundary(0.02, isStart: true))
+    XCTAssertEqual(try short.range().duration.seconds, 0.1, accuracy: 0.000001)
+  }
+
+  func testTimeLabelHandlesUnavailableOrInvalidPlayerTimes() {
+    XCTAssertEqual(LibraryVideo.timeLabel(CMTime.invalid.seconds, precise: true), "--:--.--")
+    XCTAssertEqual(LibraryVideo.timeLabel(.infinity), "--:--")
+    XCTAssertEqual(LibraryVideo.timeLabel(.greatestFiniteMagnitude), "--:--")
+    XCTAssertEqual(LibraryVideo.timeLabel(-1), "0:00")
+    XCTAssertEqual(LibraryVideo.timeLabel(3_725.125, precise: true), "1:02:05.12")
+    XCTAssertEqual(LibraryVideo.timeLabel(0.29, precise: true), "0:00.29")
+    XCTAssertEqual(LibraryVideo.timeLabel(0.28999, precise: true), "0:00.28")
+    XCTAssertEqual(LibraryVideo.TimePrecision.milliseconds.label(3725.125), "1:02:05.125")
+    XCTAssertEqual(LibraryVideo.TimePrecision.milliseconds.label(.nan), "--:--.---")
+    XCTAssertEqual(LibraryVideo.TimePrecision.milliseconds.label(.greatestFiniteMagnitude), "--:--.---")
+  }
+
+  func testHighFrameRatePreviewsAndCapturedFilesDistinguishAdjacentSamples() async throws {
+    let folder = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for (rate, secondLabel): (Int32, String) in [(30, "0:00.03"), (120, "0:00.008"), (240, "0:00.004")] {
+      let file = folder.appendingPathComponent("rate-\(rate).mov")
+      try await TestVideo.write(to: file, frameRate: rate)
+      let asset = AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+      let precision = await LibraryVideo.framePrecision(in: asset)
+      XCTAssertEqual(precision, rate > 100 ? .milliseconds : .centiseconds)
+      let start = try await LibraryVideo.captureFrame(at: .zero, in: asset)
+      let nextTime = CMTime(value: 1, timescale: rate)
+      let next = try await LibraryVideo.captureFrame(at: nextTime, in: asset)
+      let preview = try await LibraryVideo.timelinePreview(at: nextTime, in: asset)
+      XCTAssertEqual(next.time, preview.time)
+      XCTAssertEqual(next.timestamp, secondLabel)
+      XCTAssertEqual(next.timestamp, precision.label(preview.time.seconds))
+      XCTAssertNotEqual(start.fileName(for: "片段.mov"), next.fileName(for: "片段.mov"))
+      let stamps = (0..<90).map { precision.label(CMTime(value: Int64($0), timescale: rate).seconds) }
+      XCTAssertEqual(Set(stamps).count, stamps.count)
+    }
+  }
+
+  func testLargeLocalMovieAllowsFrameExtractionAndVerifiedFormatConversion() async throws {
+    let root = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let movie = root.appendingPathComponent("large.mov")
+    try await TestVideo.write(to: movie)
+    try TestVideo.appendFreeSpace(to: movie)
+    let model = WorkbenchModel(root: root.appendingPathComponent("isolated"))
+    XCTAssertTrue(model.importFile(movie))
+    let item = try XCTUnwrap(model.items.first)
+    let file = try XCTUnwrap(model.url(for: item))
+    XCTAssertNil(ThumbnailFileVersion.read(file), "The default still protects in-memory image decoding")
+    let asset = AVURLAsset(url: file)
+    let duration = try await LibraryVideo.loadDuration(of: asset)
+    XCTAssertEqual(duration.seconds, 3, accuracy: 0.05)
+    let png = try await LibraryVideo.framePNG(at: .zero, in: asset)
+    XCTAssertFalse(png.isEmpty)
+
+    let plan = try await MediaFormatConverter.prepare(file: file, kind: .videos)
+    XCTAssertGreaterThan(plan.version.bytes, 100_000_000)
+    let output = root.appendingPathComponent("converted.mp4")
+    try await MediaFormatConverter.convert(file: file, version: plan.version, to: .video(.mp4), output: output)
+    let result = try model.commitFormatConversion(output, item: item, version: plan.version, destination: .copy)
+    XCTAssertNotEqual(result.item.id, item.id)
+    XCTAssertNotNil(model.url(for: item))
+  }
+
   func testTrimRejectsInvalidTimesAndPreservesFractionalOffsets() throws {
     let duration = CMTime(value: 1800, timescale: 600)
     let invalidTimes: [(Double, Double)] = [(-1, 1), (2, 1), (1, 1), (1, 4), (.nan, 2)]
@@ -63,6 +234,17 @@ import XCTest
     XCTAssertEqual(beforeStart.time, .zero)
     XCTAssertEqual(hover.time, CMTime(value: 45, timescale: 30))
     XCTAssertEqual(last.time, CMTime(value: 89, timescale: 30))
+    let capturedLast = try await LibraryVideo.captureFrame(at: duration, in: asset)
+    XCTAssertEqual(capturedLast.time, last.time)
+    XCTAssertEqual(capturedLast.timestamp, "0:02.96")
+    XCTAssertEqual(capturedLast.fileName(for: "片段.mov"), "片段 - 帧 0-02.96.png")
+    let longName = capturedLast.fileName(for: String(repeating: "设计/岛:🤍", count: 50) + ".mp4")
+    XCTAssertLessThanOrEqual(longName.utf8.count, 255)
+    XCTAssertTrue(longName.hasSuffix(" - 帧 0-02.96.png"))
+    XCTAssertFalse(longName.contains("/"))
+    XCTAssertFalse(longName.contains(":"))
+    let offFrame = try await LibraryVideo.captureFrame(at: CMTime(value: 1510, timescale: 1000), in: asset)
+    XCTAssertEqual(offFrame.time, hover.time)
     XCTAssertLessThan(hover.image.width, hover.image.height)
     XCTAssertLessThanOrEqual(hover.image.height, 144)
 
@@ -108,6 +290,15 @@ import XCTest
     XCTAssertEqual(afterEnd, .boundary)
     XCTAssertEqual(nearEnd, .time(CMTime(value: 89, timescale: 30)))
     XCTAssertEqual(beforeLast, .time(CMTime(value: 88, timescale: 30)))
+    let loaded = try await LibraryVideo.frameEdges(in: asset)
+    let edges = try XCTUnwrap(loaded)
+    XCTAssertEqual(edges.secondFrame, CMTime(value: 1, timescale: 30))
+    XCTAssertEqual(edges.lastFrame, CMTime(value: 89, timescale: 30))
+    XCTAssertTrue(edges.boundary(at: .zero, direction: -1))
+    XCTAssertFalse(edges.boundary(at: .zero, direction: 1))
+    XCTAssertFalse(edges.boundary(at: edges.lastFrame, direction: -1))
+    XCTAssertTrue(edges.boundary(at: edges.lastFrame, direction: 1))
+    XCTAssertTrue(edges.boundary(at: duration, direction: 1))
   }
 
   func testFrameSteppingMapsAnEditedTrackBackToPlaybackTime() async throws {
@@ -130,6 +321,26 @@ import XCTest
     let trimmedFramePreview = try await LibraryVideo.timelinePreview(at: CMTime(value: 3, timescale: 100), in: asset)
     XCTAssertEqual(trimmedStartPreview.time, .zero)
     XCTAssertEqual(trimmedFramePreview.time, firstFullFrame)
+    let loaded = try await LibraryVideo.frameEdges(in: asset)
+    let edges = try XCTUnwrap(loaded)
+    XCTAssertEqual(edges.secondFrame, firstFullFrame)
+    XCTAssertTrue(edges.boundary(at: CMTime(value: 1, timescale: 100), direction: -1))
+    XCTAssertFalse(edges.boundary(at: firstFullFrame, direction: -1))
+    let pastLast = try await LibraryVideo.frameStepTarget(from: edges.lastFrame, count: 1, in: asset)
+    XCTAssertEqual(pastLast, .boundary)
+  }
+
+  func testFrameEdgesDoNotOfferExtraStepsOnAStillOrAssumeAFixedFrameRate() {
+    let still = LibraryVideo.FrameEdges(secondFrame: nil, lastFrame: .zero)
+    XCTAssertTrue(still.boundary(at: .zero, direction: 1))
+    XCTAssertTrue(still.boundary(at: .zero, direction: -1))
+    let edges = LibraryVideo.FrameEdges(secondFrame: CMTime(value: 1, timescale: 15),
+      lastFrame: CMTime(value: 93, timescale: 100))
+    XCTAssertTrue(edges.boundary(at: CMTime(value: 1, timescale: 30), direction: -1))
+    XCTAssertFalse(edges.boundary(at: CMTime(value: 1, timescale: 15), direction: -1))
+    XCTAssertFalse(edges.boundary(at: CMTime(value: 92, timescale: 100), direction: 1))
+    XCTAssertTrue(edges.boundary(at: CMTime(value: 94, timescale: 100), direction: 1))
+    XCTAssertFalse(edges.boundary(at: .invalid, direction: 1))
   }
 
   func testImportedVideoAndExportedClipAreSeparatePlayableAssets() async throws {

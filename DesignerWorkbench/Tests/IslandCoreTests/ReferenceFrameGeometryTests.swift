@@ -7,6 +7,24 @@ final class ReferenceFrameGeometryTests: XCTestCase {
   private let areas = [CGRect(x: 0, y: 30, width: 900, height: 530)]
   private let image = CGSize(width: 600, height: 400)
   private let start = CGRect(x: 100, y: 120, width: 308, height: 208)
+  func testExplicitPlacementFollowsThePointerAcrossASeamWithOffsetDisplays() {
+    let main = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    let left = CGRect(x: -500, y: 300, width: 500, height: 320)
+    for screens in [[main, left], [left, main]] {
+      let atEdge = ReferenceFrameGeometry.placed(start, at: CGPoint(x: -1, y: 301), imageSize: image, in: screens)
+      XCTAssertTrue(left.insetBy(dx: 12, dy: 12).contains(atEdge))
+      XCTAssertEqual(atEdge.size, start.size)
+      let centered = ReferenceFrameGeometry.placed(atEdge, at: CGPoint(x: 800, y: 450), imageSize: image, in: screens)
+      XCTAssertEqual(centered.midX, 800)
+      XCTAssertEqual(centered.midY, 450)
+      XCTAssertEqual(centered.size, start.size)
+      let large = CGRect(x: 80, y: 80, width: 908, height: 608)
+      let fitted = ReferenceFrameGeometry.placed(large, at: CGPoint(x: -2, y: 315), imageSize: image, in: screens)
+      XCTAssertTrue(left.insetBy(dx: 12, dy: 12).contains(fitted))
+      XCTAssertEqual((fitted.width - 8) / (fitted.height - 8), 1.5, accuracy: 0.000001)
+    }
+  }
+
   func testImageAndBorderChooseDifferentGestures() {
     let bounds = CGRect(x: 0, y: 0, width: 308, height: 208)
     XCTAssertEqual(ReferenceFrameGeometry.hit(CGPoint(x: 100, y: 100), in: bounds), .move)

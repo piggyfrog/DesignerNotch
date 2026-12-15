@@ -7,10 +7,18 @@ struct ImageSaveReceipt: Identifiable {
   let id = UUID()
   let itemID: UUID
   let wasDuplicate: Bool
+  let isScreenshot: Bool
 
-  init(result: ShelfImportResult) {
+  init(result: ShelfImportResult, origin: ShelfImageOrigin) {
     itemID = result.item.id
     wasDuplicate = result.wasDuplicate
+    // A screenshot may reuse an existing file that was originally imported by hand.
+    isScreenshot = origin == .screenshot
+  }
+
+  func title(pinned: Bool) -> String {
+    if wasDuplicate { return pinned ? "已在库中 · 已固定" : "已在灵感库" }
+    return pinned ? "已保存并固定" : "已保存到灵感库"
   }
 }
 
@@ -54,14 +62,18 @@ extension WorkbenchModel {
     }
   }
 
-  func saveWebImage(_ address: URL) {
-    guard mayWrite, webImageImports.isEmpty, canBeginImports(count: 1) else { return }
+  @discardableResult func saveWebImage(_ address: URL) -> Bool {
+    if let reason = webImportUnavailableReason(video: false) {
+      error = reason
+      return false
+    }
     guard let url = ShelfImageOrigin.webURL(address) else {
       error = ImageCollectionError.invalidURL.localizedDescription
-      return
+      return false
     }
     let generation = beginImports(count: 1)
     scheduleWebImage(url, generation: generation)
+    return true
   }
 
   func saveDroppedWebImage(

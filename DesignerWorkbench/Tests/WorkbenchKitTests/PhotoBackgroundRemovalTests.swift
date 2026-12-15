@@ -4,6 +4,35 @@ import XCTest
 @testable import WorkbenchKit
 
 final class PhotoBackgroundRemovalTests: XCTestCase {
+  @MainActor func testCutoutInfoDescribesEncodedCopyAndFirstFrameWithoutTouchingOriginal() async throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: root) }
+    let original = root.appendingPathComponent("original.png")
+    try TestRaster.writePNG(to: original, width: 101, height: 61)
+    let data = try Data(contentsOf: original)
+    let raw = try await PhotoStudioRenderer().load(original)
+    for count in [1, 3] {
+      let working = root.appendingPathComponent(UUID().uuidString)
+      try files.createDirectory(at: working, withIntermediateDirectories: false)
+      let output = working.appendingPathComponent("Foreground.png")
+      try TestRaster.writePNG(to: output, variant: 5)
+      let bytes = try Data(contentsOf: output).count
+      let source = PhotoStudioSource(thumbnail: raw.thumbnail, metadata: raw.metadata, version: raw.version,
+        frameCount: count)
+      var result: PhotoBackgroundResult? = PhotoBackgroundResult(original: source, preview: raw.thumbnail,
+        file: output, bytes: bytes)
+      let summary = try XCTUnwrap(result?.outputSummary)
+      XCTAssertEqual(summary.contains("首帧"), count > 1)
+      XCTAssertTrue(summary.contains("透明 PNG"))
+      XCTAssertTrue(summary.contains(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)))
+      result = nil
+      XCTAssertFalse(files.fileExists(atPath: working.path))
+      XCTAssertEqual(try Data(contentsOf: original), data)
+    }
+  }
+
   func testMaskPreservesForegroundAlphaAndClearsBackground() throws {
     let bounds = CGRect(x: 0, y: 0, width: 4, height: 2)
     let subject = CIImage(color: CIColor(red: 0.85, green: 0.3, blue: 0.25, alpha: 0.5))

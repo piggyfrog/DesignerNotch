@@ -471,6 +471,60 @@ final class PromptCoordinatorTests: XCTestCase {
     XCTAssertTrue(runner.requests.isEmpty)
   }
 
+  @MainActor func testPinButtonCannotCancelAGalleryDescriptionRequest() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let item = try XCTUnwrap(model.items.first)
+    XCTAssertTrue(model.pin(item))
+    XCTAssertEqual(coordinator.pinDescriptionAction, .generate)
+    coordinator.describeGalleryImages([item.id])
+    XCTAssertTrue(coordinator.isGeneratingMetadata)
+    XCTAssertFalse(coordinator.isDescribingPinnedImages)
+    guard case .disabled = coordinator.pinDescriptionAction else {
+      return XCTFail("A busy gallery must not offer cancellation in the pin strip")
+    }
+    coordinator.cancelPinnedImageDescriptions()
+    try await finish(coordinator)
+    XCTAssertEqual(runner.requests.count, 1)
+    XCTAssertNotNil(coordinator.savedImageDescriptions[item.id])
+    XCTAssertFalse(coordinator.isGeneratingMetadata)
+  }
+
+  @MainActor func testLibraryManagementBecomesAvailableAfterMetadataGeneration() async throws {
+    let (root, model, coordinator, _) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let manager = LibraryManagement(model: model, prompts: coordinator,
+      folders: InspirationFolders(model: model), requestSwitch: { _ in XCTFail("No switch expected") })
+    manager.showing = true
+    let item = try XCTUnwrap(model.items.first)
+    XCTAssertNil(manager.unavailableReason)
+    coordinator.describeGalleryImages([item.id])
+    XCTAssertEqual(manager.unavailableReason, "正在生成素材信息")
+    try await finish(coordinator)
+    XCTAssertNil(manager.unavailableReason)
+  }
+
+  @MainActor func testPendingPinsAreNotOfferedForTagGeneration() throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let png = try Data(contentsOf: root.appendingPathComponent("TEST.png"))
+    try model.saveClipboardContents(.image(png))
+    XCTAssertFalse(model.pinnedImages.isEmpty)
+    guard case .disabled = coordinator.pinDescriptionAction else {
+      return XCTFail("Only pending clipboard images are pinned")
+    }
+    XCTAssertTrue(runner.requests.isEmpty)
+  }
+
   @MainActor func testPinnedDescriptionsUseOnePassAndPersistWithoutRenamingImage() async throws {
     let (root, model, coordinator, runner) = try setup(
       .complete, installedModels: [.qwen352b4bit])
@@ -486,6 +540,7 @@ final class PromptCoordinatorTests: XCTestCase {
 
     coordinator.describePinnedImages()
     XCTAssertTrue(coordinator.isDescribingPinnedImages)
+    XCTAssertEqual(coordinator.pinDescriptionAction, .cancel)
     coordinator.present(item)
     coordinator.generateDraft() // a foreground draft cannot claim the runner during this job
     try await finish(coordinator)
@@ -502,6 +557,9 @@ final class PromptCoordinatorTests: XCTestCase {
     XCTAssertEqual(model.items.first?.title, item.title)
     XCTAssertEqual(try Data(contentsOf: file), before)
 
+    guard case .disabled = coordinator.pinDescriptionAction else {
+      return XCTFail("Completed pins have nothing left to generate")
+    }
     coordinator.describePinnedImages()
     XCTAssertFalse(coordinator.isBusy)
     XCTAssertEqual(runner.requests.count, 1, "Adding labels again should preserve existing ones")
@@ -515,6 +573,7 @@ final class PromptCoordinatorTests: XCTestCase {
       try? FileManager.default.removeItem(at: root)
     }
     XCTAssertTrue(model.pin(try XCTUnwrap(model.items.first)))
+    XCTAssertEqual(coordinator.pinDescriptionAction, .showInstallation)
     coordinator.describePinnedImages()
     try await finish(coordinator)
     XCTAssertTrue(runner.requests.isEmpty)
@@ -539,6 +598,46 @@ final class PromptCoordinatorTests: XCTestCase {
     model.shelfQuery = "暖黄 插画"
     XCTAssertEqual(model.filteredItems(in: .images, imageTags: coordinator.imageTags,
       requiredTag: "插画").map(\.id), [item.id])
+  }
+
+  @MainActor func testInspectorRegenerationFollowsTheSelectedItemAndWriteAccess() async throws {
+    let (root, model, coordinator, _) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let item = try XCTUnwrap(model.items.first)
+    func state(_ id: UUID, issue: LibraryMediaIssue? = nil) -> LibraryRegenerationState {
+      LibraryRegenerationState(prompts: coordinator, id: id, issue: issue)
+    }
+    XCTAssertEqual(state(item.id, issue: .unreadable), .fileIssue(.unreadable))
+    XCTAssertEqual(state(item.id, issue: .tooLarge(.images)).help, LibraryMediaIssue.tooLarge(.images).help)
+    model.libraryOperationActive = true
+    XCTAssertEqual(state(item.id), .cannotSave)
+    model.libraryOperationActive = false
+    XCTAssertEqual(state(item.id), .ready)
+    coordinator.regenerateGalleryAsset(item.id)
+    XCTAssertEqual(state(item.id), .generating)
+    XCTAssertEqual(state(UUID()), .busy)
+    try await finish(coordinator)
+    XCTAssertEqual(state(item.id), .ready)
+  }
+
+  @MainActor func testInspectorAllowsEditingTagsOnAnImageBeyondTheDecoderLimit() throws {
+    let (root, model, coordinator, _) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let item = try XCTUnwrap(model.items.first)
+    let file = try XCTUnwrap(model.url(for: item))
+    XCTAssertNil(LibraryMediaIssue.check(file, kind: .images))
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.truncate(atOffset: UInt64(ShelfLimits().maxFileBytes + 1))
+    try handle.close()
+    XCTAssertEqual(LibraryMediaIssue.check(file, kind: .images), .tooLarge(.images))
+    try coordinator.saveEditedTags(["本地原图"], for: item.id, expected: nil)
+    XCTAssertEqual(coordinator.imageTags[item.id], ["本地原图"])
   }
 
   @MainActor func testGalleryRegenerationReplacesSavedInformationForOnlyTheSelectedImage() async throws {
@@ -587,6 +686,28 @@ final class PromptCoordinatorTests: XCTestCase {
     XCTAssertEqual(reopened.descriptionsByImage[sibling.id], previous.descriptionsByImage[sibling.id])
     let reopenedShelf = try ShelfStore(root: try XCTUnwrap(model.store?.root), createIfMissing: false)
     XCTAssertEqual(reopenedShelf.items.first { $0.id == item.id }, stored)
+  }
+
+  @MainActor func testLargeLocalVideoRegenerationUsesFramesInsteadOfLoadingWholeFile() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let video = root.appendingPathComponent("large.mov")
+    try await TestVideo.write(to: video)
+    try TestVideo.appendFreeSpace(to: video)
+    XCTAssertTrue(model.attempt { try XCTUnwrap(model.store).importCopy(from: video) })
+    let item = try XCTUnwrap(model.items.first { $0.title == video.lastPathComponent })
+    XCTAssertNil(LibraryMediaIssue.check(model.url(for: item), kind: .videos))
+    runner.resultText = "名称：灰阶短片\n中文：画面从灰暗逐渐变亮。\n标签：灰阶、光线变化"
+    coordinator.regenerateGalleryAsset(item.id)
+    try await finish(coordinator)
+    XCTAssertNil(model.error)
+    let input = try XCTUnwrap(runner.requests.first?.images.first)
+    XCTAssertEqual(input.additionalVideoFramePaths?.count, 3)
+    XCTAssertEqual(coordinator.imageTags[item.id], ["灰阶", "光线变化"])
+    XCTAssertEqual(model.items.first { $0.id == item.id }?.title, "灰阶短片.mov")
   }
 
   @MainActor func testGalleryRegenerationRenamesAnExistingVideoAndReplacesItsMetadata() async throws {

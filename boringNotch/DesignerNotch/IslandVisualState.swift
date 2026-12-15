@@ -129,6 +129,47 @@ struct IslandOutlineSlice: Shape {
   }
 }
 
+/// The visible background and both local and screen-space pointer checks share one outline.
+enum IslandAccessoryShape: Shape {
+  case stripActions, colorHistory
+
+  func path(in rect: CGRect) -> Path {
+    switch self {
+    case .stripActions: Capsule().path(in: rect)
+    case .colorHistory: RoundedRectangle(cornerRadius: 10).path(in: rect)
+    }
+  }
+
+  func contains(_ point: CGPoint, in frame: CGRect) -> Bool {
+    frame.contains(point) && path(in: frame).contains(point)
+  }
+}
+
+struct IslandAccessoryHover: ViewModifier {
+  let shape: IslandAccessoryShape
+  let changed: (Bool) -> Void
+  @State private var boundary = Path()
+  @State private var inside = false
+
+  func body(content: Content) -> some View {
+    content.contentShape(shape)
+      .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+        boundary = shape.path(in: CGRect(origin: .zero, size: size))
+      }
+      .onContinuousHover { phase in
+        let hit: Bool
+        switch phase {
+        case .active(let point): hit = boundary.contains(point)
+        case .ended: hit = false
+        }
+        guard hit != inside else { return }
+        inside = hit
+        changed(hit)
+      }
+      .onDisappear { inside = false }
+  }
+}
+
 struct IslandMusicMaterial {
   static let gradientLocations: [NSNumber] = [0, 0.04, 0.30, 0.70, 1]
   private static let glassTransmission: [CGFloat] = [0, 0, 0.10, 0.31, 0.48]

@@ -4,6 +4,116 @@ import IslandCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct VideoPlayerVolume {
+  private(set) var level = 1.0
+  private(set) var isMuted = false
+  private var dragStart: Double?
+
+  var sliderValue: Double { isMuted ? 0 : level }
+  var isAdjusting: Bool { dragStart != nil }
+  var percentage: String { isMuted ? "0%" : "\(max(1, Int((level * 100).rounded())))%" }
+  var muteAction: String { isMuted ? "取消静音" : "静音" }
+  var symbol: String {
+    if isMuted { return "speaker.slash" }
+    if level < 0.34 { return "speaker.wave.1" }
+    return level < 0.67 ? "speaker.wave.2" : "speaker.wave.3"
+  }
+
+  mutating func toggleMute() { isMuted.toggle() }
+
+  mutating func editingChanged(_ editing: Bool) {
+    dragStart = editing ? level : nil
+  }
+
+  mutating func adjust(to value: Double) {
+    guard value.isFinite else { return }
+    isMuted = value <= 0
+    // Dragging to zero should remember the level before this gesture, not the last 1% tick.
+    level = isMuted ? dragStart ?? level : min(1, value)
+  }
+
+  @MainActor func apply(to player: AVPlayer) {
+    if isMuted { player.isMuted = true }
+    player.volume = Float(level)
+    if !isMuted { player.isMuted = false }
+  }
+
+  @MainActor mutating func sync(from player: AVPlayer) {
+    dragStart = nil
+    adjust(to: Double(player.volume))
+    isMuted = player.isMuted || isMuted
+  }
+}
+
+enum VideoPlaybackAction {
+  case play, pause, replay
+
+  init(playing: Bool, position: CMTime, duration: CMTime) {
+    if playing { self = .pause }
+    else if position.isNumeric, duration.isNumeric, duration > .zero, position >= duration { self = .replay }
+    else { self = .play }
+  }
+
+  var title: String {
+    switch self {
+    case .play: "播放"
+    case .pause: "暂停"
+    case .replay: "从头播放"
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .play: "play.fill"
+    case .pause: "pause.fill"
+    case .replay: "arrow.counterclockwise"
+    }
+  }
+
+  @MainActor static func replay(_ player: AVPlayer) async throws {
+    try Task.checkCancellation()
+    guard let item = player.currentItem else { throw LibraryVideoError.missingSource }
+    let ready = await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+    try Task.checkCancellation()
+    guard player.currentItem === item else { throw CancellationError() }
+    guard ready else { throw LibraryVideoError.unplayable }
+    player.play()
+  }
+}
+
+struct VideoTrimSelection {
+  private static let minimum = 0.1
+  let duration: CMTime
+  private(set) var start = 0.0
+  private(set) var end: Double
+
+  init(duration: CMTime) {
+    self.duration = duration
+    end = duration.seconds
+  }
+
+  var canTrim: Bool { duration.isNumeric && duration.seconds > Self.minimum }
+  var lengthIssue: String? { canTrim ? nil : "视频不超过 0.1 秒，无法再裁剪" }
+  var saveIssue: String? {
+    if let lengthIssue { return lengthIssue }
+    return start > 0 || end < duration.seconds ? nil : "先调整起点或终点，再另存片段"
+  }
+
+  mutating func setBoundary(_ seconds: Double, isStart: Bool) -> Double? {
+    guard seconds.isFinite, canTrim else { return nil }
+    if isStart {
+      start = max(0, min(seconds, end - Self.minimum))
+      return start
+    }
+    end = min(duration.seconds, max(seconds, start + Self.minimum))
+    return end
+  }
+
+  func range() throws -> CMTimeRange {
+    try LibraryVideo.trimRange(start: start, end: end, duration: duration)
+  }
+}
+
 @MainActor struct LibraryVideoEditor: View {
   let item: ShelfItem
   let file: URL
@@ -14,24 +124,24 @@ import UniformTypeIdentifiers
 
   @State private var player = AVPlayer()
   @State private var source: AVURLAsset?
-  @State private var duration = CMTime.invalid
+  @State private var trim = VideoTrimSelection(duration: .zero)
   @State private var playbackTime = CMTime.zero
+  @State private var precision: LibraryVideo.TimePrecision = .centiseconds
   @State private var isPlaying = false
-  @State private var isMuted = false
-  @State private var volume = 1.0
+  @State private var volume = VideoPlayerVolume()
+  @State private var hoveringVolume = false
   @State private var timeObserver: Any?
-  @State private var start = 0.0
-  @State private var end = 0.0
   @State private var editing = false
   @State private var loadError: String?
   @State private var actionError: String?
   @State private var exportTask: Task<Void, Never>?
   @State private var frameTask: Task<Void, Never>?
   @State private var frameStepTask: Task<Void, Never>?
+  @State private var frameEdges: LibraryVideo.FrameEdges?
   @State private var pendingFrameSteps: [Int] = []
   @State private var frameNotice: String?
   @State private var hoverFraction: Double?
-  @State private var timelinePreview: (fraction: Double, time: CMTime, display: LibraryVideoTimeline.Preview)?
+  @State private var timelinePreview: (time: CMTime, display: LibraryVideoTimeline.Preview)?
   @State private var timelinePreviewTask: Task<Void, Never>?
   @State private var timelineSeekID: UUID?
   @State private var timelineSeekTask: Task<Void, Never>?
@@ -39,7 +149,17 @@ import UniformTypeIdentifiers
   @State private var pendingScrubTime: CMTime?
 
   private var isSaving: Bool { exportTask != nil }
-  private var canSave: Bool { model.mayWrite && !isSaving && (start > 0 || end < duration.seconds) }
+  private var duration: CMTime { trim.duration }
+  private var writeIssue: String? {
+    if model.mayWrite { return nil }
+    return model.libraryOperationActive ? "资料库操作进行中" : "资料库不可写"
+  }
+  private var saveIssue: String? { writeIssue ?? trim.saveIssue }
+  private var frameIssue: String? {
+    if frameTask != nil { return "正在提取当前帧" }
+    if frameStepTask != nil || isSeekingTimeline { return "正在定位画面" }
+    return nil
+  }
   private var canUsePreviewControls: Bool { source != nil && frameTask == nil && !editing }
   private var canScrubTimeline: Bool { canUsePreviewControls && frameStepTask == nil }
   private var isSeekingTimeline: Bool { isScrubbingTimeline || timelineSeekTask != nil }
@@ -49,18 +169,17 @@ import UniformTypeIdentifiers
   var body: some View {
     VStack(spacing: 0) {
       header
-      playerSurface
-        .frame(height: editing ? 300 : 358)
-        .background(.black)
-      if source != nil {
-        if editing { trimControls }
-        else { previewTransport.zIndex(1) }
+      VStack(spacing: 0) {
+        playerSurface
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(.black)
+          .overlay(alignment: .top) { feedback }
+        if source != nil {
+          if editing { trimControls }
+          else { previewTransport.zIndex(1) }
+        }
       }
-      if let message = actionError ?? frameNotice {
-        Text(message).font(.caption).foregroundStyle(actionError == nil ? LibraryStyle.muted : .orange)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 18).padding(.bottom, 12)
-      }
+      .frame(height: 396)
       LibraryStyle.divider
       footer
     }
@@ -68,8 +187,20 @@ import UniformTypeIdentifiers
     .background(LibraryStyle.chrome)
     .tint(LibraryStyle.accent)
     .onAppear { editing = startsEditing }
+    .onChange(of: editing) { _, _ in
+      actionError = nil
+      frameNotice = nil
+    }
+    .task(id: frameNotice) {
+      guard let notice = frameNotice else { return }
+      do { try await Task.sleep(for: .milliseconds(1600)) } catch { return }
+      if frameNotice == notice { frameNotice = nil }
+    }
     .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { status in
       isPlaying = status != .paused
+      if !isPlaying, !isSeekingTimeline, frameStepTask == nil, player.currentTime().isNumeric {
+        playbackTime = player.currentTime()
+      }
     }
     .task { await load() }
     .onDisappear {
@@ -85,18 +216,40 @@ import UniformTypeIdentifiers
     }
   }
 
+  @ViewBuilder private var feedback: some View {
+    if let message = actionError ?? frameNotice {
+      HStack(spacing: 6) {
+        Image(systemName: actionError == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+          .accessibilityHidden(true)
+        WorkbenchFittingText(message, lines: 2, truncation: .tail)
+        if actionError != nil {
+          Button("关闭提示", systemImage: "xmark") { actionError = nil }
+            .labelStyle(.iconOnly).buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 22, padding: 0))
+            .help("关闭提示")
+        }
+      }
+      .font(.caption.weight(.medium))
+      .foregroundStyle(actionError == nil ? .white : .orange)
+      .padding(.horizontal, 10).padding(.vertical, 6)
+      .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
+      .padding(12)
+      .allowsHitTesting(actionError != nil)
+    }
+  }
+
   private var header: some View {
     HStack(spacing: 10) {
       Image(systemName: "film").foregroundStyle(LibraryStyle.muted).accessibilityHidden(true)
-      Text(item.title)
-        .font(.headline).lineLimit(1).truncationMode(.middle)
+      WorkbenchFittingText(item.title)
+        .font(.headline)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 10)
       if source != nil {
-        let current = LibraryVideo.timeLabel(playbackTime.seconds, precise: true)
-        let total = LibraryVideo.timeLabel(duration.seconds, precise: true)
+        let current = precision.label(playbackTime.seconds)
+        let total = precision.label(duration.seconds)
         Text("\(current) / \(total)").monospacedDigit()
           .font(.caption).foregroundStyle(LibraryStyle.muted)
+          .fixedSize()
           .accessibilityLabel("播放位置 \(current)，总时长 \(total)")
       }
     }
@@ -120,31 +273,70 @@ import UniformTypeIdentifiers
   }
 
   private var previewTransport: some View {
-    HStack(spacing: 10) {
-      Button(isPlaying ? "暂停" : "播放", systemImage: isPlaying ? "pause.fill" : "play.fill") {
-        if player.timeControlStatus == .paused { player.play() }
-        else { player.pause() }
-      }
-      .labelStyle(.iconOnly).buttonStyle(LibraryButtonStyle(emphasis: .quiet))
-      .disabled(frameStepTask != nil || isSeekingTimeline)
+    let action = VideoPlaybackAction(playing: isPlaying, position: playbackTime, duration: duration)
+    let locating = frameStepTask != nil || isSeekingTimeline
+    return HStack(spacing: 10) {
+      Button(action.title, systemImage: action.symbol, action: togglePlayback)
+        .labelStyle(.iconOnly).buttonStyle(LibraryButtonStyle(emphasis: .quiet, padding: 0))
+        .disabled(locating)
+        .help(locating ? "正在定位画面" : action.title)
       LibraryVideoTimeline(playbackFraction: playbackTime.seconds / duration.seconds,
-        duration: duration.seconds, preview: timelinePreview?.display, isEnabled: canScrubTimeline,
+        duration: duration.seconds, preview: timelinePreview?.display, precision: precision, isEnabled: canScrubTimeline,
         onHover: previewTimeline, onScrub: scrubTimeline, onScrubCancel: cancelTimelineScrub,
         onSeek: seekTimeline)
         .zIndex(1)
-      Button(isMuted ? "取消静音" : "静音",
-        systemImage: isMuted || volume == 0 ? "speaker.slash" : "speaker.wave.2") {
-        player.isMuted.toggle()
-        isMuted = player.isMuted
+      Button(volume.muteAction, systemImage: volume.symbol) {
+        volume.toggleMute()
+        volume.apply(to: player)
       }
-      .labelStyle(.iconOnly).buttonStyle(LibraryButtonStyle(emphasis: .quiet, padding: 3))
-      Slider(value: $volume, in: 0...1)
-        .controlSize(.small).frame(width: 62)
-        .accessibilityLabel("音量")
-        .onChange(of: volume) { _, value in player.volume = Float(value) }
+      .labelStyle(.iconOnly).buttonStyle(LibraryButtonStyle(emphasis: .quiet, padding: 0))
+      .help(volume.muteAction)
+      Slider(value: Binding(get: { volume.sliderValue }, set: { value in
+        volume.adjust(to: value)
+        volume.apply(to: player)
+      }), in: 0...1, onEditingChanged: { volume.editingChanged($0) })
+      .controlSize(.small).frame(width: 62, height: 24)
+      .contentShape(Rectangle())
+      .accessibilityLabel("音量").accessibilityValue(volume.percentage)
+      .onHover { hoveringVolume = $0 }
+      .overlay(alignment: .top) {
+        if hoveringVolume || volume.isAdjusting {
+          Text(volume.percentage).font(.caption.monospacedDigit()).foregroundStyle(.white)
+            .padding(.horizontal, 7).padding(.vertical, 4)
+            .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 6))
+            .offset(y: -32).allowsHitTesting(false).accessibilityHidden(true)
+        }
+      }
+      .onDisappear {
+        hoveringVolume = false
+        volume.editingChanged(false)
+      }
     }
     .padding(.horizontal, 18).frame(height: 38)
     .background(LibraryStyle.panel)
+  }
+
+  private func togglePlayback() {
+    guard frameStepTask == nil, !isSeekingTimeline else { return }
+    let action = VideoPlaybackAction(playing: player.timeControlStatus != .paused,
+      position: player.currentTime(), duration: duration)
+    switch action {
+    case .pause: player.pause()
+    case .play: player.play()
+    case .replay:
+      actionError = nil
+      frameNotice = nil
+      runTimelineSeek { seekID in
+        do {
+          try await VideoPlaybackAction.replay(player)
+          if timelineSeekID == seekID { playbackTime = player.currentTime() }
+        } catch is CancellationError {
+          return
+        } catch {
+          if !Task.isCancelled, timelineSeekID == seekID { actionError = "无法从头播放视频。" }
+        }
+      }
+    }
   }
 
   private func timelineTime(at fraction: Double) -> CMTime {
@@ -166,9 +358,9 @@ import UniformTypeIdentifiers
         let frame = try await LibraryVideo.timelinePreview(at: requestedTime, in: source)
         try Task.checkCancellation()
         guard hoverFraction == fraction else { return }
-        let display = LibraryVideoTimeline.Preview(image: frame.image,
-          timeLabel: LibraryVideo.timeLabel(frame.time.seconds, precise: true))
-        timelinePreview = (fraction, frame.time, display)
+        let display = LibraryVideoTimeline.Preview(fraction: fraction, image: frame.image,
+          timeLabel: precision.label(frame.time.seconds))
+        timelinePreview = (frame.time, display)
       } catch {
         // Leave the timestamp visible when a thumbnail isn't available at this point.
       }
@@ -211,7 +403,7 @@ import UniformTypeIdentifiers
   private func seekTimeline(_ fraction: Double) {
     guard canScrubTimeline, let source, let playerItem = player.currentItem else { return }
     let requestedTime = timelineTime(at: fraction)
-    let previewTime = timelinePreview.flatMap { $0.fraction == fraction ? $0.time : nil }
+    let previewTime = timelinePreview.flatMap { $0.display.fraction == fraction ? $0.time : nil }
     let unfinishedScrub = isScrubbingTimeline ? timelineSeekTask : nil
     if isScrubbingTimeline {
       pendingScrubTime = nil
@@ -271,11 +463,11 @@ import UniformTypeIdentifiers
 
   private var trimControls: some View {
     VStack(spacing: 8) {
-      trimRow("起点", value: start, mark: "设为起点", isStart: true)
-      trimRow("终点", value: end, mark: "设为终点", isStart: false)
+      trimRow("起点", value: trim.start, mark: "设为起点", isStart: true)
+      trimRow("终点", value: trim.end, mark: "设为终点", isStart: false)
     }
     .padding(.horizontal, 18).padding(.vertical, 13)
-    .disabled(isSaving)
+    .disabled(isSaving || !trim.canTrim)
   }
 
   private func trimRow(_ label: String, value: Double, mark: String, isStart: Bool) -> some View {
@@ -284,25 +476,30 @@ import UniformTypeIdentifiers
       Slider(value: Binding(get: { value }, set: { setBoundary($0, isStart: isStart, seek: true) }),
         in: 0...duration.seconds)
         .accessibilityLabel(label)
-        .accessibilityValue(LibraryVideo.timeLabel(value, precise: true))
-      Text(LibraryVideo.timeLabel(value, precise: true))
+        .accessibilityValue(precision.label(value))
+        .help(trim.lengthIssue ?? "拖动调整裁剪\(label)")
+      Text(precision.label(value))
         .font(.caption.monospacedDigit()).frame(minWidth: 65, alignment: .trailing)
         .accessibilityHidden(true)
       Button(mark) {
         setBoundary(player.currentTime().seconds, isStart: isStart, seek: false)
       }
       .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24))
-      .help("使用当前播放位置")
+      .help(trim.lengthIssue ?? "将当前播放位置设为裁剪\(label)")
     }
   }
 
   private var footer: some View {
     HStack(spacing: 9) {
       if editing, source != nil {
+        Button("返回预览", systemImage: "chevron.left", action: returnToPreview)
+          .buttonStyle(LibraryButtonStyle(emphasis: .quiet))
+          .disabled(isSaving)
+          .help("返回逐帧预览，保留本次裁剪起止点")
         Button("播放选段", systemImage: "play.fill", action: playSelection)
           .buttonStyle(LibraryButtonStyle())
           .disabled(isSaving)
-        Text("选段 \(LibraryVideo.timeLabel(end - start, precise: true))")
+        Text("选段 \(precision.label(trim.end - trim.start))")
           .font(.caption.monospacedDigit()).foregroundStyle(LibraryStyle.muted)
       } else if source != nil {
         frameStepControls
@@ -312,17 +509,20 @@ import UniformTypeIdentifiers
       if isSaving {
         ProgressView().controlSize(.small).accessibilityLabel("正在导出")
         Button("取消导出") { exportTask?.cancel() }
+          .buttonStyle(LibraryButtonStyle())
           .keyboardShortcut(.cancelAction)
       } else {
-        Button("关闭", action: dismiss).keyboardShortcut(.cancelAction)
+        Button("关闭", action: dismiss).buttonStyle(LibraryButtonStyle()).keyboardShortcut(.cancelAction)
         if editing, source != nil {
           Button("另存片段", action: export)
             .buttonStyle(LibraryButtonStyle(emphasis: .primary))
-            .disabled(!canSave)
+            .disabled(saveIssue != nil)
+            .help(saveIssue ?? "将选段另存为 MP4，保留原视频")
         } else if source != nil {
           Button("裁剪…", systemImage: "scissors") { editing = true }
             .buttonStyle(LibraryButtonStyle())
-            .disabled(frameTask != nil || frameStepTask != nil || isSeekingTimeline)
+            .disabled(frameIssue != nil)
+            .help(frameIssue ?? "调整片段的起点和终点")
         }
       }
     }
@@ -331,12 +531,24 @@ import UniformTypeIdentifiers
 
   private var frameStepControls: some View {
     HStack(spacing: 3) {
-      Button("上一帧", systemImage: "backward.end") { stepFrame(-1) }
-        .buttonStyle(LibraryButtonStyle()).help("上一帧 · 暂停时按左方向键")
-      Button("下一帧", systemImage: "forward.end") { stepFrame(1) }
-        .buttonStyle(LibraryButtonStyle()).help("下一帧 · 暂停时按右方向键")
+      frameStepButton(-1)
+      frameStepButton(1)
     }
-    .disabled(!canStepFrame)
+  }
+
+  private func frameStepButton(_ direction: Int) -> some View {
+    let previous = direction < 0
+    let title = previous ? "上一帧" : "下一帧"
+    let atBoundary = !isPlaying && frameStepTask == nil
+      && frameEdges?.boundary(at: playbackTime, direction: direction) == true
+    let hint = isPlaying ? "暂停并跳到" + title : title + (previous ? " · ←" : " · →")
+    let help = atBoundary ? (previous ? "已是第一帧" : "已是最后一帧") : hint
+    return Button(title, systemImage: previous ? "backward.end" : "forward.end") {
+      stepFrame(direction)
+    }
+    .buttonStyle(LibraryButtonStyle())
+    .help(canStepFrame ? help : frameIssue ?? help)
+    .disabled(!canStepFrame || atBoundary)
   }
 
   private func stepWhilePaused(_ count: Int) -> Bool {
@@ -347,6 +559,9 @@ import UniformTypeIdentifiers
 
   private func stepFrame(_ count: Int) {
     guard canStepFrame, let source, let playerItem = player.currentItem else { return }
+    // Don't reject a quick reversal while a previous step is still in flight.
+    if frameStepTask == nil, player.timeControlStatus == .paused,
+      frameEdges?.boundary(at: player.currentTime(), direction: count) == true { return }
     player.pause()
     pendingFrameSteps.append(count)
     guard frameStepTask == nil else { return }
@@ -390,17 +605,18 @@ import UniformTypeIdentifiers
     HStack(spacing: 7) {
       Button("拷贝当前帧", systemImage: "document.on.document") { captureFrame(.clipboard) }
         .buttonStyle(LibraryButtonStyle())
+        .help(frameIssue ?? "将当前帧作为图片拷贝到剪贴板")
       HStack(spacing: 1) {
         Button("保存当前帧", systemImage: "square.and.arrow.down") { captureFrame(.library) }
           .buttonStyle(LibraryButtonStyle()).disabled(!model.mayWrite)
-          .help("保存为灵感库图片")
+          .help(frameIssue ?? writeIssue ?? "将当前帧保存到灵感库")
         Menu {
           Button("另存为 PNG…") { captureFrame(.file) }
         } label: {
           Image(systemName: "chevron.down").frame(width: 20)
         }
         .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-        .help("更多保存方式").accessibilityLabel("更多保存方式")
+        .help(frameIssue ?? "另存当前帧为 PNG 文件").accessibilityLabel("更多保存方式")
       }
       if frameTask != nil {
         ProgressView().controlSize(.small).accessibilityLabel("正在提取当前帧")
@@ -414,7 +630,7 @@ import UniformTypeIdentifiers
   private func captureFrame(_ destination: FrameDestination) {
     guard canCaptureFrame, let source else { return }
     let time = player.currentTime()
-    guard time.seconds.isFinite, let version = ThumbnailFileVersion.read(file) else {
+    guard time.seconds.isFinite, let version = ThumbnailFileVersion.read(file, for: .videos) else {
       actionError = "无法读取当前帧。"
       return
     }
@@ -423,31 +639,32 @@ import UniformTypeIdentifiers
     frameTask = Task { @MainActor in
       defer { frameTask = nil }
       do {
-        let png = try await LibraryVideo.framePNG(at: time, in: source)
+        let frame = try await LibraryVideo.captureFrame(at: time, in: source)
         try Task.checkCancellation()
         guard let current = model.items.first(where: { $0.id == item.id }),
-          model.url(for: current) == file, ThumbnailFileVersion.read(file) == version
+          model.url(for: current) == file, version.matches(file)
         else { throw LibraryVideoError.missingSource }
 
         switch destination {
         case .clipboard:
-          guard ClipboardWriter.write(png, for: .png) else { throw CocoaError(.fileWriteUnknown) }
-          frameNotice = "已拷贝当前帧"
+          guard ClipboardWriter.write(frame.png, for: .png) else { throw CocoaError(.fileWriteUnknown) }
+          frameNotice = "已拷贝当前帧 · \(frame.timestamp)"
         case .library:
           let folder = try LibraryVideo.temporaryFolder()
           defer { try? FileManager.default.removeItem(at: folder) }
           let output = folder.appendingPathComponent("Frame.png")
-          try png.write(to: output, options: .atomic)
-          guard let result = model.saveImportedFile(output, title: frameName(at: time),
+          try frame.png.write(to: output, options: .atomic)
+          guard let result = model.saveImportedFile(output, title: frame.fileName(for: current.title),
             revealShelf: false, sourceURL: current.sourceURL, editedCopy: true)
           else {
             actionError = model.error ?? "无法保存当前帧。"
             model.error = nil
             return
           }
-          frameNotice = result.wasDuplicate ? "当前帧已在灵感库中" : "当前帧已保存到灵感库"
+          let message = result.wasDuplicate ? "当前帧已在灵感库中" : "当前帧已保存到灵感库"
+          frameNotice = message + " · " + frame.timestamp
         case .file:
-          try exportFrame(png, name: frameName(at: time))
+          try exportFrame(frame, videoTitle: current.title)
         }
       } catch {
         if !Task.isCancelled { actionError = error.localizedDescription }
@@ -455,17 +672,7 @@ import UniformTypeIdentifiers
     }
   }
 
-  private func frameName(at time: CMTime) -> String {
-    let title = (item.title as NSString).deletingPathExtension
-    let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
-    let cleanTitle = title.components(separatedBy: invalid).joined(separator: " ")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    let stamp = LibraryVideo.timeLabel(min(time.seconds, duration.seconds), precise: true)
-      .replacingOccurrences(of: ":", with: "-")
-    return "\(cleanTitle.isEmpty ? "视频" : String(cleanTitle.prefix(120))) - 帧 \(stamp).png"
-  }
-
-  private func exportFrame(_ png: Data, name: String) throws {
+  private func exportFrame(_ frame: LibraryVideo.CapturedFrame, videoTitle: String) throws {
     let wasPresenting = model.presentingDialog
     model.presentingDialog = true
     defer { model.presentingDialog = wasPresenting }
@@ -473,20 +680,21 @@ import UniformTypeIdentifiers
     WorkbenchAppearance.apply(to: panel)
     panel.title = "另存当前帧"
     panel.allowedContentTypes = [.png]
-    panel.nameFieldStringValue = name
+    panel.nameFieldStringValue = frame.fileName(for: videoTitle)
     guard panel.runModal() == .OK, let destination = panel.url else { return }
     try Task.checkCancellation()
-    try png.write(to: destination, options: .atomic)
-    frameNotice = "已另存当前帧"
+    try frame.png.write(to: destination, options: .atomic)
+    frameNotice = "已另存当前帧 · \(frame.timestamp)"
   }
 
   private func load() async {
     do {
       let asset = AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
       let loadedDuration = try await LibraryVideo.loadDuration(of: asset)
+      let loadedPrecision = await LibraryVideo.framePrecision(in: asset)
       try Task.checkCancellation()
-      duration = loadedDuration
-      end = loadedDuration.seconds
+      precision = loadedPrecision
+      trim = VideoTrimSelection(duration: loadedDuration)
       player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
       timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10),
         queue: .main) { time in
@@ -495,22 +703,16 @@ import UniformTypeIdentifiers
         }
       }
       source = asset
+      let edges = try? await LibraryVideo.frameEdges(in: asset)
+      if !Task.isCancelled, source === asset { frameEdges = edges }
     } catch {
       if !Task.isCancelled { loadError = LibraryVideoError.unplayable.localizedDescription }
     }
   }
 
   private func setBoundary(_ value: Double, isStart: Bool, seek: Bool) {
-    guard value.isFinite else { return }
-    let minimum = min(0.1, duration.seconds)
-    let position: Double
-    if isStart {
-      start = max(0, min(value, end - minimum))
-      position = start
-    } else {
-      end = min(duration.seconds, max(value, start + minimum))
-      position = end
-    }
+    guard let position = trim.setBoundary(value, isStart: isStart) else { return }
+    actionError = nil
     player.pause()
     player.currentItem?.forwardPlaybackEndTime = .invalid
     if seek {
@@ -519,9 +721,16 @@ import UniformTypeIdentifiers
     }
   }
 
+  private func returnToPreview() {
+    player.pause()
+    player.currentItem?.forwardPlaybackEndTime = .invalid
+    if player.currentTime().isNumeric { playbackTime = player.currentTime() }
+    volume.sync(from: player)
+    editing = false
+  }
+
   private func playSelection() {
-    guard let range = try? LibraryVideo.trimRange(start: start, end: end, duration: duration)
-    else { return }
+    guard let range = try? trim.range() else { return }
     player.pause()
     player.currentItem?.forwardPlaybackEndTime = range.end
     let player = player
@@ -534,7 +743,7 @@ import UniformTypeIdentifiers
   }
 
   private func export() {
-    guard canSave, let source else { return }
+    guard !isSaving, saveIssue == nil, let source else { return }
     player.pause()
     player.currentItem?.forwardPlaybackEndTime = .invalid
     actionError = nil
@@ -542,7 +751,7 @@ import UniformTypeIdentifiers
     exportTask = Task { @MainActor in
       defer { exportTask = nil }
       do {
-        let range = try LibraryVideo.trimRange(start: start, end: end, duration: duration)
+        let range = try trim.range()
         let folder = try LibraryVideo.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let output = folder.appendingPathComponent("Clip.mp4")

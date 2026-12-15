@@ -23,6 +23,44 @@ private final class TestPromiseWriter: NSObject, NSFilePromiseProviderDelegate, 
 }
 
 final class PromisedFileImportTests: XCTestCase {
+  @MainActor func testCancellingUnfinishedDropsKeepsSavedImagesAndIgnoresLateCallbacks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let stage = root.appendingPathComponent("stage")
+    try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+    let model = WorkbenchModel(root: root.appendingPathComponent("state"))
+    let batch = PromisedFileBatch(folder: stage, model: model, generation: model.beginImports(count: 2),
+      expected: 2)
+    let first = stage.appendingPathComponent("first.png")
+    try TestRaster.writePNG(to: first)
+    let original = try Data(contentsOf: first)
+    batch.receive(first, failed: false)
+    let saved = try XCTUnwrap(model.items.first)
+    XCTAssertEqual(model.pendingImports, 1)
+    XCTAssertEqual(model.imageSaveReceipt?.itemID, saved.id)
+    XCTAssertNil(model.shelfNotice)
+    model.cancelPendingImports()
+    XCTAssertEqual(model.pendingImports, 0)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: saved))), original)
+
+    let nextStage = root.appendingPathComponent("next")
+    try FileManager.default.createDirectory(at: nextStage, withIntermediateDirectories: true)
+    let next = PromisedFileBatch(folder: nextStage, model: model, generation: model.beginImports(count: 1),
+      expected: 1)
+    batch.receive(stage.appendingPathComponent("late.png"), failed: true)
+    XCTAssertEqual(model.pendingImports, 1)
+    XCTAssertEqual(model.items, [saved])
+    XCTAssertNil(model.error)
+    let other = nextStage.appendingPathComponent("sample.txt")
+    try Data("example".utf8).write(to: other)
+    next.receive(other, failed: false)
+    XCTAssertEqual(model.pendingImports, 0)
+    XCTAssertEqual(model.items.count, 2)
+    XCTAssertNil(model.imageSaveReceipt)
+    XCTAssertEqual(model.shelfNotice, "文件已导入。")
+  }
+
   @MainActor func testMultipleCallbacksKeepStageUntilAllFilesAndIgnoreDuplicates() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

@@ -13,9 +13,14 @@ extension WorkbenchModel {
       }
   }
   func refreshPins() {
-    let names = Dictionary(uniqueKeysWithValues: (store?.items ?? []).map { ($0.id, $0.title) })
-    let formal = (pinsStore?.items ?? []).map { pin in
-      names[pin.id].map { PinnedImage(id: pin.id, title: $0) } ?? pin
+    let archived = Set(store?.deletedItems.map(\.id) ?? [])
+    if mayWrite, let pinsStore {
+      for pin in pinsStore.items where archived.contains(pin.id) {
+        try? pinsStore.remove(pin.id)
+      }
+    }
+    let formal = (pinsStore?.items ?? []).filter { !archived.contains($0.id) }.map { pin in
+      store?.item(withID: pin.id).map { PinnedImage(id: pin.id, title: $0.title) } ?? pin
     }
     let pending = clipboardIntents.compactMap { intent -> PinnedImage? in
       if let promoted = store?.items.first(where: { $0.recoveryID == intent.clipboardID }),
@@ -33,7 +38,18 @@ extension WorkbenchModel {
   func refreshClipboard() {
     clipboardItems = clipboardLibrary?.shelf.items ?? []
     clipboardIntents = clipboardLibrary?.intents ?? []
+    clipboardAttempted.formIntersection(clipboardIntents.map(\.id))
     refreshPins()
+  }
+  // A failed journal write can leave the persisted phase at pending after the countdown expired.
+  func clipboardNeedsRetry(_ intent: ClipboardPinIntent) -> Bool {
+    intent.phase == .committing || clipboardAttempted.contains(intent.id)
+  }
+  var latestClipboardCountdown: ClipboardPinIntent? {
+    clipboardIntents.last { !clipboardNeedsRetry($0) }
+  }
+  var clipboardRetryCount: Int {
+    clipboardIntents.filter { clipboardNeedsRetry($0) }.count
   }
   func pinTargetID(_ item: ShelfItem) -> UUID {
     if clipboardItems.contains(item),
@@ -72,7 +88,7 @@ extension WorkbenchModel {
       {
         clipboardNotice = "图片已固定。"
       } else {
-        guard pinnedImages.count < 24 || isPendingClipboardPin(item.id) else {
+        guard !pinBarFull || isPendingClipboardPin(item.id) else {
           clipboardNotice = "图片已保存。图钉栏已满。"
           selectedTab = 4
           return true
@@ -99,7 +115,7 @@ extension WorkbenchModel {
       return true
     }
     do {
-      guard pinnedImages.count < 24 || isPendingClipboardPin(item.id) else {
+      guard !pinBarFull || isPendingClipboardPin(item.id) else {
         throw PinnedImageError.limit
       }
       _ = try library.beginPin(item, now: now)
@@ -116,9 +132,10 @@ extension WorkbenchModel {
   func cancelClipboardPin(_ id: UUID) {
     do {
       guard let intent = clipboardIntents.first(where: { $0.id == id }) else { return }
-      let committing = intent.phase == .committing
-      try clipboardLibrary?.cancel(id, includingCommitting: true)
-      clipboardNotice = committing ? "已结束重试。" : "已取消固定。"
+      let retry = clipboardNeedsRetry(intent)
+      guard mayWrite, let clipboardLibrary else { throw CocoaError(.fileWriteNoPermission) }
+      try clipboardLibrary.cancel(id, includingCommitting: true)
+      clipboardNotice = retry ? "已结束重试。" : "已取消固定。"
       refreshClipboard()
     } catch { clipboardNotice = "无法取消固定。请重试。" }
   }
@@ -133,23 +150,26 @@ extension WorkbenchModel {
       clipboardNotice = "记录已删除。"
     } catch { clipboardNotice = "未删除记录：" + error.localizedDescription }
   }
-  func copyClipboardItem(_ item: ShelfItem) {
-    guard clipboardItems.contains(item) else { return }
-    if let text = item.text {
-      ClipboardWriter.write(text)
+  @discardableResult func copyClipboardItem(_ item: ShelfItem, to board: NSPasteboard = .general) -> Bool {
+    guard clipboardItems.contains(item) else { return false }
+    if let text = item.text { return ClipboardWriter.write(text, to: board) }
+    return copyImage(item, to: board, showNotice: false)
+  }
+  func retryClipboardPromotions(only id: UUID? = nil) {
+    guard mayWrite, clipboardPauseReasons.isEmpty else { return }
+    if let id {
+      guard clipboardIntents.contains(where: { $0.id == id && clipboardNeedsRetry($0) }) else { return }
+      clipboardAttempted.remove(id)
     } else {
-      copyImage(item)
+      clipboardAttempted.removeAll()
     }
+    tickClipboard(now: Date(), only: id)
   }
-  func retryClipboardPromotions() {
-    clipboardAttempted.removeAll()
-    tickClipboard(now: Date())
-  }
-  func tickClipboard(now: Date) {
+  func tickClipboard(now: Date, only id: UUID? = nil) {
     guard mayWrite, clipboardPauseReasons.isEmpty, let library = clipboardLibrary else { return }
-    if !clipboardIntents.isEmpty { clipboardNow = now }
+    if latestClipboardCountdown != nil { clipboardNow = now }
     for value in library.intents where value.phase == .committing || value.deadline <= now {
-      guard !clipboardAttempted.contains(value.id) else { continue }
+      guard id == nil || id == value.id, !clipboardAttempted.contains(value.id) else { continue }
       clipboardAttempted.insert(value.id)
       do {
         let intent = try library.beginCommit(value.id, now: now)
@@ -180,7 +200,8 @@ extension WorkbenchModel {
         try library.finishCommit(intent.id)
         clipboardNotice = "图片已入库。"
       } catch {
-        clipboardNotice = "图片未能入库。"
+        // The affected row offers retry without implying that the clipboard copy was lost.
+        clipboardNotice = nil
       }
       refreshClipboard()
     }
@@ -194,10 +215,10 @@ extension WorkbenchModel {
     if !paused, clipboardPauseReasons.isEmpty {
       do {
         let now = Date()
-        try clipboardLibrary?.rearmPending(now: now)
+        try clipboardLibrary?.rearmPending(now: now, excluding: clipboardAttempted)
         clipboardNow = now
         refreshClipboard()
-        if clipboardIntents.contains(where: { $0.phase == .pending }) { requestPinStrip() }
+        if latestClipboardCountdown != nil { requestPinStrip() }
       } catch { clipboardNotice = "无法恢复入库倒计时。" }
     }
   }
@@ -242,10 +263,10 @@ extension WorkbenchModel {
     do {
       if mayWrite {
         let now = Date()
-        try clipboardLibrary?.rearmPending(now: now)
+        try clipboardLibrary?.rearmPending(now: now, excluding: clipboardAttempted)
         clipboardNow = now
         refreshClipboard()
-        if clipboardIntents.contains(where: { $0.phase == .pending }) { requestPinStrip() }
+        if latestClipboardCountdown != nil { requestPinStrip() }
       }
     } catch { clipboardNotice = "无法恢复剪贴板固定记录。" }
     clipboardServiceTask = Task { @MainActor [weak self] in

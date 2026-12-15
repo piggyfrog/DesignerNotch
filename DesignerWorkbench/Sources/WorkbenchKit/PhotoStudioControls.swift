@@ -1,5 +1,54 @@
 import SwiftUI
 
+enum PhotoAdjustmentValue {
+  static func snapped(_ amount: Double, step: Double, range: ClosedRange<Double>) -> Double {
+    let rounded = (amount / step).rounded() * step
+    return rounded == 0 ? 0 : min(range.upperBound, max(range.lowerBound, rounded))
+  }
+
+  static func label(_ value: Double, signed: Bool = true, precision: Int = 0, unit: String = "") -> String {
+    let normalized = value == 0 ? 0.0 : value
+    let number = normalized.formatted(.number.precision(.fractionLength(precision)))
+    return (signed && normalized > 0 ? "+" : "") + number + unit
+  }
+
+  static func swatchHelp(_ color: PhotoColorBand, adjustment: PhotoColorAdjustment?) -> String {
+    guard let adjustment else { return color.rawValue }
+    let values = [("色相", adjustment.hue), ("饱和度", adjustment.saturation), ("明亮度", adjustment.luminance)]
+    let changed = values.compactMap { name, amount in amount == 0 ? nil : "\(name) \(label(amount))" }
+    return ([color.rawValue] + changed).joined(separator: " · ")
+  }
+}
+
+struct PhotoAdjustmentReadout: View {
+  let title: String
+  let display: String
+  let changed: Bool
+  let reset: () -> Void
+  @State private var hovered = false
+  @Environment(\.isEnabled) private var enabled
+
+  var body: some View {
+    let active = hovered && enabled && changed
+    let label = Text(display)
+      .font(.caption.monospacedDigit())
+      .foregroundStyle(changed ? LibraryStyle.accent : LibraryStyle.muted)
+      .lineLimit(1).minimumScaleFactor(0.8)
+      .frame(width: 54, height: 23, alignment: .trailing)
+      .background(active ? LibraryStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 5))
+      .accessibilityHidden(true)
+    if changed && enabled {
+      label.contentShape(Rectangle())
+        .onTapGesture(count: 2, perform: reset)
+        .onHover { hovered = $0 }
+        .onDisappear { hovered = false }
+        .help("双击重置\(title)")
+    } else {
+      label
+    }
+  }
+}
+
 struct PhotoStudioControls: View {
   @Binding var edits: PhotoStudioEdits
   let onEditingChanged: (Bool) -> Void
@@ -146,7 +195,7 @@ struct PhotoStudioControls: View {
         }
         .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 26, padding: 0))
         .accessibilityLabel("重置\(section.rawValue)")
-        .help("重置\(section.rawValue)")
+        .help(edited ? "重置\(section.rawValue)" : "\(section.rawValue)未调整")
         .disabled(!edited)
       }
 
@@ -173,11 +222,10 @@ struct PhotoStudioControls: View {
     step: Double = 1, unit: String = ""
   ) -> some View {
     let current = value.wrappedValue
-    let formatted = current.formatted(.number.precision(.fractionLength(step < 1 ? 2 : 0)))
-    let display = (current > 0 && range.lowerBound < 0 ? "+" : "") + formatted + unit
+    let display = PhotoAdjustmentValue.label(current, signed: range.lowerBound < 0,
+      precision: step < 1 ? 2 : 0, unit: unit)
     let snapped = Binding(get: { value.wrappedValue }, set: { amount in
-      let rounded = (amount / step).rounded() * step
-      value.wrappedValue = min(range.upperBound, max(range.lowerBound, rounded))
+      value.wrappedValue = PhotoAdjustmentValue.snapped(amount, step: step, range: range)
     })
     return HStack(spacing: 8) {
       Text(title).font(.caption).foregroundStyle(LibraryStyle.text)
@@ -194,17 +242,12 @@ struct PhotoStudioControls: View {
           @unknown default: break
           }
         }
-      Text(display)
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(current == 0 ? LibraryStyle.muted : LibraryStyle.accent)
-        .lineLimit(1).minimumScaleFactor(0.8)
-        .frame(width: 54, alignment: .trailing)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
+        .accessibilityAction(named: Text("重置\(title)")) {
           if current != 0 { change { value.wrappedValue = 0 } }
         }
-        .help("双击数值可重置\(title)")
-        .accessibilityHidden(true)
+      PhotoAdjustmentReadout(title: title, display: display, changed: current != 0) {
+        change { value.wrappedValue = 0 }
+      }
     }
     .frame(minHeight: 25)
   }
@@ -230,8 +273,8 @@ struct PhotoStudioControls: View {
               .frame(maxWidth: .infinity, minHeight: 28)
               .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
-          .help(color.rawValue)
+          .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 0, cornerRadius: 6))
+          .help(PhotoAdjustmentValue.swatchHelp(color, adjustment: edits.colorMixer[color]))
           .accessibilityLabel(color.rawValue)
           .accessibilityAddTraits(color == band ? .isSelected : [])
         }
@@ -245,7 +288,7 @@ struct PhotoStudioControls: View {
         }
         .labelStyle(.iconOnly)
         .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 23, padding: 0))
-        .help("重置\(band.rawValue)")
+        .help(edits.colorMixer[band] == nil ? "\(band.rawValue)未调整" : "重置\(band.rawValue)")
         .disabled(edits.colorMixer[band] == nil)
       }
       VStack(spacing: 2) {

@@ -80,6 +80,52 @@ final class IslandVisualStateTests: XCTestCase {
     XCTAssertFalse(lyrics.bodyContains(hiddenStrip))
   }
 
+  func testStripActionsAndRecentColorsExcludeTransparentCornersOnEitherScreen() {
+    for width: CGFloat in [480, 1512] {
+      let screen = CGRect(x: -width, y: -105, width: width, height: 900)
+      let layout = NotchLayout(screen: screen, visible: screen.insetBy(dx: 0, dy: 32),
+        safeTop: 32, hardwareWidth: 185)
+      let actions = layout.stripActionFrames(pinnedCount: 12, belowLyrics: true)
+      let panels: [(IslandAccessoryShape, CGRect)] = [
+        (.stripActions, actions.left.offsetBy(dx: 2.5, dy: 0)),
+        (.stripActions, actions.right.offsetBy(dx: -2.5, dy: 0)),
+        (.colorHistory, layout.colorHistoryFrame(count: 1)),
+        (.colorHistory, layout.colorHistoryFrame(count: 5)),
+      ]
+      for (shape, frame) in panels {
+        for x in [frame.minX + 1, frame.maxX - 1] {
+          XCTAssertTrue(shape.contains(CGPoint(x: x, y: frame.midY), in: frame))
+          for y in [frame.minY + 1, frame.maxY - 1] {
+            XCTAssertFalse(shape.contains(CGPoint(x: x, y: y), in: frame))
+            XCTAssertTrue(shape.contains(CGPoint(x: frame.midX, y: y), in: frame))
+          }
+        }
+        XCTAssertFalse(shape.contains(CGPoint(x: frame.midX, y: frame.minY - 1), in: frame))
+      }
+    }
+  }
+
+  func testBodyCornersFollowTheOutlineWhileSwitchingBetweenStripAndWorkbench() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    var layout = NotchLayout(screen: screen, visible: screen.insetBy(dx: 0, dy: 32),
+      safeTop: 32, hardwareWidth: 185)
+    let strip = IslandVisualState(layout: layout, presentation: .pinnedStrip,
+      pinnedCount: 12, toolbarShown: true, actionsShown: true)
+    layout.expandedPinStrip = true
+    layout.toolbarExpanded = true
+    let workbench = IslandVisualState(layout: layout, presentation: .expanded,
+      pinnedCount: 12, toolbarShown: true, actionsShown: false)
+    for progress: CGFloat in [0, 0.25, 0.5, 0.75, 1] {
+      let state = strip.interpolated(to: workbench, progress: progress)
+      let body = state.bodyCanvas
+      for x in [body.minX + 1, body.maxX - 1] {
+        XCTAssertFalse(state.bodyContains(CGPoint(x: x, y: body.minY + 1)))
+        XCTAssertTrue(state.bodyContains(CGPoint(x: x, y: body.midY)))
+      }
+      XCTAssertTrue(state.bodyContains(CGPoint(x: body.midX, y: body.minY + 1)))
+    }
+  }
+
   func testHoverRetractionMatchesTheCorrespondingOpenDuration() {
     let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
     let layout = NotchLayout(screen: screen, visible: screen.insetBy(dx: 0, dy: 32),

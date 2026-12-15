@@ -2,6 +2,54 @@ import AppKit
 import IslandCore
 import SwiftUI
 
+enum LibraryMediaIssue: Equatable {
+  case unreadable
+  case tooLarge(ShelfGalleryCategory)
+
+  static func check(_ file: URL?, kind: ShelfGalleryCategory) -> Self? {
+    guard kind.supportsTags || kind == .files else { return nil }
+    guard let file, let bytes = try? LocalStateIO.regularFileSize(file),
+      FileManager.default.isReadableFile(atPath: file.path) else { return .unreadable }
+    // Empty documents are valid. Only images and movies have preview size limits.
+    guard kind.supportsTags else { return nil }
+    guard bytes > 0 else { return .unreadable }
+    return bytes > ThumbnailFileVersion.byteLimit(for: kind) ? .tooLarge(kind) : nil
+  }
+
+  var help: String {
+    switch self {
+    case .unreadable: return "无法读取素材文件"
+    case .tooLarge(let kind):
+      let bytes = Int64(ThumbnailFileVersion.byteLimit(for: kind))
+      return "\(kind.title)超过 \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
+    }
+  }
+}
+
+enum LibraryRegenerationState: Equatable {
+  case ready, generating, busy, fileIssue(LibraryMediaIssue), cannotSave, unavailable
+
+  @MainActor init(prompts: ImagePromptCoordinator, id: UUID, issue: LibraryMediaIssue?) {
+    if prompts.isRegeneratingAsset(id) { self = .generating }
+    else if let issue { self = .fileIssue(issue) }
+    else if !prompts.mayEditTags { self = .cannotSave }
+    else if prompts.isBusy { self = .busy }
+    else if !prompts.available || !prompts.installed { self = .unavailable }
+    else { self = .ready }
+  }
+
+  var help: String {
+    switch self {
+    case .ready: "重新生成并替换名称、标签和描述"
+    case .generating: "正在生成名称、标签和描述"
+    case .busy: "本地模型正在处理其他任务"
+    case .fileIssue(let issue): issue.help
+    case .cannotSave: "当前无法保存素材信息"
+    case .unavailable: "本地模型暂不可用"
+    }
+  }
+}
+
 @MainActor struct InspirationLibraryInspector: View {
   let item: ShelfItem
   @ObservedObject var model: WorkbenchModel
@@ -17,43 +65,23 @@ import SwiftUI
     let file = model.url(for: item)
     let kind = ShelfGalleryCategory.kind(of: item)
     let isImage = kind == .images
+    let issue = LibraryMediaIssue.check(file, kind: kind)
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
-        if isImage || kind == .videos {
-          Button(action: preview) {
-            Group {
-              if isImage { GalleryThumbnail(file: file, revision: model.assetRevision) }
-              else { LibraryVideoPoster(file: file, revision: model.assetRevision) }
-            }
-            .frame(height: 166).frame(maxWidth: .infinity)
-              .background(LibraryStyle.well)
-              .overlay(alignment: .bottomTrailing) {
-                if isImage && file != nil {
-                  Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 24, height: 24)
-                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
-                    .padding(8)
-                    .accessibilityHidden(true)
-                }
-              }
-              .clipShape(RoundedRectangle(cornerRadius: LibraryStyle.cardCorner))
-              .overlay(RoundedRectangle(cornerRadius: LibraryStyle.cardCorner).strokeBorder(LibraryStyle.stroke)
-                .allowsHitTesting(false))
-              .contentShape(RoundedRectangle(cornerRadius: LibraryStyle.cardCorner))
-          }
-          .buttonStyle(.plain).disabled(file == nil)
-          .accessibilityLabel(isImage ? "预览图片" : "预览视频").help(isImage ? "预览图片" : "预览视频")
+        if kind.supportsTags {
+          LibraryInspectorPreview(file: file, revision: model.assetRevision, isImage: isImage,
+            issue: issue, preview: preview)
         }
 
         VStack(alignment: .leading, spacing: 10) {
-          Text(item.title)
+          WorkbenchFittingText(item.title, lines: 3)
             .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(LibraryStyle.text).lineLimit(3).textSelection(.enabled)
+            .foregroundStyle(LibraryStyle.text).textSelection(.enabled)
             .accessibilityAddTraits(.isHeader)
-          if let file {
-            fileActions(file, kind: kind)
+          if kind == .files, let issue {
+            Text(issue.help).font(.caption).foregroundStyle(LibraryStyle.muted)
+          } else if let file {
+            fileActions(file, kind: kind, issue: issue)
           } else if let text = item.text, text != item.title {
             Text(text).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           }
@@ -66,16 +94,7 @@ import SwiftUI
           if let origin = item.imageOrigin { property("来源", value: origin.title) }
           if let source = item.sourceURL {
             LabeledContent("来源网址") {
-              Button {
-                model.open(source)
-              } label: {
-                HStack(spacing: 4) {
-                  Text(source.host ?? "打开来源").lineLimit(1).truncationMode(.middle)
-                  Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
-                }
-              }
-              .buttonStyle(.plain).foregroundStyle(LibraryStyle.accent)
-              .help(source.absoluteString)
+              LibrarySourceLink(source: source, open: model.open)
             }
             .font(.caption).foregroundStyle(LibraryStyle.muted)
           }
@@ -85,17 +104,15 @@ import SwiftUI
         }
 
         if kind.supportsTags {
-          let canReadVideo = !isImage && file.map { FileManager.default.isReadableFile(atPath: $0.path) } == true
           LibraryStyle.divider
-          let canRegenerate = isImage ? model.canPin(item) : canReadVideo
           if prompts.installed {
-            regenerateAssetInfo(isImage: isImage, canRegenerate: canRegenerate)
-          } else if canRegenerate && !prompts.showsModelInstallation {
+            regenerateAssetInfo(isImage: isImage, issue: issue)
+          } else if issue == nil && !prompts.showsModelInstallation {
             PromptModelInstallationView(coordinator: prompts)
           }
-          assetTags(canEdit: isImage ? model.canPin(item) : file != nil)
+          assetTags(canEdit: file != nil)
           LibraryStyle.divider
-          assetDescription(isImage: isImage)
+          assetDescription(isImage: isImage, issue: issue)
         }
       }
       .padding(14)
@@ -104,41 +121,51 @@ import SwiftUI
     .background(LibraryStyle.panel)
     .task(id: ThumbnailRequest(file: file, revision: model.assetRevision)) {
       metadata = nil
-      if isImage, let file {
+      if isImage, issue == nil, let file {
         let result = await ThumbnailPipeline.shared.metadata(file)
         if !Task.isCancelled { metadata = result }
       }
     }
   }
 
-  private func fileActions(_ file: URL, kind: ShelfGalleryCategory) -> some View {
+  private func fileActions(_ file: URL, kind: ShelfGalleryCategory, issue: LibraryMediaIssue?) -> some View {
     VStack(spacing: 4) {
       primaryFileAction(file, kind: kind)
+        .disabled(issue != nil)
+        .help(issue?.help ?? (kind == .images ? "裁切和调整图片" : kind == .videos ? "设置片段起止时间" : "用默认应用打开"))
       HStack(spacing: 4) {
         if kind == .images {
           let pinned = model.isPinned(item.id)
+          let pinIssue = model.pinActionUnavailableReason(for: item.id, imageIssue: issue?.help)
           Button(pinned ? "取消固定" : "固定", systemImage: pinned ? "pin.slash" : "pin") {
             if pinned { model.unpin(item.id) } else { model.pin(item) }
           }
           .buttonStyle(LibraryButtonStyle(emphasis: pinned ? .selected : .quiet, height: 28, padding: 8))
-          .disabled(!model.mayWrite)
+          .disabled(pinIssue != nil)
+          .help(pinIssue ?? (pinned ? "从图钉栏移除，保留灵感库原图" : "固定到图钉栏"))
         }
+        let exportIssue = model.exportUnavailableReason(for: item)
         Button("导出…", systemImage: "square.and.arrow.up") { model.export(item, move: false) }
           .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 8))
+          .disabled(exportIssue != nil)
+          .help(exportIssue ?? "导出副本，保留灵感库中的素材")
+          .accessibilityLabel("导出副本")
         Spacer(minLength: 0)
         Menu {
           if kind == .images {
-            Button("复制图片") { model.copyImage(item) }
+            Button("复制图片") { model.copyImage(item) }.disabled(issue != nil)
             if model.isPinned(item.id) {
-              Button("打开悬浮参考图") { _ = model.openReference(item.id) }
+              let reference = model.referenceAction(for: item.id)
+              Button(reference.menuTitle) { _ = model.openReference(item.id) }
+                .disabled(issue != nil || !reference.available)
             }
           } else if kind == .videos {
-            Button("用默认播放器打开") { model.open(file) }
+            Button("用默认播放器打开") { model.open(file) }.disabled(issue == .unreadable)
           }
           if let source = item.sourceURL {
             Button("复制来源网址") { ClipboardWriter.write(source.absoluteString) }
           }
-          Button("在 Finder 显示") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+          Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
         } label: {
           Image(systemName: "ellipsis").frame(width: 28, height: 28)
         }
@@ -171,17 +198,16 @@ import SwiftUI
 
   private func property(_ name: String, value: String) -> some View {
     LabeledContent(name) {
-      Text(value).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
+      WorkbenchFittingText(value).foregroundStyle(.primary)
     }
     .font(.caption)
     .foregroundStyle(LibraryStyle.muted)
   }
 
-  private func regenerateAssetInfo(isImage: Bool, canRegenerate: Bool) -> some View {
-    let regenerating = prompts.isRegeneratingAsset(item.id)
+  private func regenerateAssetInfo(isImage: Bool, issue: LibraryMediaIssue?) -> some View {
+    let state = LibraryRegenerationState(prompts: prompts, id: item.id, issue: issue)
+    let regenerating = state == .generating
     let assetName = isImage ? "图片" : "视频"
-    let actionHelp = "重新生成名称、标签和\(assetName)描述"
-    let replacementHint = isImage ? "替换这张图片的名称、标签和描述" : "替换这段视频的名称、标签和描述"
     return Button {
       prompts.regenerateGalleryAsset(item.id)
     } label: {
@@ -193,32 +219,32 @@ import SwiftUI
       }
     }
     .buttonStyle(LibraryButtonStyle(height: 30))
-    .disabled(prompts.isBusy || !prompts.available || !prompts.mayEditTags || !canRegenerate)
-    .help(actionHelp)
-    .accessibilityHint(replacementHint)
+    .disabled(state != .ready)
+    .help(state.help)
+    .accessibilityHint(state.help)
   }
 
   private func assetTags(canEdit: Bool) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    let editHelp = !canEdit ? "无法读取素材文件" : prompts.mayEditTags ? "编辑标签" : "当前无法保存标签"
+    return VStack(alignment: .leading, spacing: 8) {
       HStack {
         Text("标签").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
         Spacer()
         Button("编辑", systemImage: "pencil", action: editTags)
           .labelStyle(.iconOnly).buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 23, padding: 0))
-          .accessibilityLabel("编辑标签").help("编辑标签")
+          .accessibilityLabel("编辑标签")
           .disabled(!prompts.mayEditTags || !canEdit)
+          .help(editHelp)
       }
       if let tags = prompts.imageTags[item.id], !tags.isEmpty {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 67), spacing: 6)], alignment: .leading, spacing: 6) {
+        LibraryTagFlow {
           ForEach(tags, id: \.self) { tag in
             Button { filter(tag) } label: {
-              Text(tag).font(.caption).lineLimit(1).truncationMode(.middle).foregroundStyle(LibraryStyle.accent)
-                .padding(.horizontal, 7)
-                .frame(maxWidth: .infinity, alignment: .leading).frame(height: 24)
-                .background(LibraryStyle.selection, in: RoundedRectangle(cornerRadius: 6))
-                .contentShape(Rectangle())
+              Text(verbatim: tag).font(.caption).lineLimit(1).truncationMode(.middle)
             }
-            .buttonStyle(.plain).help(tag)
+            .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 24, padding: 7, cornerRadius: 6))
+            .help("在全部素材中搜索「\(tag)」")
+            .accessibilityHint("在全部素材中搜索此标签")
           }
         }
       } else {
@@ -227,7 +253,7 @@ import SwiftUI
     }
   }
 
-  private func assetDescription(isImage: Bool) -> some View {
+  private func assetDescription(isImage: Bool, issue: LibraryMediaIssue?) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
         Text(isImage ? "图片描述" : "视频描述")
@@ -240,8 +266,8 @@ import SwiftUI
             Image(systemName: "pencil")
           }
           .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 23, padding: 0))
-          .disabled(!model.canPin(item))
-          .help("打开图片描述").accessibilityLabel("打开图片描述")
+          .disabled(issue != nil)
+          .help(issue?.help ?? "打开图片描述").accessibilityLabel("打开图片描述")
         }
       }
       if let description = prompts.savedImageDescriptions[item.id] {
@@ -250,6 +276,106 @@ import SwiftUI
       } else {
         Text("暂无描述").font(.caption).foregroundStyle(LibraryStyle.muted)
       }
+    }
+  }
+}
+
+private struct LibraryInspectorPreview: View {
+  let file: URL?
+  let revision: UInt64
+  let isImage: Bool
+  let issue: LibraryMediaIssue?
+  let preview: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var hovered = false
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: LibraryStyle.cardCorner)
+    let title = isImage ? "预览图片" : "预览视频"
+    Group {
+      if let issue {
+        VStack(spacing: 8) {
+          Image(systemName: isImage ? "photo" : "film").font(.title2).accessibilityHidden(true)
+          Text(issue.help).font(.caption)
+        }
+        .foregroundStyle(LibraryStyle.muted)
+      } else {
+        Button(action: preview) {
+          Group {
+            if isImage { GalleryThumbnail(file: file, revision: revision) }
+            else { LibraryVideoPoster(file: file, revision: revision) }
+          }
+          .overlay(alignment: .bottomTrailing) {
+            if isImage {
+              Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 24, height: 24)
+                .background(.black.opacity(hovered ? 0.85 : 0.65), in: RoundedRectangle(cornerRadius: 6))
+                .padding(8)
+                .accessibilityHidden(true)
+            }
+          }
+          .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title).help(title)
+        .onHover { hovered = $0 }
+        .onDisappear { hovered = false }
+      }
+    }
+    .frame(maxWidth: .infinity).frame(height: 166)
+    .background(LibraryStyle.well)
+    .clipShape(shape)
+    .overlay {
+      shape.strokeBorder(hovered && issue == nil ? LibraryStyle.accent : LibraryStyle.stroke)
+        .allowsHitTesting(false)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+    }
+  }
+}
+
+/// Preserve tag order and only shorten a chip if it cannot fit on a line by itself.
+struct LibraryTagFlow: Layout {
+  struct Arrangement {
+    var size = CGSize.zero
+    var frames: [CGRect] = []
+  }
+
+  static func arrange(_ sizes: [CGSize], width: CGFloat?) -> Arrangement {
+    let limit = width.flatMap { $0.isFinite ? max(0, $0) : nil }
+    let gap: CGFloat = 6
+    var result = Arrangement()
+    var next = CGPoint.zero
+    for size in sizes {
+      let chipWidth = min(size.width, limit ?? size.width)
+      if let limit, next.x > 0, next.x + chipWidth > limit {
+        next = CGPoint(x: 0, y: result.size.height + gap)
+      }
+      let frame = CGRect(origin: next, size: CGSize(width: chipWidth, height: size.height))
+      result.frames.append(frame)
+      result.size.width = max(result.size.width, frame.maxX)
+      result.size.height = max(result.size.height, frame.maxY)
+      next.x = frame.maxX + gap
+    }
+    return result
+  }
+
+  func makeCache(subviews: Subviews) -> [CGSize] {
+    subviews.map { $0.sizeThatFits(.unspecified) }
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize {
+    Self.arrange(cache, width: proposal.width).size
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]
+  ) {
+    let frames = Self.arrange(cache, width: bounds.width).frames
+    for (view, frame) in zip(subviews, frames) {
+      view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+        anchor: .topLeading, proposal: ProposedViewSize(frame.size))
     }
   }
 }

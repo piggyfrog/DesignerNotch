@@ -103,17 +103,17 @@ extension WorkbenchModel {
     sampling = false
     colorSampler.cancel()
   }
-  @discardableResult func copyColor(_ color: PickedColor, to pasteboard: NSPasteboard = .general)
-    -> Bool
-  {
+  @discardableResult func copyColor(
+    _ color: PickedColor, to pasteboard: NSPasteboard = .general, showNotice: Bool = true
+  ) -> Bool {
     guard recentColors.contains(color) else { return false }
     // Writes only after explicit click; never reads clipboard contents.
     let copied = ClipboardWriter.write(color.hex, to: pasteboard)
-    colorNotice = copied ? "已复制 \(color.hex)" : "复制失败。请重试。"
+    if showNotice { colorNotice = copied ? "已复制 \(color.hex)" : "复制失败。请重试。" }
     return copied
   }
   var latestCaptureItem: ShelfItem? {
-    latestCaptureID.flatMap { id in items.first { $0.id == id } }
+    latestCaptureID.flatMap { store?.item(withID: $0) }
   }
-  func pinLatestCapture() { if let item = latestCaptureItem { _ = pin(item) } }
+  func pinLatestCapture() { if let item = latestCaptureItem, !isPinned(item.id) { _ = pin(item) } }
 }

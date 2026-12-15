@@ -2,7 +2,7 @@ import Foundation
 import IslandCore
 
 enum ChromeCaptureError: LocalizedError {
-  case protocolError, tooLarge, unsupported, stale, appMissing, timeout, busy, dropTimeout
+  case protocolError, tooLarge, unsupported, stale, appMissing, timeout, busy, dropTimeout, libraryChanged
 
   var errorDescription: String? {
     switch self {
@@ -14,6 +14,7 @@ enum ChromeCaptureError: LocalizedError {
     case .timeout: "设计岛未返回保存结果，请先检查灵感库。"
     case .busy: "有多项收藏正在处理，请稍后重试。"
     case .dropTimeout: "未在设计岛刘海处放下素材。"
+    case .libraryChanged: "资料库已切换，请重新收藏。"
     }
   }
 }

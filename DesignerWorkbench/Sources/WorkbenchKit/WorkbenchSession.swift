@@ -6,15 +6,38 @@ import IslandCore
 @MainActor public final class WorkbenchSession: ObservableObject {
   public let terminal = EmbeddedTerminalSession()
   public let imagePrompts: ImagePromptCoordinator
+  public var onRequestLibrarySwitch: ((URL) -> Void)?
+  lazy var libraryManagement = LibraryManagement(model: model, prompts: imagePrompts, folders: inspirationFolders,
+    terminal: terminal) { [weak self] root in
+    self?.onRequestLibrarySwitch?(root)
+  }
+  public var canSwitchLibrary: Bool {
+    model.mayWrite && !isScreenInteracting && !isImporting && !imagePrompts.isBusy
+      && !terminal.hasLiveSession && !model.presentingDialog && model.previewingImage == nil && !model.hasPendingBrowserImport
+  }
+  public var libraryReady: Bool {
+    model.mayWrite && model.store != nil && inspirationFolders.readable
+      && model.clipboardLibrary != nil
+  }
+  public func openLibraryManagement() {
+    openInspirationLibrary()
+    libraryManagement.showing = true
+  }
+  public func reportLibrarySwitchError(_ message: String) { libraryManagement.reportSwitchFailure(message) }
+  public static func selectLibraryLocation(_ root: URL) throws {
+    try LibraryLocation.select(root)
+  }
   let model: WorkbenchModel
   let inspirationFolders: InspirationFolders
   private let lease: DirectoryLease?
   @Published public private(set) var isCapturing = false
+  @Published public private(set) var screenshotAction = ScreenshotFeedback.Action.capture
   @Published public private(set) var captureFeedback: ScreenshotFeedback?
   @Published public private(set) var isSampling = false
   @Published public private(set) var isScreenInteracting = false
   @Published public private(set) var recentColors: [PickedColor] = []
   @Published public private(set) var colorNotice: String?
+  public var colorHistoryAvailable: Bool { model.colorStore != nil }
   @Published public private(set) var isImporting = false
   @Published public private(set) var isPresentingDialog = false
   @Published public private(set) var clipboardPasteAvailable = false
@@ -41,13 +64,12 @@ import IslandCore
     inspirationFolders = InspirationFolders(model: model)
     imagePrompts = ImagePromptCoordinator(
       model: model, root: root.appendingPathComponent("LocalModels"),
-      writeAccess: { obtainedLease?.isValid == true })
+      writeAccess: { [weak model] in
+        obtainedLease?.isValid == true && model?.libraryOperationActive == false
+      })
     model.prepareReferenceWindows()
     imagePrompts.$imageTags.sink { [weak model] tags in
-      let descriptions = tags.compactMapValues { values in
-        values.isEmpty ? nil : values.joined(separator: PinnedImageDescriptionStore.labelSeparator)
-      }
-      model?.referenceCoordinator?.updateImageDescriptions(descriptions)
+      model?.referenceCoordinator?.updateImageTags(tags)
     }.store(in: &subscriptions)
     let center = DistributedNotificationCenter.default()
     for (name, hidden) in [
@@ -74,8 +96,12 @@ import IslandCore
     model.$referenceRestoreCount.assign(to: &$referenceRestoreCount)
     model.$referenceOpenCount.assign(to: &$referenceOpenCount)
     model.$pinRequestRevision.assign(to: &$pinRequestRevision)
-    model.$pendingImports.map { $0 > 0 }.assign(to: &$isImporting)
+    model.$pendingImports.combineLatest(model.$libraryOperationActive)
+      .map { $0 > 0 || $1 }.assign(to: &$isImporting)
     model.$capturing.assign(to: &$isCapturing)
+    model.$recoveryCaptureURL.combineLatest(model.$captureRecoveryBlocked)
+      .map { ScreenshotFeedback.Action(recoveryURL: $0, blocked: $1) }
+      .removeDuplicates().assign(to: &$screenshotAction)
     model.$captureFeedback.assign(to: &$captureFeedback)
     model.$sampling.assign(to: &$isSampling)
     model.$recentColors.assign(to: &$recentColors)
@@ -103,6 +129,16 @@ import IslandCore
   }
   @discardableResult public func clearPinnedImages() -> Bool {
     model.clearPinnedImages()
+  }
+  public var clearPinnedImagesHelp: String {
+    if pinnedImageCount == 0 { return "暂无固定图片" }
+    if isImporting { return "请等待导入完成" }
+    let pending = model.latestClipboardCountdown != nil
+    let retry = model.clipboardRetryCount > 0
+    if pending && retry { return "同时取消入库和重试，保留剪贴板副本" }
+    if pending { return "同时取消尚未完成的入库，保留剪贴板副本" }
+    if retry { return "同时结束入库重试，保留剪贴板副本" }
+    return "保留灵感库素材和剪贴板副本"
   }
   public func setReferenceWindowsConcealed(_ concealed: Bool) {
     model.setReferenceWindowsConcealed(concealed)
@@ -143,7 +179,10 @@ import IslandCore
     chromeCapture?.start()
   }
   public func shutdown() {
+    libraryManagement.cancel()
     inspirationLibrary?.close()
+    inspirationLibrary?.window?.contentView = nil
+    inspirationLibrary = nil
     chromeCapture?.stop()
     chromeCapture = nil
     model.stopClipboardServices()
@@ -160,9 +199,12 @@ import IslandCore
     model.cancelPendingImports()
     model.cancelCapture()
     model.cancelColorSample()
+    lease?.release()
   }
   public func pickColor() { model.pickColor() }
-  public func copyColor(_ color: PickedColor) { model.copyColor(color) }
+  @discardableResult public func copyColor(_ color: PickedColor, showNotice: Bool = true) -> Bool {
+    model.copyColor(color, showNotice: showNotice)
+  }
   public func cancelColorSample() { model.cancelColorSample() }
   public func cancelScreenshot() { model.cancelCapture() }
   public func startScreenshot(revealShelf: Bool = true) { model.screenshot(revealShelf: revealShelf) }
@@ -177,6 +219,12 @@ import IslandCore
     return NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
   }
   public func importFiles(_ urls: [URL]) { for url in urls { model.importFile(url) } }
+  public static func validateSelectedLibrary(bundle: Bundle = .main) throws {
+    if ProcessInfo.processInfo.environment["DESIGNER_ISLAND_DATA_ROOT"] == nil,
+      bundle.object(forInfoDictionaryKey: "DesignerIslandDataRoot") == nil {
+      _ = try LibraryLocation.selected()
+    }
+  }
   public static func dataRoot(bundle: Bundle = .main) -> URL {
     ProcessInfo.processInfo.environment["DESIGNER_ISLAND_DATA_ROOT"].map {
       URL(fileURLWithPath: $0)
@@ -184,6 +232,7 @@ import IslandCore
       ?? (bundle.object(forInfoDictionaryKey: "DesignerIslandDataRoot") as? String).map {
         URL(fileURLWithPath: $0)
       }
+      ?? (try? LibraryLocation.selected())
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
         "Library/Application Support/DesignerIsland")
   }

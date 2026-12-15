@@ -5,6 +5,7 @@ enum AppleMusicLyrics: Equatable, Sendable {
     let time: TimeInterval
     let text: String
     var end: TimeInterval? = nil
+    var nextTime: TimeInterval? = nil
   }
 
   case unavailable, untimed, timed([Line])
@@ -51,7 +52,13 @@ enum AppleMusicLyrics: Equatable, Sendable {
       if previous.isEmpty { combined[time] = entry.text }
       else if !entry.text.isEmpty && entry.text != previous { combined[time] = previous + " · " + entry.text }
     }
-    return .timed(combined.keys.sorted().map { Line(time: $0, text: combined[$0] ?? "") })
+    let times = combined.keys.sorted()
+    return .timed(times.indices.map { index in
+      let time = times[index]
+      // A blank LRC marker also ends the preceding line.
+      return Line(time: time, text: combined[time] ?? "",
+        nextTime: index + 1 < times.count ? times[index + 1] : nil)
+    })
   }
 
   static func activeLine(in lines: [Line], at elapsed: TimeInterval) -> Line? {

@@ -44,11 +44,14 @@ final class PhotoBackgroundResult: Sendable {
   let original: PhotoStudioSource
   let preview: CGImage
   let file: URL
+  let outputSummary: String
 
-  init(original: PhotoStudioSource, preview: CGImage, file: URL) {
+  init(original: PhotoStudioSource, preview: CGImage, file: URL, bytes: Int) {
     self.original = original
     self.preview = preview
     self.file = file
+    let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    outputSummary = (original.frameCount > 1 ? "首帧透明 PNG" : "透明 PNG") + " · " + size
   }
 
   deinit {

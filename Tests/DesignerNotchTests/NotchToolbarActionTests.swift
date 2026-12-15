@@ -3,6 +3,59 @@ import XCTest
 @testable import DesignerNotch
 
 final class NotchToolbarActionTests: XCTestCase {
+  func testMusicHelpDistinguishesPendingCommandsFromPlaybackAndSharedBlocks() {
+    let playing = NotchToolInformation.playback(.playing, busy: false, unavailable: nil)
+    XCTAssertEqual(playing.help, "暂停")
+    XCTAssertTrue(playing.enabled)
+    let paused = NotchToolInformation.playback(.paused, busy: true, unavailable: nil)
+    XCTAssertFalse(paused.enabled)
+    XCTAssertEqual(paused.label, "播放")
+    XCTAssertEqual(paused.help, "播放\n正在更新播放状态")
+    let blocked = NotchToolInformation.playback(.playing, busy: true, unavailable: "正在选择歌词文件")
+    XCTAssertFalse(blocked.enabled)
+    XCTAssertEqual(blocked.help, "暂停\n正在选择歌词文件")
+    for state: AppleMusicPlayback? in [nil, .stopped] {
+      XCTAssertFalse(NotchToolInformation.playback(state, busy: false, unavailable: nil).enabled)
+    }
+  }
+
+  func testTerminalOnlyDisablesItsOwnButtonWhileEnding() {
+    let terminal = NotchToolbarAction.terminal
+    let ending = terminal.information(screenshot: .capture, hasRecentColors: false, unavailable: nil,
+      terminalPhase: .ending)
+    XCTAssertFalse(ending.enabled)
+    XCTAssertEqual(ending.help, "终端\n正在结束会话")
+    XCTAssertEqual(terminal.information(screenshot: .capture, hasRecentColors: false, unavailable: nil,
+      terminalPhase: .running).help, "聚焦当前终端")
+    XCTAssertEqual(terminal.information(screenshot: .capture, hasRecentColors: false, unavailable: nil,
+      terminalPhase: .exited(0)).help, "重新打开终端")
+    XCTAssertTrue(NotchToolbarAction.library.information(screenshot: .capture, hasRecentColors: false,
+      unavailable: nil, terminalPhase: .ending).enabled)
+  }
+
+  func testEyedropperKeepsItsAccessibleNameWithoutCoveringRecentColors() {
+    let picker = NotchToolbarAction.eyedropper
+    let history = picker.information(screenshot: .capture, hasRecentColors: true, unavailable: nil)
+    XCTAssertEqual(history.label, "取色")
+    XCTAssertNil(history.help)
+    XCTAssertEqual(picker.information(screenshot: .capture, hasRecentColors: false, unavailable: nil).help, "取色")
+    let busy = picker.information(screenshot: .capture, hasRecentColors: true, unavailable: "正在截图")
+    XCTAssertEqual(busy.help, "取色\n正在截图")
+  }
+
+  func testScreenshotHelpReflectsRecoveryAndDoesNotRenameOtherTools() {
+    let scissors = NotchToolbarAction.screenshot
+    XCTAssertEqual(scissors.information(screenshot: .capture, hasRecentColors: true, unavailable: nil).help,
+      "区域截图并保存到灵感库")
+    let recovery = scissors.information(screenshot: .recovery, hasRecentColors: false, unavailable: nil)
+    XCTAssertEqual(recovery.label, "上一张截图待另存")
+    XCTAssertEqual(recovery.help, recovery.label)
+    XCTAssertEqual(scissors.information(screenshot: .blocked, hasRecentColors: false, unavailable: nil).help,
+      "无法读取截图恢复记录")
+    XCTAssertEqual(NotchToolbarAction.library.information(
+      screenshot: .recovery, hasRecentColors: true, unavailable: nil).help, "灵感库")
+  }
+
   func testHoveredPinStripHidesCollapseWhenMusicIsNotPlaying() {
     let presentation = NotchPresentation.pinnedStrip
     for playback: AppleMusicPlayback? in [nil, .stopped, .paused, .playing] {

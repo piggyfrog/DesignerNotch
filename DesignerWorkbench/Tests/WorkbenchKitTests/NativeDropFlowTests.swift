@@ -6,6 +6,37 @@ import XCTest
 @testable import WorkbenchKit
 
 final class NativeDropFlowTests: XCTestCase {
+  @MainActor func testStripClearsFeedbackIfTheDragEndsOrBecomesUnreadableBeforeRelease() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkbenchModel(root: root)
+    let strip = PinnedStripDropView(model: model, rootView: Color.black)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 280, height: 72),
+      styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = strip
+    defer { window.contentView = nil }
+    let layer = try XCTUnwrap(strip.layer)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let drag = TestDropInfo(board: board)
+    board.setData(Data([0]), forType: .png)
+    XCTAssertEqual(strip.draggingEntered(drag), .copy)
+    XCTAssertGreaterThan(layer.borderWidth, 0)
+    strip.draggingEnded(drag)
+    XCTAssertEqual(layer.borderWidth, 0)
+    XCTAssertEqual(strip.draggingEntered(drag), .copy)
+    model.libraryOperationActive = true
+    XCTAssertFalse(strip.prepareForDragOperation(drag))
+    XCTAssertEqual(layer.borderWidth, 0)
+    model.libraryOperationActive = false
+    XCTAssertEqual(strip.draggingEntered(drag), .copy)
+    board.clearContents()
+    XCTAssertFalse(strip.prepareForDragOperation(drag))
+    XCTAssertEqual(layer.borderWidth, 0)
+    XCTAssertTrue(model.pinnedImages.isEmpty)
+    XCTAssertTrue(model.items.isEmpty)
+  }
+
   @MainActor func testStripDestinationPinsFileURLAndLeavesOriginalUntouched() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

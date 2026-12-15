@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import ImageIO
+import IslandCore
 
 struct ThumbnailFileVersion: Hashable, Sendable {
   let device: UInt64
@@ -10,11 +11,30 @@ struct ThumbnailFileVersion: Hashable, Sendable {
   let nanoseconds: Int
   let changedSeconds: Int
   let changedNanoseconds: Int
+
   static func read(_ file: URL) -> Self? {
+    read(file, for: .images)
+  }
+
+  /// Local movies are sampled by AVFoundation. The smaller cap still applies to
+  /// in-memory image decoders and callers that have not identified a movie.
+  static func read(_ file: URL, for kind: ShelfGalleryCategory) -> Self? {
+    read(file, byteLimit: Int64(byteLimit(for: kind)))
+  }
+
+  static func byteLimit(for kind: ShelfGalleryCategory) -> Int {
+    kind == .videos ? ShelfLimits.library.maxFileBytes : ShelfLimits().maxFileBytes
+  }
+
+  func matches(_ file: URL) -> Bool {
+    Self.read(file, byteLimit: bytes) == self
+  }
+
+  private static func read(_ file: URL, byteLimit: Int64) -> Self? {
     guard file.isFileURL, !file.path.utf8.contains(0) else { return nil }
     var info = stat()
     guard lstat(file.path, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-      info.st_size >= 0, info.st_size <= 100_000_000
+      info.st_size >= 0, info.st_size <= byteLimit
     else { return nil }
     return Self(
       device: UInt64(truncatingIfNeeded: info.st_dev), inode: info.st_ino, bytes: info.st_size,
@@ -45,6 +65,8 @@ private final class ThumbnailCancellation: @unchecked Sendable {
 /// Cancelled views abandon queued decodes; an already-running ImageIO call may finish.
 actor ThumbnailPipeline {
   static let shared = ThumbnailPipeline()
+  static let deletedImages = ThumbnailPipeline(
+    byteLimit: 2_000_000, countLimit: 48, decoder: ThumbnailLoader.loadDeletedImage)
   private struct Key: Hashable, Sendable {
     let file: URL
     let version: ThumbnailFileVersion

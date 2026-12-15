@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 
 @MainActor final class WorkbenchModel: ObservableObject {
   @Published var items: [ShelfItem] = []
+  @Published var deletedItems: [ShelfDeletedItem] = []
+  @Published var libraryOperationActive = false
+  var deletedBytes: Int { store?.deletedBytes ?? 0 }
   @Published var pinnedImages: [PinnedImage] = []
   @Published var clipboardItems: [ShelfItem] = []
   @Published var clipboardIntents: [ClipboardPinIntent] = []
@@ -19,7 +22,10 @@ import UniformTypeIdentifiers
   var clipboardAttempted = Set<UUID>()
   var clipboardPauseReasons = Set<String>()
   var clipboardRevision: Int?
-  @Published var previewingImage: ShelfItem?
+  @Published var previewingImage: ShelfItem? {
+    didSet { if previewingImage == nil { previewPlaceholder = nil } }
+  }
+  private(set) var previewPlaceholder: PinDragThumbnail?
   @Published var error: String?
   @Published private(set) var assetRevision: UInt64 = 0
   @Published private(set) var pinRequestRevision: UInt64 = 0
@@ -35,6 +41,7 @@ import UniformTypeIdentifiers
   @Published var referenceOpenCount = 0
   @Published var referenceRestoreCount = 0
   @Published private(set) var activePinDrag: PinDragTransaction?
+  private var activePinPreview: PinDragThumbnail?
   var referenceCoordinator: ReferenceWindowCoordinator?
   var pinDragCoordinator: PinDragCoordinator?
   var pinStripAccessory: PinStripAccessoryCoordinator?
@@ -43,13 +50,18 @@ import UniformTypeIdentifiers
       referenceCoordinator = ReferenceWindowCoordinator(model: self)
     }
   }
-  @discardableResult func openReference(_ id: UUID, at point: CGPoint? = nil) -> Bool {
+  func referenceAction(for id: UUID, placement: Bool = false) -> ReferenceAction {
+    referenceCoordinator?.action(for: id, placement: placement) ?? .open
+  }
+  @discardableResult func openReference(
+    _ id: UUID, at point: CGPoint? = nil, preview: PinDragThumbnail? = nil
+  ) -> Bool {
     guard !isPendingClipboardPin(id) else {
       referenceNotice = "图片正在固定。"
       return false
     }
     prepareReferenceWindows()
-    let opened = referenceCoordinator?.open(id, at: point) == true
+    let opened = referenceCoordinator?.open(id, at: point, preview: preview) == true
     if opened, point != nil, clipboardPauseReasons.contains("concealed") {
       pauseClipboard(false, reason: "concealed")
     }
@@ -70,43 +82,58 @@ import UniformTypeIdentifiers
     referenceCoordinator?.setHidden(concealed, reason: .islandConcealed)
   }
   func beginPinDrag(_ id: UUID, intent: PinDragIntent) -> PinDragTransaction? {
-    guard activePinDrag == nil, !isPendingClipboardPin(id), isPinned(id), let file = pinnedFile(id),
-      ThumbnailLoader.load(file) != nil
+    beginPinDrag(id, intent: intent, thumbnail: nil)?.transaction
+  }
+  func beginPinDrag(_ id: UUID, intent: PinDragIntent, thumbnail: PinDragThumbnail?)
+    -> (transaction: PinDragTransaction, file: URL, pixels: CGImage)?
+  {
+    guard activePinDrag == nil, !isPendingClipboardPin(id), isPinned(id), let file = pinnedFile(id)
+    else { return nil }
+    guard let preview = PinDragThumbnail.verified(for: file, revision: assetRevision, reusing: thumbnail)
     else { return nil }
     let transaction = PinDragTransaction(itemID: id, intent: intent)
+    activePinPreview = intent == .reference ? preview : nil
     activePinDrag = transaction
     // Install the drop window before AppKit enters native drag tracking.
     pinStripAccessory?.refresh()
-    return transaction
+    return (transaction, file, preview.image)
   }
   func pinDropAction(_ payload: Data, target: PinDropTarget) -> PinDropAction {
-    let action = PinDragPolicy.action(
-      transaction: activePinDrag, payload: payload,
-      pinnedIDs: Set(pinnedImages.map(\.id)), target: target)
-    if !mayWrite {
-      switch action {
-      case .reorder, .unpin: return .none
-      default: break
-      }
+    let action = validatedPinDrop(payload, target: target)
+    if case .reference(let id, _) = action, !referenceAction(for: id, placement: true).available {
+      return .none
     }
     return action
   }
+  private func validatedPinDrop(_ payload: Data, target: PinDropTarget) -> PinDropAction {
+    // Pending clipboard thumbnails are appended for display only and have no stored position.
+    if case .pin(let id) = target, isPendingClipboardPin(id) { return .none }
+    let action = PinDragPolicy.action(
+      transaction: activePinDrag, payload: payload,
+      pinnedIDs: Set(pinnedImages.map(\.id)), target: target)
+    switch action {
+    case .reorder, .unpin: return mayWrite ? action : .none
+    case .none, .reference: return action
+    }
+  }
   @discardableResult func completePinDrop(_ payload: Data, target: PinDropTarget) -> Bool {
-    let action = pinDropAction(payload, target: target)
+    // Consume a valid transaction on release. openReference rechecks the window limit and visibility.
+    let action = validatedPinDrop(payload, target: target)
     guard action != .none else { return false }
+    let preview = activePinPreview
     cancelPinDrag()
     switch action {
-    case .reorder(let id, let target): movePin(id, to: target)
-    case .unpin(let id): unpin(id)
+    case .reorder(let id, let target): return movePin(id, to: target)
+    case .unpin(let id): return unpin(id)
     case .reference(let id, let point):
       WorkbenchInteractionLog.record("pin-drop-reference")
-      return openReference(id, at: point)
+      return openReference(id, at: point, preview: preview)
     case .none: return false
     }
-    return true
   }
   func cancelPinDrag(nonce: UUID? = nil) {
     if let nonce, activePinDrag?.nonce != nonce { return }
+    activePinPreview = nil
     activePinDrag = nil
     pinDragCoordinator?.stop()
   }
@@ -128,21 +155,24 @@ import UniformTypeIdentifiers
   private var importGeneration = UUID()
   private(set) var importCancellation = ImportCancellation()
   private var promisedBatches: [UUID: PromisedFileBatch] = [:]
-  var webImageImports: [UUID: Task<Void, Never>] = [:]
+  @Published var webImageImports: [UUID: Task<Void, Never>] = [:]
   var latestWebImageImport: UUID?
-  var webVideoImports: [UUID: Task<Void, Never>] = [:]
+  @Published var webVideoImports: [UUID: Task<Void, Never>] = [:]
   let store: ShelfStore?
   let root: URL
   let storageWritable: Bool
   private let writeAccess: () -> Bool
-  var mayWrite: Bool { storageWritable && writeAccess() }
+  var mayWrite: Bool { storageWritable && writeAccess() && !libraryOperationActive }
   @Published var recentColors: [PickedColor] = []
   @Published var sampling = false
   @Published var colorNotice: String?
   var colorStore: RecentColorStore?
   let colorSampler: any ColorSampling
   var colorSampleGeneration = UUID()
-  @Published var latestCaptureID: UUID?
+  var latestCaptureID: UUID? {
+    guard let receipt = imageSaveReceipt, receipt.isScreenshot else { return nil }
+    return receipt.itemID
+  }
   private var captureGeneration = UUID()
   private let capturePermission: ScreenshotPermission
   private let captureService: any ScreenCapturing
@@ -179,13 +209,14 @@ import UniformTypeIdentifiers
     do {
       guard rootIsSafe else { throw CocoaError(.fileReadNoPermission) }
       store = try ShelfStore(
-        root: root.appendingPathComponent("Shelf"),
-        createIfMissing: self.storageWritable && validator(), writeAccess: validator)
+        root: root.appendingPathComponent("Shelf"), limits: .library,
+        createIfMissing: self.storageWritable && validator(), keepsDeletedItems: true, writeAccess: validator)
     } catch {
       store = nil
       self.error = "无法读取灵感库。"
     }
     items = store?.items ?? []
+    deletedItems = store?.deletedItems ?? []
     do {
       guard rootIsSafe else { throw CocoaError(.fileReadNoPermission) }
       pinsStore = try PinnedImageStore(
@@ -254,8 +285,12 @@ import UniformTypeIdentifiers
     }
     defer {
       items = store?.items ?? []
+      deletedItems = store?.deletedItems ?? []
       if let previewingImage, !(items + clipboardItems).contains(previewingImage) {
         self.previewingImage = nil
+      }
+      if let imageSaveReceipt, store?.item(withID: imageSaveReceipt.itemID) == nil {
+        self.imageSaveReceipt = nil
       }
     }
     do {
@@ -290,7 +325,10 @@ import UniformTypeIdentifiers
       selectedTab = 1
       shelfQuery = ""
     }
-    if let result, isImage { imageSaveReceipt = ImageSaveReceipt(result: result) }
+    if let result {
+      if shelfNotice != nil { shelfNotice = nil }
+      imageSaveReceipt = isImage ? ImageSaveReceipt(result: result, origin: origin) : nil
+    }
     return result
   }
   @discardableResult func importDroppedFile(
@@ -298,12 +336,8 @@ import UniformTypeIdentifiers
   ) -> Bool {
     guard let result = saveImportedFile(url, title: title, origin: .drop, sourceURL: sourceURL)
     else { return false }
-    if pinImage, canPin(result.item) {
-      if pin(result.item) {
-        shelfNotice = "已固定到图钉栏。"
-      } else {
-        shelfNotice = "图片已保存，固定失败。"
-      }
+    if pinImage, canPin(result.item), !pin(result.item) {
+      shelfNotice = "图片已保存，固定失败。"
     }
     return true
   }
@@ -313,7 +347,7 @@ import UniformTypeIdentifiers
   ) throws -> (item: ShelfItem, cleanupIncomplete: Bool) {
     let shelf = try requireStore()
     guard let current = currentShelfItem(item), let original = shelf.fileURL(for: current),
-      ThumbnailFileVersion.read(original) == version
+      version.matches(original)
     else { throw MediaConversionFailure.sourceChanged }
     let titlePath = current.title as NSString
     let stem = titlePath.pathExtension.caseInsensitiveCompare(original.pathExtension) == .orderedSame
@@ -342,39 +376,68 @@ import UniformTypeIdentifiers
     return ThumbnailLoader.supportedExtensions.contains(file.pathExtension.lowercased())
   }
   func isPinned(_ id: UUID) -> Bool { pinnedImages.contains { $0.id == id } }
-  func pinnedFile(_ id: UUID) -> URL? {
-    (items + clipboardItems).first(where: { $0.id == id }).flatMap { url(for: $0) }
+  /// A clipboard image in its cancellation window already occupies a place in the strip.
+  var pinBarFull: Bool {
+    pinnedImages.count >= PinnedImageStore.maximumCount
+      || (pinsStore?.items.count ?? 0) >= PinnedImageStore.maximumCount
   }
-  @discardableResult func pin(_ item: ShelfItem) -> Bool {
+
+  func pinActionUnavailableReason(for target: UUID, imageIssue: String? = nil) -> String? {
+    guard mayWrite else { return libraryOperationActive ? "资料库操作进行中" : "资料库不可写" }
+    if isPendingClipboardPin(target) { return nil }
+    guard pinsStore != nil else { return "图钉栏不可用" }
+    if isPinned(target) { return nil }
+    if let imageIssue { return imageIssue }
+    return pinBarFull ? "图钉栏已满，请先取消固定一张图片" : nil
+  }
+
+  private func pinItem(_ id: UUID) -> ShelfItem? {
+    store?.item(withID: id) ?? clipboardLibrary?.shelf.item(withID: id)
+  }
+  func pinnedFile(_ id: UUID) -> URL? {
+    pinItem(id).flatMap { url(for: $0) }
+  }
+  @discardableResult func pin(_ item: ShelfItem, preview: PinDragThumbnail? = nil) -> Bool {
     if clipboardItems.contains(item) { return pinClipboardRecord(item) }
     let wasPinned = isPinned(item.id)
     let result = attempt {
       guard let pinsStore, let file = url(for: item), canPin(item),
-        ThumbnailLoader.load(file) != nil
+        PinDragThumbnail.verified(for: file, revision: assetRevision, reusing: preview) != nil
       else {
         throw CocoaError(.fileReadCorruptFile)
       }
-      guard wasPinned || pinnedImages.count < 24 else { throw PinnedImageError.limit }
+      guard wasPinned || !pinBarFull else { throw PinnedImageError.limit }
       try pinsStore.add(id: item.id, title: item.title)
       refreshPins()
     }
     if result {
       if !wasPinned { pinRequestRevision &+= 1 }
-      shelfNotice = "已固定到图钉栏。"
+      reportPinChange(item.id, message: "已固定到图钉栏。")
     }
     return result
   }
-  func unpin(_ id: UUID) {
+  @discardableResult func unpin(_ id: UUID) -> Bool {
     if let intent = clipboardIntents.first(where: { $0.clipboardID == id }) {
       cancelClipboardPin(intent.id)
-      return
+      return !isPendingClipboardPin(id)
     }
+    guard isPinned(id) else { return false }
     let saved = attempt {
       guard let pinsStore else { throw CocoaError(.fileReadCorruptFile) }
       try pinsStore.remove(id)
       refreshPins()
     }
-    if saved { shelfNotice = "已取消固定。" }
+    if saved { reportPinChange(id, message: "已取消固定。") }
+    return saved
+  }
+  private func reportPinChange(_ id: UUID, message: String) {
+    // A visible receipt reflects its own pin state; a separate notice describes another asset.
+    if imageSaveReceipt?.itemID == id {
+      shelfNotice = nil
+    } else {
+      if imageSaveReceipt != nil { imageSaveReceipt = nil }
+      shelfNotice = message
+    }
   }
   @discardableResult func clearPinnedImages() -> Bool {
     guard !pinnedImages.isEmpty else { return true }
@@ -403,26 +466,32 @@ import UniformTypeIdentifiers
       refreshPins()
     }
   }
-  func movePin(_ id: UUID, to target: UUID) {
-    attempt {
+  @discardableResult func movePin(_ id: UUID, to target: UUID) -> Bool {
+    guard id != target, !isPendingClipboardPin(id), !isPendingClipboardPin(target),
+      isPinned(id), isPinned(target) else { return false }
+    return attempt {
       guard let pinsStore else { throw CocoaError(.fileReadCorruptFile) }
       try pinsStore.move(id, to: target)
       refreshPins()
     }
   }
-  func previewPinnedImage(_ id: UUID) {
-    selectedTab = isPendingClipboardPin(id) ? 4 : 1
-    guard let item = (items + clipboardItems).first(where: { $0.id == id }),
+  func previewPinnedImage(_ id: UUID, preview: PinDragThumbnail? = nil) {
+    guard let item = pinItem(id),
       let file = url(for: item),
-      ThumbnailLoader.load(file) != nil
+      let thumbnail = PinDragThumbnail.verified(for: file, revision: assetRevision, reusing: preview)
     else {
       previewingImage = nil
       error = "无法打开该图片。请重新导入。"
       return
     }
+    let tab = isPendingClipboardPin(id) ? 4 : 1
+    if selectedTab != tab { selectedTab = tab }
+    previewPlaceholder = thumbnail
     previewingImage = item
   }
-  func copyImage(_ item: ShelfItem) {
+  @discardableResult func copyImage(
+    _ item: ShelfItem, to board: NSPasteboard = .general, showNotice: Bool = true
+  ) -> Bool {
     do {
       guard let file = url(for: item),
         let data = try LocalStateIO.readIfPresent(file, maxBytes: 100_000_000)
@@ -430,11 +499,15 @@ import UniformTypeIdentifiers
         throw CocoaError(.fileReadNoSuchFile)
       }
       let png = try ClipboardReader.normalizedImage(data)
-      guard ClipboardWriter.write(png, for: .png) else {
+      guard ClipboardWriter.write(png, for: .png, to: board) else {
         throw CocoaError(.fileWriteUnknown)
       }
-      shelfNotice = "已复制图片。"
-    } catch { self.error = error.localizedDescription }
+      if showNotice { shelfNotice = "已复制图片。" }
+      return true
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
   }
   @discardableResult func retainFailedTransfer(_ file: URL, title: String? = nil) -> Bool {
     guard mayWrite, let recoveryStore else {
@@ -482,8 +555,12 @@ import UniformTypeIdentifiers
     return saved
   }
   func saveRecovery(_ item: ShelfItem) {
-    guard mayWrite else {
-      error = "灵感库为只读。"
+    if let reason = recoveryWriteUnavailableReason {
+      error = reason
+      return
+    }
+    guard recoveryFile(item) != nil else {
+      error = ImportRecoveryError.unavailable.localizedDescription
       return
     }
     presentingDialog = true
@@ -530,6 +607,8 @@ import UniformTypeIdentifiers
     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
     let saved = attempt { try requireStore().add(text: text) }
     if saved {
+      if imageSaveReceipt != nil { imageSaveReceipt = nil }
+      if shelfNotice != nil { shelfNotice = nil }
       selectedTab = 1
       shelfQuery = ""
     }
@@ -566,16 +645,58 @@ import UniformTypeIdentifiers
   }
 
   func remove(_ item: ShelfItem) {
+    defer { refreshPins() }
     attempt {
-      try requireStore().remove(item)
+      try requireStore().remove(item, wasPinned: isPinned(item.id))
       if let pinsStore, isPinned(item.id) {
         try pinsStore.remove(item.id)
         refreshPins()
       }
     }
   }
-  func canBeginImports(count: Int) -> Bool {
-    count > 0 && count <= 24 && pendingImports <= 48 - count
+  @discardableResult func restoreDeleted(_ id: UUID) -> Bool {
+    let entry = deletedItems.first { $0.id == id }
+    let restored = attempt {
+      let shelf = try requireStore()
+      let item = try shelf.restoreDeleted(id)
+      if entry?.wasPinned == true, let pinsStore {
+        if !pinBarFull {
+          do { try pinsStore.add(id: item.id, title: item.title) }
+          catch { shelfNotice = "素材已恢复，未能恢复图钉。"+error.localizedDescription }
+        } else {
+          shelfNotice = "素材已恢复，图钉栏已满。"
+        }
+      }
+      refreshPins()
+    }
+    return restored
+  }
+
+  var hasPendingBrowserImport: Bool {
+    ChromeCaptureInbox(root: root).jobs().contains { job in
+      let modified = try? job.directory.resourceValues(forKeys: [.contentModificationDateKey])
+        .contentModificationDate
+      return modified.map { $0 > Date().addingTimeInterval(-300) } == true
+        && (try? job.reply()) == nil
+    }
+  }
+
+  static let importBatchLimit = 24
+  static let importQueueLimit = 48
+  func importLimitReason(count: Int) -> String? {
+    guard count > 0 else { return "请选择要导入的素材" }
+    guard count <= Self.importBatchLimit else { return "每次最多拖入 \(Self.importBatchLimit) 项，请分批导入" }
+    let remaining = Self.importQueueLimit - pendingImports
+    guard remaining > 0 else { return "导入队列已满，请稍后重试" }
+    return count > remaining ? "当前还可导入 \(remaining) 项，请分批导入或稍后重试" : nil
+  }
+  func canBeginImports(count: Int) -> Bool { importLimitReason(count: count) == nil }
+
+  func webImportUnavailableReason(video: Bool) -> String? {
+    guard mayWrite else { return libraryOperationActive ? "资料库操作进行中" : "资料库不可写" }
+    if video, !webVideoImports.isEmpty { return "正在从网址导入视频" }
+    if !video, !webImageImports.isEmpty { return "正在从网址导入图片" }
+    return importLimitReason(count: 1)
   }
   func beginImports(count: Int) -> UUID {
     pendingImports += count
@@ -601,23 +722,26 @@ import UniformTypeIdentifiers
     for batch in Array(promisedBatches.values) { batch.cancel() }
   }
   func clear() {
+    defer { refreshPins() }
     cancelPendingImports()
     let saved = attempt {
       try clipboardLibrary?.cancelAll()
       refreshClipboard()
-      try requireStore().clear()
+      let shelf = try requireStore()
+      for item in shelf.items { try shelf.remove(item, wasPinned: isPinned(item.id)) }
       if let pinsStore {
         try pinsStore.clear()
         refreshPins()
       }
     }
-    if saved { shelfNotice = "已清空灵感库。" }
+    if saved { shelfNotice = "素材已移入最近删除。" }
   }
   func url(for item: ShelfItem) -> URL? {
     currentShelfItem(item).flatMap { store?.fileURL(for: $0) } ?? clipboardLibrary?.fileURL(for: item)
   }
   private func currentShelfItem(_ item: ShelfItem) -> ShelfItem? {
-    store?.items.first { $0.id == item.id && $0.filename == item.filename }
+    guard let current = store?.item(withID: item.id), current.filename == item.filename else { return nil }
+    return current
   }
   func applyImageContentTitles(_ titles: [UUID: String], replacingExisting: Bool = false) throws {
     guard !titles.isEmpty else { return }
@@ -635,7 +759,18 @@ import UniformTypeIdentifiers
     try shelf.applyVideoContentTitle(title, to: item)
     if items != shelf.items { items = shelf.items }
   }
+  func exportUnavailableReason(for item: ShelfItem) -> String? {
+    guard mayWrite else { return libraryOperationActive ? "资料库操作进行中" : "资料库不可写" }
+    guard let current = currentShelfItem(item), let source = store?.fileURL(for: current),
+      FileManager.default.isReadableFile(atPath: source.path) else { return "无法读取素材文件" }
+    return nil
+  }
+
   func export(_ item: ShelfItem, move: Bool) {
+    if let reason = exportUnavailableReason(for: item) {
+      error = reason
+      return
+    }
     presentingDialog = true
     defer { presentingDialog = false }
     NSApp.activate(ignoringOtherApps: true)
@@ -643,26 +778,37 @@ import UniformTypeIdentifiers
     WorkbenchAppearance.apply(to: panel)
     let current = currentShelfItem(item) ?? item
     panel.nameFieldStringValue = current.title
-    panel.title = move ? "移出暂存副本（原文件不变）" : "复制暂存文件"
+    panel.title = move ? "导出并移出灵感库" : "导出副本"
+    panel.prompt = move ? "导出并移出" : "导出"
+    if move {
+      panel.message = isPinned(item.id)
+        ? "导出成功后，库内素材将移到「最近删除」并取消固定。"
+        : "导出成功后，库内素材将移到「最近删除」。"
+    }
     guard panel.runModal() == .OK, let destination = panel.url else { return }
     _ = exportOwnedCopy(item, to: destination, move: move)
   }
   @discardableResult func exportOwnedCopy(_ item: ShelfItem, to destination: URL, move: Bool)
     -> Bool
   {
-    attempt {
+    let wasPinned = move && isPinned(item.id)
+    let exported = attempt {
       let shelf = try requireStore()
       guard let item = currentShelfItem(item) else { throw ShelfError.staleItem }
       if move {
-        try shelf.moveOwnedCopy(item, to: destination)
-        if let pinsStore, isPinned(item.id) {
-          try pinsStore.remove(item.id)
-          refreshPins()
-        }
+        try shelf.moveOwnedCopy(item, to: destination, wasPinned: wasPinned)
       } else {
         try shelf.exportCopy(item, to: destination)
       }
     }
+    if wasPinned {
+      // Refresh removes archived pins and hides them even when the pin index cannot be saved.
+      refreshPins()
+      if exported, pinsStore?.items.contains(where: { $0.id == item.id }) == true {
+        shelfNotice = "文件已导出，素材已移到「最近删除」，图钉状态未能保存。"
+      }
+    }
+    return exported
   }
 
   func open(_ url: URL) {
@@ -672,11 +818,19 @@ import UniformTypeIdentifiers
     }
     if !NSWorkspace.shared.open(url) { error = "无法打开该项目。" }
   }
+  var recoveryWriteUnavailableReason: String? {
+    if libraryOperationActive { return "资料库操作进行中，请稍后重试" }
+    return mayWrite ? nil : "资料库不可写，无法移出待恢复的文件"
+  }
   private func reconcileRecoveredCapture() {
     if let source = recoveryCaptureURL, !Self.isOwnedTemporaryCapture(source) {
       recoveryCaptureURL = nil
-      if mayWrite, LocalStateIO.isPlainDirectoryOrMissing(root) {
-        try? FileManager.default.removeItem(at: root.appendingPathComponent("pending-capture.json"))
+      if captureFeedback?.kind == .recovery { captureFeedback = nil }
+      let record = root.appendingPathComponent("pending-capture.json")
+      if mayWrite, let data = try? LocalStateIO.readIfPresent(record, maxBytes: 16_384),
+        (try? JSONDecoder().decode(URL.self, from: data)) == source
+      {
+        try? FileManager.default.removeItem(at: record)
       }
       captureNotice = "待另存的截图已失效。"
     }
@@ -705,7 +859,8 @@ import UniformTypeIdentifiers
     _ = saveRecoveredCapture(to: destination, revealShelf: revealShelf)
   }
   @discardableResult func saveRecoveredCapture(to destination: URL, revealShelf: Bool = true) -> Bool {
-    guard let source = recoveryCaptureURL, Self.isOwnedTemporaryCapture(source) else {
+    reconcileRecoveredCapture()
+    guard let source = recoveryCaptureURL else {
       recoveredCaptureSaveFailed(
         "恢复截图已不可用，原文件没有改动。", retryable: false, revealShelf: revealShelf)
       return false
@@ -737,6 +892,7 @@ import UniformTypeIdentifiers
     }
   }
   func revealRecoveredCapture() {
+    reconcileRecoveredCapture()
     if let url = recoveryCaptureURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
   }
   func revealDataFolder() { NSWorkspace.shared.activateFileViewerSelecting([root]) }
@@ -770,6 +926,7 @@ import UniformTypeIdentifiers
       previewingImage == nil
     else { return }
     captureFeedback = nil
+    if latestCaptureID != nil { imageSaveReceipt = nil }
     guard !colorSampler.isActive else {
       captureProblem(.failure, "请按 Esc 结束取色，然后重试。", revealShelf: revealShelf)
       return
@@ -782,7 +939,8 @@ import UniformTypeIdentifiers
     }
     reconcileRecoveredCapture()
     guard recoveryCaptureURL == nil else {
-      captureProblem(.recovery, "请先另存上一张截图。", revealShelf: revealShelf)
+      // Keep the warning about saving before quitting if the recovery record couldn't be written.
+      captureProblem(.recovery, captureNotice ?? "请先另存上一张截图。", revealShelf: revealShelf)
       return
     }
     guard mayWrite, store != nil else {
@@ -795,7 +953,6 @@ import UniformTypeIdentifiers
     capturing = true
     referenceCoordinator?.setHidden(true, reason: .screenshot)
     captureNotice = nil
-    latestCaptureID = nil
     capturePermissionRequired = false
     error = nil
     let temp = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -833,8 +990,7 @@ import UniformTypeIdentifiers
         let saved = self.saveImportedFile(
           temp, title: "截图 " + formatter.string(from: Date()) + ".png",
           revealShelf: revealShelf, origin: .screenshot)
-        if let saved {
-          self.latestCaptureID = saved.item.id
+        if saved != nil {
           self.captureNotice = nil
         } else {
           preserve = true

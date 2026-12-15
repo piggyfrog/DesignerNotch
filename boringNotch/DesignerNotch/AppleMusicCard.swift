@@ -9,6 +9,11 @@ enum MusicCardMetrics {
   static let columnGap: CGFloat = 14
   static let playbackButtonSize: CGFloat = 34
   static let playbackButtonGap: CGFloat = 12
+  // Reserve the two text lines and the time readout while track details load.
+  static let trackInfoHeight: CGFloat = 35
+  static let progressTrackHeight: CGFloat = 15
+  static let rowGap: CGFloat = 9
+  static let feedbackHeight: CGFloat = 24
 }
 
 @MainActor struct AppleMusicCard: View {
@@ -17,16 +22,17 @@ enum MusicCardMetrics {
   let compact: () -> Void
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 9) {
+    VStack(alignment: .leading, spacing: MusicCardMetrics.rowGap) {
       if music.state.showsActivity && usesHorizontalLayout {
         HStack(alignment: .top, spacing: MusicCardMetrics.columnGap) {
           cover(size: MusicCardMetrics.coverSize)
           VStack(alignment: .leading, spacing: 0) {
             trackInfo
+              .frame(minHeight: MusicCardMetrics.trackInfoHeight, alignment: .leading)
             Spacer(minLength: 4)
             controls
             Spacer(minLength: 6)
-            AppleMusicProgressBar(music: music)
+            progressBar
           }
           .frame(height: MusicCardMetrics.coverSize)
         }
@@ -35,12 +41,13 @@ enum MusicCardMetrics {
           cover(size: 52)
           trackInfo
         }
-        if music.state.showsActivity { AppleMusicProgressBar(music: music) }
+        if music.state.showsActivity { progressBar }
         controls
       }
       if music.commandFailed {
-        Text("播放控制失败。")
+        Text("播放控制失败")
           .font(.caption).foregroundStyle(musicSecondaryText)
+          .frame(height: MusicCardMetrics.feedbackHeight - MusicCardMetrics.rowGap)
       }
     }
     .padding(MusicCardMetrics.inset)
@@ -50,13 +57,21 @@ enum MusicCardMetrics {
     .accessibilityLabel("Apple Music 播放卡")
   }
 
+  private var progressBar: some View {
+    let details = music.state.track?.details
+    return AppleMusicProgressBar(progress: details?.progress, trackID: details?.trackID,
+      playing: music.state.playback == .playing, busy: music.busy, seek: music.seek)
+      // A drag belongs to the original track, even when the player advances under the pointer.
+      .id(details?.trackID)
+  }
+
   private var trackInfo: some View {
     VStack(alignment: .leading, spacing: 3) {
-      Text(music.state.track?.title ?? music.state.statusText)
-        .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-        .help(music.state.track?.title ?? music.state.statusText)
+      WorkbenchFittingText(music.state.track?.title ?? music.state.statusText, truncation: .tail)
+        .font(.system(size: 15, weight: .semibold))
       if let artist = music.state.track?.artist {
-        Text(artist).font(.caption).foregroundStyle(musicSecondaryText).lineLimit(1)
+        WorkbenchFittingText(artist, truncation: .tail)
+          .font(.caption).foregroundStyle(musicSecondaryText)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,77 +115,126 @@ enum MusicCardMetrics {
   private func playbackButton(
     _ control: AppleMusicControl, image: WorkbenchSymbol, label: String, prominent: Bool = false
   ) -> some View {
-    Button { music.control(control) } label: {
+    let info = NotchToolInformation.musicControl(label, busy: music.busy)
+    return Button { music.control(control) } label: {
       WorkbenchGlyph(image, size: prominent ? 17 : 14)
         .frame(width: MusicCardMetrics.playbackButtonSize, height: MusicCardMetrics.playbackButtonSize)
-        .background(.white.opacity(prominent ? 0.17 : 0.06), in: Circle())
-        .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .help(label).accessibilityLabel(label)
+    .buttonStyle(IslandRoundButtonStyle(restingOpacity: prominent ? 0.17 : 0.06))
+    .help(info.help ?? label).accessibilityLabel(label)
   }
 }
 
-@MainActor private struct AppleMusicProgressBar: View {
-  @ObservedObject var music: AppleMusicMonitor
-  @State private var draft: Scrub?
-
-  private struct Scrub {
-    let trackID: String
-    var position: TimeInterval?
-  }
+@MainActor struct AppleMusicProgressBar: View {
+  let progress: AppleMusicProgress?
+  let trackID: String?
+  let playing: Bool
+  let busy: Bool
+  let seek: (TimeInterval, String) -> Void
+  @State private var draft: MusicProgressDraft?
+  @State private var showsRemaining = false
 
   var body: some View {
-    let details = music.state.track?.details
-    let playing = music.state.playback == .playing
-    if let progress = details?.progress {
+    if let progress {
       TimelineView(.animation(minimumInterval: 1.0 / 12, paused: !playing || draft != nil)) { _ in
         let current = progress.displayedPosition(at: ProcessInfo.processInfo.systemUptime, playing: playing)
-        let position = draft?.trackID == details?.trackID ? draft?.position ?? current : current
+        let position = min(draft?.position ?? current, progress.duration)
+        let times = MusicProgressTimes(position: position, duration: progress.duration)
         VStack(spacing: 3) {
-          if let trackID = details?.trackID {
+          if let trackID {
             Slider(value: Binding(get: { position }, set: { value in
-              if let draft {
-                guard draft.trackID == trackID else { return }
-                self.draft?.position = value
+              if draft != nil {
+                draft?.position = value
               } else {
-                music.seek(to: value, trackID: trackID)
+                seek(value, trackID)
               }
             }), in: 0...progress.duration, onEditingChanged: { isEditing in
               if isEditing {
-                draft = Scrub(trackID: trackID, position: nil)
-              } else if let draft {
-                self.draft = nil
-                if let position = draft.position { music.seek(to: position, trackID: draft.trackID) }
+                draft = MusicProgressDraft()
+              } else {
+                let value = draft?.position
+                draft = nil
+                if let value { seek(value, trackID) }
               }
             })
-            .disabled(music.busy)
+            .frame(height: MusicCardMetrics.progressTrackHeight)
+            .disabled(busy)
             .accessibilityLabel("播放进度")
-            .accessibilityValue(timecode(position) + " / " + timecode(progress.duration))
+            .accessibilityValue(times.accessibilityValue)
           } else {
-            ProgressView(value: position, total: progress.duration).frame(height: 15)
+            ProgressView(value: position, total: progress.duration)
+              .frame(height: MusicCardMetrics.progressTrackHeight)
+              .contentShape(Rectangle())
+              .help("当前曲目无法调整进度")
               .accessibilityLabel("播放进度")
+              .accessibilityValue(times.accessibilityValue)
           }
-          HStack {
-            Text(timecode(position))
-            Spacer(minLength: 8)
-            Text(timecode(progress.duration))
-          }
-          .font(.caption2.monospacedDigit()).foregroundStyle(musicSecondaryText)
-          .accessibilityHidden(true)
+          MusicProgressLabels(times: times, showsRemaining: showsRemaining) { showsRemaining = $0 }
         }
         .controlSize(.small).tint(.white)
       }
+      .onDisappear {
+        draft = nil
+        showsRemaining = false
+      }
     } else {
-      Capsule().fill(.white.opacity(0.16)).frame(height: 3).padding(.vertical, 4)
-        .accessibilityHidden(true)
+      VStack(spacing: 3) {
+        Capsule().fill(.white.opacity(0.16)).frame(height: 3)
+          .frame(height: MusicCardMetrics.progressTrackHeight)
+          .contentShape(Rectangle())
+          .help("暂时无法读取播放进度")
+          .accessibilityLabel("暂时无法读取播放进度")
+        Text("0:00").font(.caption2.monospacedDigit()).hidden().allowsHitTesting(false)
+      }
     }
   }
 
-  private func timecode(_ time: TimeInterval) -> String {
-    let seconds = Int(time)
+  private struct MusicProgressDraft {
+    var position: TimeInterval?
+  }
+}
+
+struct MusicProgressTimes {
+  let elapsed: String
+  let total: String
+  let remaining: String
+
+  init(position: TimeInterval, duration: TimeInterval) {
+    let seconds = Int(min(max(0, position), duration))
+    elapsed = Self.timecode(seconds)
+    total = Self.timecode(Int(duration))
+    remaining = Self.timecode(Int(duration) - seconds)
+  }
+
+  var accessibilityValue: String { "\(elapsed) / \(total)，剩余 \(remaining)" }
+
+  private static func timecode(_ seconds: Int) -> String {
     let minutes = seconds / 60
     if minutes < 60 { return String(format: "%d:%02d", minutes, seconds % 60) }
     return String(format: "%d:%02d:%02d", minutes / 60, minutes % 60, seconds % 60)
+  }
+}
+
+struct MusicProgressLabels: View {
+  let times: MusicProgressTimes
+  let showsRemaining: Bool
+  let hover: (Bool) -> Void
+
+  var body: some View {
+    HStack {
+      Text(times.elapsed)
+      Spacer(minLength: 8)
+      // Reserve the widest countdown so crossing a digit boundary never toggles hover.
+      Text("−" + times.total).hidden()
+        .overlay(alignment: .trailing) {
+          Text(showsRemaining ? "−" + times.remaining : times.total)
+            .foregroundStyle(showsRemaining ? .white : musicSecondaryText)
+        }
+        .contentShape(Rectangle())
+        .onHover(perform: hover)
+    }
+    .lineLimit(1)
+    .font(.caption2.monospacedDigit()).foregroundStyle(musicSecondaryText)
+    .accessibilityHidden(true)
   }
 }

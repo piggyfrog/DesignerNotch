@@ -20,6 +20,7 @@ public struct ReferenceWindowState: Codable, Equatable, Sendable, Identifiable {
 
 /// Settings and shelf UUIDs only; never owns images or stores external file paths.
 public final class ReferenceWindowStore {
+  public static let openLimit = 4
   public private(set) var items: [ReferenceWindowState] = []
   private var lastData: Data?
   private let file: URL
@@ -35,7 +36,7 @@ public final class ReferenceWindowStore {
     try Self.validate(items)
   }
   private static func validate(_ items: [ReferenceWindowState]) throws {
-    guard items.count <= 24, items.filter(\.isOpen).count <= 4,
+    guard items.count <= 24, items.filter(\.isOpen).count <= openLimit,
       Set(items.map(\.id)).count == items.count,
       items.allSatisfy(\.isValid)
     else { throw CocoaError(.fileReadCorruptFile) }

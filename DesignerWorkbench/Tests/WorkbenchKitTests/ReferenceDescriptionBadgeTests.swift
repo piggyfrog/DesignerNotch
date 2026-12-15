@@ -5,6 +5,90 @@ import XCTest
 @testable import WorkbenchKit
 
 final class ReferenceDescriptionBadgeTests: XCTestCase {
+  @MainActor func testOnlyClippedChipInteriorsOfferHelpAndNeverTheResizeBorderOrCloseButton() throws {
+    let label = "Editorial Architecture"
+    let regular = CGRect(x: 0, y: 0, width: 420, height: 180)
+    let full = try XCTUnwrap(ReferenceDescriptionBadge.layout(label, in: regular).first)
+    XCTAssertNil(full.helpRect(in: regular))
+    XCTAssertNil(full.help(at: CGPoint(x: full.background.midX, y: full.background.midY), in: regular))
+    for width: CGFloat in [32, 52, 93, 108] {
+      let bounds = CGRect(x: 0, y: 0, width: width, height: 145)
+      let chips = ReferenceDescriptionBadge.layout(label + " · 红 · 橙 · 第四项", in: bounds)
+      let clipped = try XCTUnwrap(chips.first(where: { $0.text.string == label }))
+      let rect = try XCTUnwrap(clipped.helpRect(in: bounds))
+      let center = CGPoint(x: rect.midX, y: rect.midY)
+      XCTAssertEqual(clipped.help(at: center, in: bounds), label)
+      XCTAssertEqual(ReferenceFrameGeometry.hit(center, in: bounds), .move)
+      XCTAssertFalse(rect.intersects(ReferenceFrameGeometry.badgeRect(in: bounds)))
+      XCTAssertNil(clipped.help(at: clipped.background.origin, in: bounds))
+      XCTAssertNil(clipped.help(at: CGPoint(x: 6, y: rect.midY), in: bounds))
+      XCTAssertNil(clipped.help(at: CGPoint(x: rect.midX, y: 6), in: bounds))
+      XCTAssertFalse(chips.contains { $0.text.string == "第四项" })
+    }
+  }
+
+  @MainActor func testReferenceCursorMatchesAllEightResizeRegions() {
+    let bounds = CGRect(x: 0, y: 0, width: 280, height: 160)
+    let points: [CGPoint] = [
+      .init(x: 4, y: 156), .init(x: 276, y: 156), .init(x: 4, y: 4), .init(x: 276, y: 4),
+      .init(x: 4, y: 80), .init(x: 276, y: 80), .init(x: 140, y: 156), .init(x: 140, y: 4),
+    ]
+    var edges: [ReferenceResizeEdges] = []
+    for point in points {
+      guard case .resize(let edge)? = ReferenceFrameGeometry.hit(point, in: bounds) else {
+        return XCTFail("Expected a resize region at \(point)")
+      }
+      edges.append(edge)
+    }
+    if #available(macOS 15, *) {
+      XCTAssertEqual(edges.map { ReferenceResizeCursor.position(for: $0) },
+        [.topLeft, .topRight, .bottomLeft, .bottomRight, .left, .right, .top, .bottom])
+    }
+    let fallback = edges.map { ReferenceResizeCursor.fallback(for: $0) }
+    XCTAssertTrue(fallback[0] === fallback[3])
+    XCTAssertTrue(fallback[1] === fallback[2])
+    XCTAssertFalse(fallback[0] === fallback[1])
+    XCTAssertEqual(fallback[0].hotSpot, CGPoint(x: 10, y: 10))
+    XCTAssertEqual(fallback[1].hotSpot, fallback[0].hotSpot)
+    XCTAssertEqual(fallback[4], .resizeLeftRight)
+    XCTAssertEqual(fallback[5], .resizeLeftRight)
+    XCTAssertEqual(fallback[6], .resizeUpDown)
+    XCTAssertEqual(fallback[7], .resizeUpDown)
+  }
+
+  func testHoverFollowsTheRoundedFrameAndTheCloseCircle() {
+    let bounds = CGRect(x: 0, y: 0, width: 320, height: 180)
+    func hover(_ point: CGPoint?) -> ReferenceOverlayState {
+      ReferenceOverlayState(pointer: point, in: bounds, gesture: nil)
+    }
+    XCTAssertEqual(hover(nil), .hidden)
+    XCTAssertEqual(hover(CGPoint(x: 0.5, y: 0.5)), .hidden)
+    XCTAssertEqual(hover(CGPoint(x: -1, y: 90)), .hidden)
+    XCTAssertEqual(hover(CGPoint(x: 3, y: 90)), .details)
+    XCTAssertEqual(hover(CGPoint(x: 159, y: 90)), .details)
+    let close = ReferenceFrameGeometry.badgeRect(in: bounds)
+    XCTAssertEqual(hover(close.origin), .details)
+    let center = hover(CGPoint(x: close.midX, y: close.midY))
+    XCTAssertEqual(center, .closeHovered)
+    XCTAssertTrue(center.showsDetails)
+  }
+
+  func testDraggingAndResizingKeepLabelsAndCloseButtonOutOfTheWay() {
+    let bounds = CGRect(x: 0, y: 0, width: 320, height: 180)
+    let pointer = CGPoint(x: 140, y: 80)
+    let areas = [CGRect(x: -640, y: -360, width: 1280, height: 720)]
+    for mode in [ReferenceFrameHit.move, .resize(.left)] {
+      var gesture = ReferenceFrameGesture(
+        frame: bounds, pointer: pointer, mode: mode, imageSize: bounds.size)
+      XCTAssertEqual(ReferenceOverlayState(pointer: pointer, in: bounds, gesture: gesture), .hidden)
+      _ = gesture.update(pointer: CGPoint(x: 160, y: 80), areas: areas)
+      let state = ReferenceOverlayState(pointer: pointer, in: bounds, gesture: gesture)
+      XCTAssertFalse(state.showsDetails)
+      XCTAssertEqual(state, mode == .move ? .moving : .hidden)
+      XCTAssertEqual(ReferenceOverlayState(pointer: nil, in: bounds, gesture: gesture), state)
+    }
+  }
+
   @MainActor func testStoredTagsHaveIndividualBottomLeftBackgrounds() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

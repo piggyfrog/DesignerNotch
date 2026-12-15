@@ -2,7 +2,7 @@ import SwiftUI
 import WorkbenchKit
 
 struct NotchStripActions: View {
-  @ObservedObject var panel: DesignerNotchPanel
+  let panel: DesignerNotchPanel
   @ObservedObject var session: WorkbenchSession
   @ObservedObject var prompts: ImagePromptCoordinator
   let left: Bool
@@ -12,34 +12,18 @@ struct NotchStripActions: View {
       if left {
         tool(
           "关闭全部悬浮参考图",
+          detail: session.referenceOpenCount == 0 ? "暂无打开的参考图" : nil,
           glyph: {
             WorkbenchGlyph(.closeWindows, size: 14)
           }, action: { _ = session.closeAllReferenceWindows() }
         )
         .disabled(session.referenceOpenCount == 0)
 
-        tool(
-          prompts.isDescribingPinnedImages ? "取消打标" : "为固定图片生成标签",
-          detail: prompts.pinnedDescriptionStatus,
-          glyph: {
-            if prompts.isDescribingPinnedImages {
-              ProgressView().controlSize(.small).scaleEffect(0.8)
-            } else {
-              WorkbenchGlyph(.tag, size: 14)
-            }
-          },
-          action: {
-            if prompts.isDescribingPinnedImages {
-              prompts.cancelPinnedImageDescriptions()
-            } else {
-              prompts.describePinnedImages()
-            }
-          }
-        )
-        .disabled(session.pinnedImageCount == 0 && !prompts.isDescribingPinnedImages)
+        descriptionTool
       } else {
         tool(
-          "清空图片栏",
+          "清空图钉栏",
+          detail: session.clearPinnedImagesHelp,
           glyph: {
             WorkbenchGlyph(.trash, size: 14)
           }, action: { _ = session.clearPinnedImages() }
@@ -54,11 +38,32 @@ struct NotchStripActions: View {
       }
     }
     .padding(4)
-    .background(.black, in: Capsule())
+    .background(.black, in: IslandAccessoryShape.stripActions)
     .overlay(Capsule().strokeBorder(.white.opacity(0.15), lineWidth: 1).allowsHitTesting(false))
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .onHover { panel.hover($0) }
+    .modifier(IslandAccessoryHover(shape: .stripActions, changed: panel.hover))
     .preferredColorScheme(.dark)
+  }
+
+  @ViewBuilder private var descriptionTool: some View {
+    switch prompts.pinDescriptionAction {
+    case .cancel:
+      tool("取消生成固定图片信息", detail: prompts.pinnedDescriptionStatus,
+        glyph: { ProgressView().controlSize(.small).scaleEffect(0.8) },
+        action: prompts.cancelPinnedImageDescriptions)
+    case .showInstallation:
+      tool("查看本地模型安装选项", glyph: { WorkbenchGlyph(.tag, size: 14) }) {
+        guard prompts.pinDescriptionAction == .showInstallation else { return }
+        prompts.describePinnedImages()
+        panel.selectFunction(1)
+      }
+    case .generate:
+      tool("补全固定图片的标签和描述", glyph: { WorkbenchGlyph(.tag, size: 14) },
+        action: prompts.describePinnedImages)
+    case .disabled(let reason):
+      tool("补全固定图片的标签和描述", detail: reason, glyph: { WorkbenchGlyph(.tag, size: 14) },
+        action: {}).disabled(true)
+    }
   }
 
   private func tool<Glyph: View>(
@@ -68,9 +73,8 @@ struct NotchStripActions: View {
     Button(action: action) {
       glyph().font(.system(size: 14, weight: .medium))
         .frame(width: 28, height: 28)
-        .contentShape(Rectangle())
     }
-    .buttonStyle(.borderless)
+    .buttonStyle(IslandRoundButtonStyle())
     .help(detail.map { title + "\n" + $0 } ?? title)
     .accessibilityLabel(title)
   }

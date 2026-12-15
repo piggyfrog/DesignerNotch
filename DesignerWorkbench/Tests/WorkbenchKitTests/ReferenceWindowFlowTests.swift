@@ -10,6 +10,7 @@ import XCTest
   let closed: () -> Void
   var shown = 0, hidden = 0, dismissed = 0, constrained = 0
   var imageDescription: String?
+  var descriptionUpdates = 0
   init(
     _ state: ReferenceWindowState, _ changed: @escaping (ReferenceWindowState) -> Void,
     _ closed: @escaping () -> Void
@@ -19,18 +20,28 @@ import XCTest
     self.closed = closed
   }
   func show() { shown += 1 }
+  func place(at point: CGPoint, in areas: [CGRect]) {
+    let size = state.frame.insetBy(dx: ReferenceFrameGeometry.border, dy: ReferenceFrameGeometry.border).size
+    state.frame = ReferenceFrameGeometry.placed(state.frame, at: point, imageSize: size, in: areas)
+    changed(state)
+  }
   func hide() { hidden += 1 }
   func dismiss() { dismissed += 1 }
   func constrainToScreens() { constrained += 1 }
-  func setImageDescription(_ description: String?) { imageDescription = description }
+  func setImageDescription(_ description: String?) {
+    imageDescription = description
+    descriptionUpdates += 1
+  }
   func userClose() { closed() }
 }
 @MainActor private final class FakeReferenceFactory {
   var windows: [UUID: FakeReferenceWindow] = [:]
+  var lastDetails: ReferenceImageDetails?
   func make(
-    _ state: ReferenceWindowState, _ model: WorkbenchModel,
+    _ state: ReferenceWindowState, _ model: WorkbenchModel, _ details: ReferenceImageDetails,
     _ changed: @escaping (ReferenceWindowState) -> Void, _ closed: @escaping () -> Void
   ) -> any ReferenceWindowHosting {
+    lastDetails = details
     let window = FakeReferenceWindow(state, changed, closed)
     windows[state.id] = window
     return window
@@ -67,23 +78,217 @@ import XCTest
   }
 }
 final class ReferenceWindowFlowTests: XCTestCase {
+  @MainActor func testDropShowsVerifiedThumbnailImmediatelyThenRefinesAtTheSameAspect() async throws {
+    let f = try ReferenceFixture()
+    defer { f.cleanup() }
+    let item = try XCTUnwrap(f.model.items.first)
+    let file = try XCTUnwrap(f.model.pinnedFile(item.id))
+    try TestRaster.writePNG(to: file, width: 2049, height: 983)
+    let drag = try XCTUnwrap(f.model.beginPinDrag(item.id, intent: .reference, thumbnail: nil))
+    XCTAssertTrue(f.model.completePinDrop(drag.transaction.payload, target: .reference(.zero)))
+    let details = try XCTUnwrap(f.factory.lastDetails)
+    XCTAssertTrue(details.thumbnail.image === drag.pixels)
+    XCTAssertEqual(details.pixelSize, CGSize(width: 2049, height: 983))
+
+    _ = NSApplication.shared
+    let surface = ReferenceImageSurface(
+      model: f.model, id: item.id, pixelSize: details.pixelSize, preview: details.thumbnail,
+      frameChanged: { _ in }, sizeChanged: { _ in XCTFail("Refining the image must not move the frame") },
+      close: {})
+    defer { surface.shutdown() }
+    surface.setFrameSize(CGSize(width: 401, height: 241))
+    let firstFrame = surface.imageFrame
+    XCTAssertEqual(firstFrame.width / firstFrame.height, 2049 / 983, accuracy: 0.00001)
+    let first = try XCTUnwrap(surface.image)
+    XCTAssertEqual(first.size.width, 96)
+    for _ in 0..<200 where surface.image === first { try await Task.sleep(for: .milliseconds(5)) }
+    let refined = try XCTUnwrap(surface.image)
+    XCTAssertEqual(refined.size.width, 1600)
+    XCTAssertEqual(surface.imageFrame, firstFrame)
+    XCTAssertEqual(try Data(contentsOf: f.original), f.bytes)
+  }
+
+  @MainActor func testDropRechecksTheFileAfterDraggingBeforeShowingAnyThumbnail() throws {
+    let f = try ReferenceFixture()
+    defer { f.cleanup() }
+    let item = try XCTUnwrap(f.model.items.first)
+    let file = try XCTUnwrap(f.model.pinnedFile(item.id))
+    let drag = try XCTUnwrap(f.model.beginPinDrag(item.id, intent: .reference, thumbnail: nil))
+    try TestRaster.writePNG(to: file, width: 28, height: 65)
+    XCTAssertTrue(f.model.completePinDrop(drag.transaction.payload, target: .reference(.zero)))
+    let replacement = try XCTUnwrap(f.factory.lastDetails)
+    XCTAssertFalse(replacement.thumbnail.image === drag.pixels)
+    XCTAssertEqual(replacement.pixelSize, CGSize(width: 28, height: 65))
+    XCTAssertTrue(f.coordinator.closeAllOpenWindows())
+    let next = try XCTUnwrap(f.model.beginPinDrag(item.id, intent: .reference))
+    try Data("broken".utf8).write(to: file, options: .atomic)
+    XCTAssertFalse(f.model.completePinDrop(next.payload, target: .reference(.zero)))
+    XCTAssertNil(f.model.activePinDrag)
+    XCTAssertEqual(f.model.referenceOpenCount, 0)
+    XCTAssertEqual(try Data(contentsOf: f.original), f.bytes)
+  }
+
+  @MainActor func testReferenceRetainsVisibleImageOnReactivationAndTracksRenamesAndReplacements() async throws {
+    let f = try ReferenceFixture()
+    defer { f.cleanup() }
+    let item = try XCTUnwrap(f.model.items.first)
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 160, height: 160),
+      styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let surface = ReferenceImageSurface(
+      model: f.model, id: item.id, pixelSize: CGSize(width: 4, height: 4),
+      frameChanged: { _ in }, sizeChanged: { _ in }, close: {})
+    window.contentView = surface
+    defer {
+      surface.shutdown()
+      window.contentView = nil
+      window.close()
+    }
+    for _ in 0..<200 where surface.image == nil { try await Task.sleep(for: .milliseconds(5)) }
+    let initial = try XCTUnwrap(surface.image)
+    f.model.refreshImageViews()
+    surface.refresh()
+    XCTAssertTrue(initial === surface.image)
+
+    try f.model.applyImageContentTitles([item.id: "玻璃器皿"], replacingExisting: true)
+    let current = try XCTUnwrap(f.model.items.first)
+    XCTAssertNotEqual(current.title, item.title)
+    for _ in 0..<100 where window.title != current.title + " · 悬浮参考" {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertEqual(window.title, current.title + " · 悬浮参考")
+    XCTAssertEqual(surface.accessibilityLabel(), "悬浮参考图：" + current.title)
+    XCTAssertTrue(initial === surface.image)
+
+    let file = try XCTUnwrap(f.model.url(for: current))
+    let plan = try await MediaFormatConverter.prepare(file: file, kind: .images)
+    let output = f.root.appendingPathComponent("converted.jpg")
+    try await MediaFormatConverter.convert(file: file, version: plan.version, to: .image(.jpeg), output: output)
+    let replacement = try f.model.commitFormatConversion(output, item: current, version: plan.version,
+      destination: .replace)
+    for _ in 0..<200 where surface.image == nil || surface.image === initial {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertNotNil(surface.image)
+    XCTAssertFalse(initial === surface.image)
+    XCTAssertEqual(window.title, replacement.item.title + " · 悬浮参考")
+    XCTAssertEqual(surface.accessibilityLabel(), "悬浮参考图：" + replacement.item.title)
+
+    let converted = try XCTUnwrap(f.model.url(for: replacement.item))
+    let validPixels = try Data(contentsOf: converted)
+    try Data("invalid".utf8).write(to: converted, options: .atomic)
+    f.model.refreshImageViews()
+    for _ in 0..<200 where surface.image != nil { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertNil(surface.image, "A failed replacement must not leave the old image visible")
+    try validPixels.write(to: converted, options: .atomic)
+    f.model.refreshImageViews()
+    for _ in 0..<200 where surface.image == nil { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertNotNil(surface.image)
+    XCTAssertFalse(window.isVisible)
+    XCTAssertEqual(try Data(contentsOf: f.original), f.bytes)
+  }
+
+  @MainActor func testDroppingTheSamePinAgainPlacesItsExistingWindowWithoutLosingScale() throws {
+    let f = try ReferenceFixture(count: 4)
+    defer { f.cleanup() }
+    let model = f.model
+    for pin in model.pinnedImages { XCTAssertTrue(model.openReference(pin.id)) }
+    let id = try XCTUnwrap(model.pinnedImages.first?.id)
+    let window = try XCTUnwrap(f.factory.windows[id])
+    let original = CGRect(x: 114, y: 158, width: 184, height: 184)
+    window.state.frame = original
+    window.changed(window.state)
+    let point = CGPoint(x: 845, y: 568)
+    let target = PinDropTarget.reference(point)
+    let drag = try XCTUnwrap(model.beginPinDrag(id, intent: .reference))
+    XCTAssertEqual(model.pinDropAction(drag.payload, target: target), .reference(id, point))
+    XCTAssertEqual(window.state.frame, original)
+    XCTAssertTrue(model.completePinDrop(drag.payload, target: target))
+    XCTAssertEqual(model.referenceOpenCount, 4)
+    XCTAssertTrue(window === f.factory.windows[id])
+    XCTAssertEqual(window.state.frame.size, original.size)
+    XCTAssertEqual(window.state.frame.midX, point.x, accuracy: 0.01)
+    XCTAssertEqual(window.state.frame.midY, point.y, accuracy: 0.01)
+    let placed = window.state.frame
+    XCTAssertTrue(model.openReference(id))
+    XCTAssertFalse(model.openReference(id, at: CGPoint(x: CGFloat.nan, y: 20)))
+    XCTAssertEqual(window.state.frame, placed)
+    f.coordinator.flush()
+    let store = try ReferenceWindowStore(file: model.root.appendingPathComponent("reference-windows.json"))
+    XCTAssertEqual(store.items.first(where: { $0.id == id })?.frame, placed)
+    XCTAssertEqual(try Data(contentsOf: f.original), f.bytes)
+  }
+
+  @MainActor func testFullReferenceSetOnlyBlocksNewWindowsAndUpdatesPinHelpWhenSpaceReturns() throws {
+    let f = try ReferenceFixture(count: 5)
+    defer { f.cleanup() }
+    let model = f.model
+    let pins = model.pinnedImages
+    guard pins.count == 5 else { return XCTFail("Missing test pins") }
+    let existing = pins[0]
+    let other = pins[4]
+    let tile = PinDragSourceView(model: model, id: other.id, title: other.title, click: {})
+    XCTAssertEqual(tile.toolTip, other.title)
+    for pin in pins.prefix(4) { XCTAssertTrue(f.coordinator.open(pin.id)) }
+    XCTAssertEqual(model.referenceAction(for: existing.id), .show)
+    XCTAssertEqual(model.referenceAction(for: other.id), .full)
+    tile.updateTitle(other.title)
+    XCTAssertTrue(tile.toolTip?.contains("请先关闭一张") == true)
+    let menu = try XCTUnwrap(tile.pinMenu())
+    XCTAssertEqual(menu.item(withTitle: ReferenceAction.full.menuTitle)?.isEnabled, false)
+    XCTAssertEqual(menu.item(withTitle: "取消固定")?.isEnabled, true)
+    let showTile = PinDragSourceView(model: model, id: existing.id, title: existing.title, click: {})
+    XCTAssertEqual(showTile.pinMenu()?.item(withTitle: ReferenceAction.show.menuTitle)?.isEnabled, true)
+    let drag = try XCTUnwrap(model.beginPinDrag(other.id, intent: .reference))
+    let point = CGPoint(x: 135, y: 411)
+    XCTAssertEqual(model.pinDropAction(drag.payload, target: .reference(point)), .none)
+    XCTAssertEqual(model.pinDropAction(drag.payload, target: .pin(existing.id)), .reorder(other.id, existing.id))
+    XCTAssertEqual(model.pinDropAction(drag.payload, target: .trash), .unpin(other.id))
+    XCTAssertFalse(model.completePinDrop(drag.payload, target: .reference(point)))
+    XCTAssertNil(model.activePinDrag)
+    XCTAssertEqual(model.referenceNotice, ReferenceAction.full.unavailableReason)
+    XCTAssertEqual(model.pinnedImages, pins)
+    f.factory.windows[existing.id]?.userClose()
+    tile.updateTitle(other.title)
+    XCTAssertEqual(tile.toolTip, other.title)
+    XCTAssertNil(model.referenceNotice)
+    XCTAssertEqual(tile.pinMenu()?.item(withTitle: ReferenceAction.open.menuTitle)?.isEnabled, true)
+    XCTAssertTrue(model.openReference(other.id))
+    XCTAssertEqual(model.referenceOpenCount, 4)
+  }
+
   @MainActor func testSavedDescriptionsFollowIndividualOpenReferenceWindows() throws {
     let f = try ReferenceFixture(count: 2)
     defer { f.cleanup() }
     let items = f.model.items
     let old = "淡绿色椭圆与粉色矩形在深紫色背景上并置。"
     let short = "插画 · 几何 · 扁平"
-    f.coordinator.updateImageDescriptions([items[0].id: old])
+    f.coordinator.updateImageTags([items[0].id: [old]])
     for item in items { XCTAssertTrue(f.coordinator.open(item.id)) }
     let first = try XCTUnwrap(f.factory.windows[items[0].id])
     let second = try XCTUnwrap(f.factory.windows[items[1].id])
     XCTAssertEqual(first.imageDescription, old)
     XCTAssertNil(second.imageDescription)
-    f.coordinator.updateImageDescriptions([items[0].id: old, items[1].id: short])
+    f.coordinator.updateImageTags([items[0].id: [old], items[1].id: ["插画", "几何", "扁平", "冬季"]])
     XCTAssertEqual(first.imageDescription, old)
     XCTAssertEqual(second.imageDescription, short)
+    XCTAssertEqual(first.descriptionUpdates, 1)
+    XCTAssertEqual(second.descriptionUpdates, 2)
+    f.coordinator.updateImageTags([items[0].id: [old], items[1].id: ["插画", "几何", "扁平", "夏季"],
+      UUID(): ["其他素材"]])
+    XCTAssertEqual(second.descriptionUpdates, 2, "Unrelated and search-only tags should not redraw the window")
+    f.coordinator.updateImageTags([items[1].id: ["夏季", "插画", "几何", "扁平"]])
+    XCTAssertNil(first.imageDescription)
+    XCTAssertEqual(second.imageDescription, "夏季 · 插画 · 几何")
+    XCTAssertEqual(second.descriptionUpdates, 3)
     XCTAssertEqual(first.shown, 1, "Updating text must not reorder or recreate an open reference")
     XCTAssertEqual(second.shown, 1)
+    first.userClose()
+    f.coordinator.updateImageTags([items[0].id: ["重新打开", "新标签"]])
+    XCTAssertEqual(first.descriptionUpdates, 2)
+    XCTAssertTrue(f.coordinator.open(items[0].id))
+    XCTAssertEqual(f.factory.windows[items[0].id]?.imageDescription, "重新打开 · 新标签")
     XCTAssertEqual(f.model.items, items)
     XCTAssertEqual(try Data(contentsOf: f.original), f.bytes)
   }
@@ -127,6 +332,7 @@ final class ReferenceWindowFlowTests: XCTestCase {
 
     let point = CGPoint(x: 550, y: 440)
     let lockedDrop = try XCTUnwrap(f.model.beginPinDrag(next.id, intent: .reference))
+    XCTAssertEqual(f.model.pinDropAction(lockedDrop.payload, target: .reference(point)), .none)
     XCTAssertFalse(f.model.completePinDrop(lockedDrop.payload, target: .reference(point)))
     XCTAssertEqual(existing.shown, 1)
     XCTAssertNil(f.factory.windows[next.id])
@@ -141,6 +347,7 @@ final class ReferenceWindowFlowTests: XCTestCase {
     XCTAssertEqual(existing.shown, 1)
 
     let placement = try XCTUnwrap(f.model.beginPinDrag(next.id, intent: .reference))
+    XCTAssertEqual(f.model.pinDropAction(placement.payload, target: .reference(point)), .reference(next.id, point))
     XCTAssertTrue(f.model.completePinDrop(placement.payload, target: .reference(point)))
     XCTAssertEqual(existing.shown, 2)
     let window = try XCTUnwrap(f.factory.windows[next.id])

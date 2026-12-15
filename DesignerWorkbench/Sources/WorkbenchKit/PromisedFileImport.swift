@@ -21,15 +21,13 @@ import UniformTypeIdentifiers
       !receivers.isEmpty
     else { return false }
     let counts = receivers.map { max(1, max($0.fileNames.count, $0.fileTypes.count)) }
-    guard receivers.count <= 24, counts.allSatisfy({ $0 <= 24 }), counts.reduce(0, +) <= 24 else {
-      model.error = "每次最多导入 24 个文件。"
+    let limit = WorkbenchModel.importBatchLimit
+    let total = counts.count <= limit && counts.allSatisfy({ $0 <= limit }) ? counts.reduce(0, +) : limit + 1
+    if let reason = model.importLimitReason(count: total) {
+      model.error = reason
       return false
     }
-    guard model.canBeginImports(count: counts.reduce(0, +)) else {
-      model.error = "待导入素材过多。请稍后重试。"
-      return false
-    }
-    let generation = model.beginImports(count: counts.reduce(0, +))
+    let generation = model.beginImports(count: total)
     let browserMetadata: BrowserDropMetadata? = if receivers.count == 1, counts.first == 1 {
       BrowserDropMetadata(
         link: board.data(forType: .URL).flatMap { WorkbenchDropReceiver.decodedURL($0 as NSData) }
@@ -119,7 +117,7 @@ import UniformTypeIdentifiers
       }
       if model?.importDroppedFile(file, pinImage: pinImages,
         sourceURL: browserMetadata?.image ?? browserMetadata?.link) == true {
-        if !pinImages { model?.shelfNotice = "文件已导入。" }
+        if !pinImages, model?.imageSaveReceipt == nil { model?.shelfNotice = "文件已导入。" }
       } else {
         _ = model?.retainFailedTransfer(file)
       }
@@ -169,7 +167,7 @@ import UniformTypeIdentifiers
 
   static func canReceiveImage(_ sender: any NSDraggingInfo, model: WorkbenchModel?) -> Bool {
     let board = sender.draggingPasteboard
-    guard model?.mayWrite == true, board.availableType(from: [.init(PinnedImageDrag.typeIdentifier)]) == nil
+    guard board.availableType(from: [.init(PinnedImageDrag.typeIdentifier)]) == nil, model?.mayWrite == true
     else { return false }
     if PromisedFileImport.canRead(board)
       || board.availableType(from: imageFileTypes + [.html, chromiumImageHTML]) != nil {

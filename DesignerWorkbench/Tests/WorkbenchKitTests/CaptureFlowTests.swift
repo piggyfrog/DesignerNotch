@@ -22,6 +22,64 @@ import XCTest
   }
 }
 final class CaptureFlowTests: XCTestCase {
+  @MainActor func testSessionShowsPendingScreenshotUntilRecoveryIsSaved() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let original = files.temporaryDirectory.appendingPathComponent("designer-island-\(UUID().uuidString).png")
+    defer {
+      try? files.removeItem(at: original)
+      try? files.removeItem(at: root)
+    }
+    try files.createDirectory(at: root, withIntermediateDirectories: true)
+    try TestRaster.writePNG(to: original)
+    try JSONEncoder().encode(original).write(to: root.appendingPathComponent("pending-capture.json"))
+    let session = WorkbenchSession(root: root)
+    defer { session.shutdown() }
+    XCTAssertEqual(session.screenshotAction, .recovery)
+    XCTAssertEqual(session.model.screenshotAction, session.screenshotAction)
+    XCTAssertNil(session.model.recoveryWriteUnavailableReason)
+    session.model.libraryOperationActive = true
+    XCTAssertTrue(session.model.recoveryWriteUnavailableReason?.contains("进行中") == true)
+    session.model.libraryOperationActive = false
+    XCTAssertNil(session.model.recoveryWriteUnavailableReason)
+    XCTAssertTrue(session.model.saveRecoveredCapture(to: root.appendingPathComponent("recovered.png")))
+    XCTAssertEqual(session.screenshotAction, .capture)
+    XCTAssertEqual(session.model.screenshotAction, session.screenshotAction)
+  }
+
+  @MainActor func testMissingRecoveryFileClearsTheStaleActionAndOnlyItsOwnRecord() throws {
+    let files = FileManager.default
+    for replaced in [false, true] {
+      let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      let original = files.temporaryDirectory.appendingPathComponent("designer-island-\(UUID().uuidString).png")
+      defer {
+        try? files.removeItem(at: original)
+        try? files.removeItem(at: root)
+      }
+      try files.createDirectory(at: root, withIntermediateDirectories: true)
+      try TestRaster.writePNG(to: original)
+      let record = root.appendingPathComponent("pending-capture.json")
+      try JSONEncoder().encode(original).write(to: record)
+      let capture = MockCapture()
+      let model = WorkbenchModel(root: root, captureService: capture)
+      XCTAssertEqual(model.screenshotAction, .recovery)
+      model.captureNotice = "请在退出前另存截图。"
+      model.screenshot(revealShelf: false)
+      XCTAssertEqual(capture.calls, 0)
+      XCTAssertEqual(model.captureFeedback?.message, "请在退出前另存截图。")
+      try files.removeItem(at: original)
+      let other = Data("Different record".utf8)
+      if replaced { try other.write(to: record) }
+      let destination = root.appendingPathComponent("recovered.png")
+      XCTAssertFalse(model.saveRecoveredCapture(to: destination))
+      XCTAssertFalse(files.fileExists(atPath: destination.path))
+      XCTAssertNil(model.captureFeedback)
+      XCTAssertEqual(model.screenshotAction, .capture)
+      XCTAssertEqual(model.captureNotice, "待另存的截图已失效。")
+      XCTAssertEqual(try? Data(contentsOf: record), replaced ? other : nil)
+    }
+  }
+
   func testNativeSelectorStatusDistinguishesCancellationAndErrors() {
     XCTAssertEqual(
       SystemScreenshotCapture.outcome(status: 0, exited: true, bytes: nil, diagnostic: ""),
@@ -153,6 +211,35 @@ final class CaptureFlowTests: XCTestCase {
     XCTAssertNotNil(model.url(for: try XCTUnwrap(model.items.first)))
     XCTAssertEqual(WorkbenchModel(root: root).items.count, 1)
   }
+  @MainActor func testScreenshotPinFollowsTheReceiptEvenWhenTheFileWasImportedEarlier() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let capture = MockCapture()
+    let model = WorkbenchModel(root: root, captureService: capture)
+    let original = root.appendingPathComponent("original.png")
+    try TestRaster.writePNG(to: original)
+    let existing = try XCTUnwrap(model.saveImportedFile(original))
+    XCTAssertNil(model.latestCaptureID)
+
+    model.screenshot(revealShelf: false)
+    try Data(contentsOf: original).write(to: XCTUnwrap(capture.destination))
+    capture.finish(.saved)
+    XCTAssertTrue(try XCTUnwrap(model.imageSaveReceipt).wasDuplicate)
+    XCTAssertEqual(model.latestCaptureItem?.id, existing.item.id)
+    XCTAssertNil(model.captureNotice)
+    XCTAssertTrue(model.pinnedImages.isEmpty)
+    model.pinLatestCapture()
+    model.pinLatestCapture()
+    XCTAssertEqual(model.pinnedImages.map(\.id), [existing.item.id])
+    XCTAssertTrue(model.unpin(existing.item.id))
+
+    _ = try XCTUnwrap(model.saveImportedFile(original))
+    XCTAssertNil(model.latestCaptureID)
+    model.pinLatestCapture()
+    XCTAssertTrue(model.pinnedImages.isEmpty)
+    XCTAssertEqual(model.items.count, 1)
+  }
+
   @MainActor func testToolbarCaptureSavesInLibraryWithoutChangingTab() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -172,6 +259,13 @@ final class CaptureFlowTests: XCTestCase {
     XCTAssertEqual(model.selectedTab, 4)
     XCTAssertEqual(model.items.count, 1)
     XCTAssertFalse(model.capturing)
+    XCTAssertNotNil(model.latestCaptureID)
+    model.screenshot(revealShelf: false)
+    capture.finish(.cancelled)
+    XCTAssertNil(model.latestCaptureID)
+    XCTAssertNil(model.imageSaveReceipt)
+    model.pinLatestCapture()
+    XCTAssertTrue(model.pinnedImages.isEmpty)
   }
   @MainActor func testCancelledCaptureRejectsLateFileAndDuplicateCompletion() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -294,6 +388,7 @@ final class CaptureFlowTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: occupiedDestination), existingBytes)
     XCTAssertEqual(try Data(contentsOf: temporary), capturedBytes)
     XCTAssertEqual(model.recoveryCaptureURL, temporary)
+    XCTAssertEqual(model.screenshotAction, .recovery)
     model.screenshot(revealShelf: false)
     XCTAssertEqual(model.captureFeedback?.kind, .recovery)
     XCTAssertEqual(capture.calls, 1)
@@ -332,6 +427,7 @@ final class CaptureFlowTests: XCTestCase {
       let capture = MockCapture()
       let model = WorkbenchModel(root: root, captureService: capture)
       XCTAssertNotNil(model.captureNotice)
+      XCTAssertEqual(model.screenshotAction, .blocked)
       model.screenshot()
       XCTAssertEqual(capture.calls, 0)
       XCTAssertEqual(try Data(contentsOf: file), record)

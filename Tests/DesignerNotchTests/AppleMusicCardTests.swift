@@ -1,6 +1,7 @@
 import ApplicationServices
 import ImageIO
 import IslandCore
+import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
 
@@ -17,6 +18,32 @@ final class AppleMusicCardTests: XCTestCase {
     XCTAssertNil(AppleMusicProgress(position: 0, duration: 0, sampledAt: 101))
     XCTAssertNil(AppleMusicProgress(position: 0, duration: .infinity, sampledAt: 101))
     XCTAssertNil(AppleMusicProgress(position: .nan, duration: 120, sampledAt: 101))
+  }
+
+  func testProgressHoverShowsConsistentRemainingTimeAcrossDigitBoundaries() {
+    let initial = MusicProgressTimes(position: 0, duration: 184.98)
+    XCTAssertEqual(initial.elapsed, "0:00")
+    XCTAssertEqual(initial.total, "3:04")
+    XCTAssertEqual(initial.remaining, initial.total)
+    let underHour = MusicProgressTimes(position: 1.6, duration: 3600.1)
+    XCTAssertEqual(underHour.remaining, "59:59")
+    XCTAssertEqual(underHour.accessibilityValue, "0:01 / 1:00:00，剩余 59:59")
+    XCTAssertEqual(MusicProgressTimes(position: 3723, duration: 7446).remaining, "1:02:03")
+    XCTAssertEqual(MusicProgressTimes(position: 7446, duration: 7446).remaining, "0:00")
+    XCTAssertEqual(MusicProgressTimes(position: 240, duration: 120).elapsed, "2:00")
+  }
+
+  @MainActor func testMusicProgressReservesTheSameSpaceWhileDetailsLoad() throws {
+    let progress = try XCTUnwrap(AppleMusicProgress(position: 3601, duration: 7302, sampledAt: 1))
+    func height(_ sample: AppleMusicProgress?, trackID: String?) -> CGFloat {
+      let bar = AppleMusicProgressBar(progress: sample, trackID: trackID, playing: false,
+        busy: false, seek: { _, _ in XCTFail("Measuring must not seek") })
+      return NSHostingView(rootView: bar.frame(width: 156)).fittingSize.height
+    }
+    let ready = height(progress, trackID: "track")
+    XCTAssertGreaterThan(ready, MusicCardMetrics.progressTrackHeight)
+    XCTAssertEqual(height(progress, trackID: nil), ready)
+    XCTAssertEqual(height(nil, trackID: "track"), ready)
   }
 
   func testMusicSeekRequiresTheSameTrackAndAKnownDuration() {
@@ -426,6 +453,25 @@ final class AppleMusicCardTests: XCTestCase {
     XCTAssertEqual(AppleMusicLyrics.activeLine(in: lines, at: 4.1)?.text, long)
   }
 
+  func testLongLRCLinesReachTheirEndBeforeTheNextCueSilenceOrTrackEnd() throws {
+    let source = "[offset:+500]\n[00:11.50]结尾\n[00:00]首句\n[00:02.50]中间\n[00:02.50]翻译\n[00:04.00]\n[00:05.50]长间奏前"
+    guard case .timed(let lines) = AppleMusicLyrics.parse(source) else { return XCTFail("Expected timed cues") }
+    let ranges = lines.map { CompactLyricMotion.interval(for: $0, trackDuration: 12) }
+    XCTAssertEqual(ranges, [0...2, 2...3.5, 3.5...5, 5...9, 11...12])
+    XCTAssertNil(AppleMusicLyrics.activeLine(in: lines, at: 4))
+    XCTAssertEqual(AppleMusicLyrics.activeLine(in: lines, at: 10)?.text, "长间奏前")
+    XCTAssertEqual(AppleMusicLyrics.activeLine(in: lines, at: 2)?.text, "中间 · 翻译")
+    for cue in ranges {
+      let duration = cue.upperBound - cue.lowerBound
+      XCTAssertEqual(CompactLyricMotion.distance(overflow: 180, elapsed: 0, duration: duration), 0)
+      XCTAssertEqual(CompactLyricMotion.distance(overflow: 180, elapsed: duration - 0.1, duration: duration), 180)
+    }
+    let explicit = AppleMusicLyrics.Line(time: 5, text: "同步", end: 11)
+    XCTAssertEqual(CompactLyricMotion.interval(for: explicit, trackDuration: 12), 5...11)
+    XCTAssertEqual(CompactLyricMotion.interval(for: explicit, trackDuration: 10), 5...10)
+    XCTAssertEqual(CompactLyricMotion.interval(for: explicit, trackDuration: 4), 5...5)
+  }
+
   func testCompactLyricDistanceKeepsShortTextStillAndEasesLongTextAcrossItsCue() {
     XCTAssertEqual(CompactLyricMotion.overflow(textWidth: 180, viewportWidth: 250), 0)
     XCTAssertEqual(CompactLyricMotion.overflow(textWidth: 250.3, viewportWidth: 250), 0)
@@ -449,19 +495,40 @@ final class AppleMusicCardTests: XCTestCase {
       let leading: CGFloat = 4
       let metrics = CompactMusicRowMetrics(height: height, columnWidth: height, coverLeading: leading)
       let verticalInset = (height - metrics.coverSize) / 2
-      let leadingInset = leading + (height - metrics.coverSize) / 2 + metrics.coverOffset
+      let leadingInset = metrics.coverTarget.midX - metrics.coverSize / 2
       XCTAssertEqual(verticalInset, 9)
       XCTAssertEqual(leadingInset, verticalInset)
+      XCTAssertEqual(metrics.coverTarget, CGRect(x: 0, y: 0, width: height, height: height))
+      XCTAssertEqual(metrics.coverColumnSpan, height + leading)
       XCTAssertEqual(metrics.lyricHeight, height - 8)
       XCTAssertEqual(metrics.edgeInset, 9)
     }
     let outside = CompactMusicRowMetrics(height: 32, columnWidth: 32, coverLeading: 90)
     XCTAssertEqual(outside.coverSize, 8)
+    XCTAssertEqual(outside.coverTarget, CGRect(x: 0, y: 0, width: 32, height: 32))
+    XCTAssertFalse(outside.coverTarget.contains(CGPoint(x: 106, y: 16)))
+    XCTAssertEqual(outside.coverColumnSpan, 122)
     XCTAssertEqual(outside.lyricHeight, 24)
     XCTAssertEqual(outside.edgeInset, 12)
     let narrow = CompactMusicRowMetrics(height: 32, columnWidth: 20, coverLeading: 4)
     XCTAssertEqual(narrow.coverSize, 16)
+    XCTAssertEqual(narrow.coverTarget.midX, 16)
+    XCTAssertLessThanOrEqual(narrow.coverTarget.maxX, narrow.coverColumnSpan)
     XCTAssertEqual(narrow.lyricHeight, 24)
+  }
+
+  func testCoverInteractionContainsArtworkAndDoesNotExtendIntoLyrics() {
+    for width in stride(from: CGFloat(1), through: 32, by: 1) {
+      for leading: CGFloat in [0, 4, 34, 54, 90] {
+        let metrics = CompactMusicRowMetrics(height: 32, columnWidth: width, coverLeading: leading)
+        let target = metrics.coverTarget
+        XCTAssertGreaterThanOrEqual(target.minX, 0)
+        XCTAssertGreaterThanOrEqual(target.width, metrics.coverSize)
+        XCTAssertEqual(target.midY, 16)
+        XCTAssertLessThanOrEqual(target.maxX, metrics.coverColumnSpan)
+        XCTAssertEqual(metrics.coverColumnSpan, width + leading)
+      }
+    }
   }
 
   func testRealMusicActivityExtendsHeaderWithoutShowingCaptureTools() {

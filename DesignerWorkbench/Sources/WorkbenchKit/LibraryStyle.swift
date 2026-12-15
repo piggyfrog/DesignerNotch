@@ -17,6 +17,113 @@ enum LibraryStyle {
   static var divider: some View { Divider().overlay(stroke).accessibilityHidden(true) }
 }
 
+/// Measure with the actual font and available space. Only the clipped variant has a tooltip.
+public struct WorkbenchFittingText: View {
+  let text: String
+  let lines: Int
+  let truncation: Text.TruncationMode
+
+  public init(_ text: String, lines: Int = 1, truncation: Text.TruncationMode = .middle) {
+    self.text = text
+    self.lines = lines
+    self.truncation = truncation
+  }
+
+  public var body: some View {
+    let label = Text(verbatim: text)
+    let clipped = label.lineLimit(lines).truncationMode(truncation)
+    if lines == 1 {
+      ViewThatFits(in: .horizontal) {
+        if !text.contains(where: \.isNewline) {
+          label.fixedSize(horizontal: true, vertical: false)
+        }
+        clipped.help(text)
+      }
+    } else {
+      // Use the limited paragraph as the vertical budget, including in a scroll view.
+      clipped.hidden().overlay(alignment: .topLeading) {
+        ViewThatFits(in: .vertical) {
+          label.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+          clipped.help(text)
+        }
+      }
+    }
+  }
+}
+
+struct LibrarySourceLink: View {
+  let source: URL
+  let open: (URL) -> Void
+  @State private var hovered = false
+
+  static func hoverAddress(_ source: URL) -> String {
+    let address = source.absoluteString
+    guard address.count > 112 else { return address }
+    let path = address.prefix { $0 != "?" && $0 != "#" }
+    return String(path.prefix(111)) + "…"
+  }
+
+  var body: some View {
+    let host = source.host ?? "打开来源"
+    Button { open(source) } label: {
+      HStack(spacing: 4) {
+        Text(verbatim: host).lineLimit(1).truncationMode(.middle).underline(hovered)
+        Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+          .accessibilityHidden(true)
+      }
+      .foregroundStyle(hovered ? LibraryStyle.text : LibraryStyle.accent)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hovered = $0 }
+    .onDisappear { hovered = false }
+    .help(Self.hoverAddress(source))
+    .accessibilityLabel("打开来源 · \(host)")
+  }
+}
+
+struct LibraryCopyButton: View {
+  let title: String
+  var iconOnly = false
+  let copy: () -> Bool
+  private struct Feedback: Identifiable {
+    let id = UUID()
+    let success: Bool
+    var title: String { success ? "已复制" : "复制失败" }
+    var symbol: WorkbenchSymbol { success ? .selected : .warning }
+  }
+  @State private var feedback: Feedback?
+
+  var body: some View {
+    let label = feedback?.title ?? title
+    Button { feedback = Feedback(success: copy()) } label: {
+      let content = Group {
+        if iconOnly {
+          WorkbenchGlyph(feedback?.symbol ?? .copy, size: 13).frame(width: 26, height: 24)
+            .help(label)
+        } else {
+          // Keep the same width while the success or failure text is visible.
+          Text(title).hidden().overlay { Text(label) }
+        }
+      }
+      if let feedback {
+        content.foregroundStyle(feedback.success ? LibraryStyle.accent : Color.orange)
+      } else {
+        content
+      }
+    }
+    .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: iconOnly ? 24 : 28, padding: iconOnly ? 0 : 7))
+    .accessibilityLabel(label)
+    .task(id: feedback?.id) {
+      guard let current = feedback else { return }
+      do { try await Task.sleep(for: .milliseconds(current.success ? 1200 : 2400)) }
+      catch { return }
+      if feedback?.id == current.id { feedback = nil }
+    }
+    .onDisappear { feedback = nil }
+  }
+}
+
 struct LibraryButtonStyle: ButtonStyle {
   enum Emphasis { case primary, control, quiet, selected }
 
@@ -33,6 +140,7 @@ struct LibraryButtonStyle: ButtonStyle {
 
 private struct LibraryButtonFace: View {
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorSchemeContrast) private var contrast
   @State private var hovered = false
   let configuration: ButtonStyleConfiguration
   let emphasis: LibraryButtonStyle.Emphasis
@@ -42,34 +150,50 @@ private struct LibraryButtonFace: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius)
-    let active = enabled && (hovered || configuration.isPressed)
     configuration.label
       .font(.subheadline.weight(.medium))
       .foregroundStyle(foreground)
       .padding(.horizontal, padding)
       .frame(minWidth: height, minHeight: height)
-      .background(background, in: shape)
-      .overlay {
-        shape.fill(.white.opacity(active ? (configuration.isPressed ? 0.12 : 0.07) : 0))
-          .allowsHitTesting(false)
+      .background {
+        shape.fill(background)
+        shape.fill(interaction)
       }
-      .overlay(shape.strokeBorder(emphasis == .control ? LibraryStyle.stroke : .clear).allowsHitTesting(false))
+      .overlay(shape.strokeBorder(outline).allowsHitTesting(false))
       .contentShape(shape)
-      .opacity(enabled ? 1 : 0.42)
       .onHover { hovered = $0 }
+      .onDisappear { hovered = false }
   }
 
   private var foreground: Color {
-    switch emphasis {
+    if !enabled { return Color(white: contrast == .increased ? 0.69 : 0.55) }
+    if contrast == .increased && emphasis != .primary { return .white }
+    return switch emphasis {
     case .primary: LibraryStyle.canvas
     case .selected: LibraryStyle.accent
-    case .quiet: LibraryStyle.muted
+    case .quiet: hovered || configuration.isPressed ? LibraryStyle.text : LibraryStyle.muted
     case .control: LibraryStyle.text
     }
   }
 
+  private var interaction: Color {
+    guard enabled && (hovered || configuration.isPressed) else { return .clear }
+    if emphasis == .primary {
+      return configuration.isPressed ? .black.opacity(0.12) : .white.opacity(0.16)
+    }
+    return .white.opacity(configuration.isPressed ? 0.12 : 0.07)
+  }
+
+  private var outline: Color {
+    if contrast == .increased && enabled && (emphasis != .quiet || hovered || configuration.isPressed) {
+      return .white.opacity(0.50)
+    }
+    return enabled && emphasis == .control ? LibraryStyle.stroke : .clear
+  }
+
   private var background: Color {
-    switch emphasis {
+    if !enabled { return emphasis == .quiet ? .clear : .white.opacity(0.035) }
+    return switch emphasis {
     case .primary: LibraryStyle.accent
     case .selected: LibraryStyle.selection
     case .quiet: .clear

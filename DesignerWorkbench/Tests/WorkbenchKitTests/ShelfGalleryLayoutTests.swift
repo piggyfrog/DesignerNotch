@@ -1,8 +1,101 @@
+import IslandCore
+import SwiftUI
 import XCTest
 
 @testable import WorkbenchKit
 
 final class ShelfGalleryLayoutTests: XCTestCase {
+  func testEveryThumbnailStepMapsToOneReachableColumnCountAcrossWindowWidths() {
+    for viewport in stride(from: 340.0, through: 2600.0, by: 2.5) {
+      let sizing = LibraryGallerySizing(viewport: viewport)
+      let initial = sizing.layout([1, 2, 0.75, nil], preferred: LibraryGallerySizing.defaultWidth)
+      let previous = ShelfGalleryLayout.plan(width: viewport - 32, aspectRatios: [1, 2, 0.75, nil],
+        minimumColumnWidth: 155, spacing: 12, maximumColumns: 10, chromeHeight: 32)
+      XCTAssertEqual(initial, previous)
+      for count in sizing.range {
+        let width = sizing.preferredWidth(for: count)
+        XCTAssertTrue((110...230).contains(width))
+        let plan = sizing.layout([1, 2, 0.75, nil], preferred: width)
+        XCTAssertEqual(plan.columns.count, count)
+        XCTAssertEqual(plan.columnWidth, sizing.columns(preferred: width).width)
+      }
+    }
+    XCTAssertEqual(LibraryGallerySizing(viewport: 395).range, 1...3)
+    XCTAssertEqual(LibraryGallerySizing(viewport: 1240).range, 5...10)
+    XCTAssertEqual(LibraryGallerySizing(viewport: 2490).range, 10...10)
+  }
+
+  @MainActor func testSliderTracksRapidReversalsWithoutWaitingForARedraw() {
+    var value = LibraryGallerySizing.defaultWidth
+    let preferred = Binding(get: { value }, set: { value = $0 })
+    for viewport: CGFloat in [394, 646, 1240, 395, 2490] {
+      let sizing = LibraryGallerySizing(viewport: viewport)
+      let position = LibraryThumbnailSlider(sizing: sizing, preferred: preferred).position
+      for count in Array(sizing.range.reversed()) + Array(sizing.range) {
+        let step = Double(sizing.range.upperBound - count)
+        position.wrappedValue = step
+        XCTAssertEqual(position.wrappedValue, step)
+        XCTAssertEqual(sizing.layout([], preferred: value).columns.count, count)
+      }
+      let last = value
+      position.wrappedValue = .nan
+      position.wrappedValue = -1
+      position.wrappedValue = .infinity
+      XCTAssertEqual(last, value)
+    }
+  }
+
+  @MainActor func testRatiosFollowTheOwnedFileAcrossRenamingReplacementAndRefresh() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try ShelfStore(root: root.appendingPathComponent("Shelf"))
+    let source = root.appendingPathComponent("wide.png")
+    try TestRaster.writePNG(to: source, width: 8)
+    let wide = try store.importCopy(from: source, imageOrigin: .file).item
+    let request = GalleryAspectRequest(images: store.items, revision: 0)
+    let wideName = try XCTUnwrap(wide.filename)
+    let wideRatios = await request.load(from: store)
+    XCTAssertEqual(wideRatios, [wideName: 2])
+    try store.applyImageContentTitles([wide.id: "宽幅色卡"], replacingExisting: true)
+    let renamed = try XCTUnwrap(store.item(withID: wide.id))
+    XCTAssertNotEqual(wide.title, renamed.title)
+    XCTAssertEqual(request, GalleryAspectRequest(images: store.items, revision: 0))
+    XCTAssertNotEqual(request, GalleryAspectRequest(images: store.items, revision: 1))
+
+    let portrait = root.appendingPathComponent("portrait.png")
+    try TestRaster.writePNG(to: portrait, height: 8)
+    let replacement = try store.replaceOwnedCopy(renamed, with: portrait, title: "竖版色卡.png").item
+    let portraitName = try XCTUnwrap(replacement.filename)
+    XCTAssertEqual(replacement.id, wide.id)
+    let changed = GalleryAspectRequest(images: store.items, revision: 0)
+    XCTAssertNotEqual(request, changed)
+    let obsolete = await request.load(from: store)
+    XCTAssertEqual(obsolete, [:])
+    let newRatios = await changed.load(from: store)
+    XCTAssertEqual(newRatios, [portraitName: 0.5])
+    let task = Task { @MainActor in await changed.load(from: store) }
+    task.cancel()
+    let cancelled = await task.value
+    XCTAssertNil(cancelled)
+    try store.remove(replacement)
+    let deleted = await changed.load(from: store)
+    XCTAssertEqual(deleted, [:])
+  }
+
+  func testTileIDsAndHeightsStayWithTheirItemsWhenTheGridIsFilteredAndResorted() {
+    let items = (0..<6).map { ShelfItem(title: "同名色卡.png", filename: "\($0).png") }
+    let heights = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.id, 80 + CGFloat($0) * 16) })
+    for subset in [items, Array(items.reversed()), [items[2], items[4], items[1]]] {
+      let plan = ShelfGalleryLayout.plan(width: 314, aspectRatios: subset.map { 152 / heights[$0.id]! })
+      let tiles = plan.columns.indices.flatMap { plan.tiles(in: $0, items: subset) }
+      XCTAssertEqual(tiles.count, subset.count)
+      XCTAssertEqual(Set(tiles.map(\.id)), Set(subset.map(\.id)))
+      for tile in tiles {
+        XCTAssertEqual(tile.mediaHeight, heights[tile.id]!, accuracy: 0.001)
+      }
+    }
+  }
+
   func testAdaptiveColumnsPreserveSpacingAndUseTheAvailableWidth() {
     let ratios: [CGFloat?] = [1, 1, 1, 1, 1]
     for (width, count) in [(130.0, 1), (313.0, 1), (314.0, 2), (476.0, 3), (900.0, 4)] {

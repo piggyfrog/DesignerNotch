@@ -40,30 +40,29 @@ enum PinnedImageDrag { static let typeIdentifier = "io.github.piggyfrog.designer
                 if record.id != model.pinnedImages.first?.id {
                   blank(width: PinnedStripMetrics.spacing)
                 }
-                if model.isPendingClipboardPin(record.id) {
+                if let intent = model.clipboardIntents.first(where: { $0.clipboardID == record.id }) {
+                  let pending = !model.clipboardNeedsRetry(intent)
                   Button {
                     expand()
                     model.previewPinnedImage(record.id)
                   } label: {
                     PinThumbnail(file: model.pinnedFile(record.id), revision: model.assetRevision)
                       .overlay(alignment: .bottomTrailing) {
-                        WorkbenchGlyph(.clock, size: 10).padding(3)
+                        WorkbenchGlyph(pending ? .clock : .warning, size: 10).padding(3)
                           .background(.black, in: Circle())
                       }
                   }.buttonStyle(.plain)
                     .frame(
                       width: PinnedStripMetrics.thumbnail, height: PinnedStripMetrics.thumbnail
                     )
-                    .help("即将入库").id(record.id)
+                    .accessibilityLabel("预览图片 · \(record.title)")
+                    .help(record.title + "\n" + (pending ? "即将加入灵感库" : "入库未完成，可在剪贴板库重试"))
+                    .id(record.id)
                 } else {
-                  PinDragTile(
-                    model: model, id: record.id, title: record.title,
-                    click: {
-                      expand()
-                      model.previewPinnedImage(record.id)
+                  PinDragTile(model: model, id: record.id, title: record.title, expand: expand) { source in
+                    PinThumbnail(file: model.pinnedFile(record.id), revision: model.assetRevision) { [weak source] in
+                      source?.updateImage($0)
                     }
-                  ) {
-                    PinThumbnail(file: model.pinnedFile(record.id), revision: model.assetRevision)
                   }.frame(width: PinnedStripMetrics.thumbnail, height: PinnedStripMetrics.thumbnail)
                     .id(record.id)
                 }
@@ -147,32 +146,70 @@ private struct PinStripBounds: PreferenceKey {
   static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
 
+enum PinImageState {
+  case loading, unavailable, ready(PinDragThumbnail)
+
+  var thumbnail: PinDragThumbnail? {
+    if case .ready(let thumbnail) = self { return thumbnail }
+    return nil
+  }
+  var problem: String? {
+    if case .unavailable = self { return "无法读取图片" }
+    return nil
+  }
+
+  @MainActor func load(_ request: ThumbnailRequest, maxPixelSize: Int, update: (Self) -> Void) async {
+    guard !Task.isCancelled else { return }
+    guard let file = request.file, let version = request.version else {
+      update(.unavailable)
+      return
+    }
+    if let thumbnail, thumbnail.request.file == file, thumbnail.request.version == version {
+      update(.ready(PinDragThumbnail(request: request, image: thumbnail.image)))
+      return
+    }
+    update(.loading)
+    let pixels = await ThumbnailPipeline.shared.load(file, maxPixelSize: maxPixelSize)
+    guard !Task.isCancelled else { return }
+    guard let pixels, version.matches(file) else {
+      update(.unavailable)
+      return
+    }
+    update(.ready(PinDragThumbnail(request: request, image: pixels)))
+  }
+}
+
 private struct PinThumbnail: View {
-  let file: URL?
-  let revision: UInt64
-  @State private var image: CGImage?
+  let request: ThumbnailRequest
+  let loaded: ((PinImageState) -> Void)?
+  @State private var state = PinImageState.loading
   @State private var hovering = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  init(file: URL?, revision: UInt64, loaded: ((PinImageState) -> Void)? = nil) {
+    request = ThumbnailRequest(file: file, revision: revision)
+    self.loaded = loaded
+  }
   var body: some View {
     ZStack {
       RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.08))
-      if let image {
+      if let image = state.thumbnail?.image {
         Image(decorative: image, scale: 1).resizable().scaledToFill()
           .frame(width: PinnedStripMetrics.thumbnail, height: PinnedStripMetrics.thumbnail)
           .clipped()
-      } else {
+      } else if state.problem != nil {
         WorkbenchGlyph(.photoUnavailable).foregroundStyle(.secondary)
       }
     }.frame(width: PinnedStripMetrics.thumbnail, height: PinnedStripMetrics.thumbnail)
       .clipShape(RoundedRectangle(cornerRadius: 8))
-      .scaleEffect(hovering ? 1.18 : 1)
+      .scaleEffect(hovering && state.thumbnail != nil ? 1.18 : 1)
       .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
       .onHover { hovering = $0 }
-      .task(id: ThumbnailRequest(file: file, revision: revision)) {
-        image = nil
-        guard let file else { return }
-        let result = await ThumbnailPipeline.shared.load(file)
-        if !Task.isCancelled { image = result }
+      .onDisappear { hovering = false }
+      .task(id: request) {
+        await state.load(request, maxPixelSize: 96) {
+          state = $0
+          loaded?($0)
+        }
       }
   }
 }
@@ -183,80 +220,137 @@ private struct PinThumbnail: View {
   let item: ShelfItem
   var dismissPreview: (() -> Void)? = nil
   var size = CGSize(width: 480, height: 360)
-  @State private var image: CGImage?
-  @State private var finished = false
+  var placeholder: PinDragThumbnail?
+  @State private var state = PinImageState.loading
   @State private var editingTags = false
+  private var imageIssue: String? {
+    state.thumbnail == nil ? state.problem ?? "正在读取图片" : nil
+  }
+  private var tagIssue: String? {
+    if let imageIssue { return imageIssue }
+    guard prompts.mayEditTags else { return "当前无法保存标签" }
+    guard let job = prompts.job else { return nil }
+    return job == .download ? "正在安装本地模型" : "正在生成素材信息"
+  }
   var body: some View {
+    let request = ThumbnailRequest(file: model.url(for: item), revision: model.assetRevision)
+    let cover = state.thumbnail ?? (state.problem == nil ? placeholder : nil)
     VStack(spacing: 12) {
-      Text(item.title).font(.headline).lineLimit(1)
+      WorkbenchFittingText(item.title).font(.headline)
       HStack(spacing: 8) {
-        if let origin = item.imageOrigin { Text(origin.title) }
+        if let origin = item.imageOrigin { Text(origin.title).fixedSize() }
         Text(item.created, format: .dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
+          .fixedSize()
         if let source = item.sourceURL {
-          Button { model.open(source) } label: {
-            WorkbenchSymbol.external.label(source.host ?? "打开来源")
-          }.buttonStyle(.plain)
-            .help(source.absoluteString)
-            .accessibilityLabel("打开图片来源")
+          LibrarySourceLink(source: source, open: model.open)
         }
       }.font(.caption).foregroundStyle(.secondary)
       ZStack {
-        if let image {
-          Image(decorative: image, scale: 1).resizable().scaledToFit()
-        } else if finished {
+        if let cover, cover.request.file == request.file, cover.request.version == request.version {
+          Image(decorative: cover.image, scale: 1).resizable().scaledToFit()
+        } else if state.problem != nil {
           WorkbenchSymbol.photoUnavailable.label("本地图片已失效或无法读取")
         } else {
           ProgressView()
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
-      HStack {
-        Button("复制图片") { model.copyImage(item) }.disabled(image == nil)
-        if model.items.contains(where: { $0.id == item.id }) {
+      HStack(spacing: 6) {
+        LibraryCopyButton(title: "复制图片") { model.copyImage(item, showNotice: false) }
+          .previewDisabled(because: imageIssue).id(item.id)
+        if model.store?.item(withID: item.id) != nil {
           Button("编辑标签…") { editingTags = true }
-            .disabled(!prompts.mayEditTags || prompts.isBusy || image == nil)
+            .previewDisabled(because: tagIssue)
         }
-        if let file = model.url(for: item) {
-          WorkbenchSymbol.drag.label("拖出副本").onDrag {
-            ShelfDragProvider.make(file: file, title: item.title)
-          }
+        if let file = request.file {
+          PreviewCopyDrag(file: file, title: item.title, unreadable: state.problem != nil)
         }
-        Spacer()
-        Button(model.isPinned(model.pinTargetID(item)) ? "取消固定" : "固定到图条") {
-          if model.isPinned(model.pinTargetID(item)) {
-            model.unpin(model.pinTargetID(item))
-          } else {
-            model.pin(item)
-          }
-        }.disabled(image == nil)
-        Button("悬浮参考") { _ = model.openReference(model.pinTargetID(item)) }
-          .disabled(
-            image == nil || !model.isPinned(model.pinTargetID(item))
-              || model.isPendingClipboardPin(item.id)
-          )
+        Spacer(minLength: 3)
+        pinActions
         Button("关闭") {
           if let dismissPreview { dismissPreview() } else { model.previewingImage = nil }
         }
         .keyboardShortcut(.cancelAction)
-      }.font(.caption)
-    }.padding(18).frame(width: size.width, height: size.height).preferredColorScheme(.dark)
+        .help("关闭预览（Esc）")
+      }
+      .lineLimit(1)
+      .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 7))
+      .font(.caption)
+    }.padding(18).frame(width: size.width, height: size.height)
+      .background(LibraryStyle.chrome).preferredColorScheme(.dark)
       .sheet(isPresented: $editingTags) {
         ImageKeywordEditor(item: item, file: model.url(for: item), revision: model.assetRevision,
           tags: prompts.imageTags[item.id]) { tags, expected in
           try prompts.saveEditedTags(tags, for: item.id, expected: expected)
         }
       }
-      .task(id: ThumbnailRequest(file: model.url(for: item), revision: model.assetRevision)) {
-        image = nil
-        finished = false
-        guard let file = model.url(for: item) else {
-          finished = true
-          return
-        }
-        let result = await ThumbnailPipeline.shared.load(file, maxPixelSize: 1200)
-        if !Task.isCancelled {
-          image = result
-          finished = true
-        }
+      .task(id: request) {
+        await state.load(request, maxPixelSize: 1200) { state = $0 }
       }
+  }
+
+  @ViewBuilder private var pinActions: some View {
+    let target = model.pinTargetID(item)
+    let pinned = model.isPinned(target)
+    let intent = model.clipboardIntents.first { $0.clipboardID == item.id }
+    let retry = intent.map { model.clipboardNeedsRetry($0) } ?? false
+    let title = retry ? "结束重试" : pinned ? "取消固定" : "固定"
+    let help = retry ? "结束重试，保留剪贴板副本"
+      : intent != nil ? PinStripAccessoryMode.clipboardCancel.actionHelp : pinned ? title : "固定到图钉栏"
+    let reason = model.pinActionUnavailableReason(for: intent?.clipboardID ?? target, imageIssue: imageIssue)
+    Button {
+      if let intent { model.cancelClipboardPin(intent.id) }
+      else if pinned { model.unpin(target) }
+      else { model.pin(item, preview: state.thumbnail) }
+    } label: {
+      Text("取消固定").hidden().overlay { Text(title) }
+    }
+    .buttonStyle(LibraryButtonStyle(emphasis: pinned ? .selected : .quiet, height: 28, padding: 7))
+    .disabled(reason != nil)
+    .help(reason ?? help ?? title)
+    .accessibilityLabel(help ?? title)
+
+    let reference = model.referenceAction(for: target)
+    Button("悬浮参考") { _ = model.openReference(target, preview: state.thumbnail) }
+      .disabled(imageIssue != nil || !pinned || intent != nil || !reference.available)
+      .help(referenceHelp(pinned: pinned, intent: intent, action: reference))
+  }
+
+  private func referenceHelp(pinned: Bool, intent: ClipboardPinIntent?, action: ReferenceAction) -> String {
+    if let imageIssue { return imageIssue }
+    if let intent, model.clipboardNeedsRetry(intent) { return "入库未完成，可在剪贴板库重试" }
+    if intent != nil { return "图片入库后可打开悬浮参考图" }
+    guard pinned else { return "先将图片固定到图钉栏" }
+    return action.unavailableReason ?? action.menuTitle
+  }
+}
+
+private extension View {
+  @ViewBuilder func previewDisabled(because reason: String?) -> some View {
+    if let reason {
+      disabled(true).help(reason).accessibilityHint(reason)
+    } else {
+      self
+    }
+  }
+}
+
+private struct PreviewCopyDrag: View {
+  let file: URL
+  let title: String
+  let unreadable: Bool
+  @State private var hovered = false
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: LibraryStyle.corner)
+    WorkbenchSymbol.drag.label("拖出副本")
+      .font(.subheadline.weight(.medium))
+      .foregroundStyle(hovered ? LibraryStyle.text : LibraryStyle.muted)
+      .padding(.horizontal, 7).frame(height: 28)
+      .background(shape.fill(.white.opacity(hovered ? 0.07 : 0)))
+      .contentShape(shape)
+      .onHover { hovered = $0 }
+      .onDisappear { hovered = false }
+      .onDrag { ShelfDragProvider.make(file: file, title: title) }
+      .help(unreadable ? "图片无法预览，仍可拖出原文件的副本" : "拖到访达或其他应用，保留库内原件")
+      .accessibilityHint("拖到目标位置以创建副本")
   }
 }

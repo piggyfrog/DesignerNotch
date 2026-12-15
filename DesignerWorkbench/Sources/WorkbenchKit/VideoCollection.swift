@@ -21,10 +21,57 @@ enum LibraryVideoError: LocalizedError {
 }
 
 enum LibraryVideo {
+  enum TimePrecision: Int, Sendable {
+    case seconds = 1, centiseconds = 100, milliseconds = 1000
+
+    func label(_ seconds: Double) -> String {
+      // Correct one-ULP representation errors at exact tick boundaries (e.g. 0.29).
+      let scaled = (max(0, seconds) * Double(rawValue)).nextUp
+      guard seconds.isFinite, scaled < Double(Int.max) else {
+        switch self {
+        case .seconds: return "--:--"
+        case .centiseconds: return "--:--.--"
+        case .milliseconds: return "--:--.---"
+        }
+      }
+      let ticks = Int(scaled)
+      let whole = ticks / rawValue
+      let clock = whole >= 3600
+        ? String(format: "%lld:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60)
+        : String(format: "%d:%02d", whole / 60, whole % 60)
+      switch self {
+      case .seconds: return clock
+      case .centiseconds: return clock + String(format: ".%02d", ticks % rawValue)
+      case .milliseconds: return clock + String(format: ".%03d", ticks % rawValue)
+      }
+    }
+  }
+
+  static func framePrecision(in asset: AVURLAsset) async -> TimePrecision {
+    guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return .centiseconds }
+    if let shortest = try? await track.load(.minFrameDuration),
+      shortest.isNumeric, shortest > .zero, shortest < CMTime(value: 1, timescale: 100) {
+      return .milliseconds
+    }
+    if let rate = try? await track.load(.nominalFrameRate), rate > 100 { return .milliseconds }
+    return .centiseconds
+  }
+
   enum FrameStepTarget: Equatable {
     case time(CMTime)
     case boundary
     case unsupported
+  }
+
+  struct FrameEdges: Sendable {
+    let secondFrame: CMTime?
+    let lastFrame: CMTime
+
+    func boundary(at time: CMTime, direction: Int) -> Bool {
+      guard time.isNumeric else { return false }
+      if direction < 0 { return secondFrame.map { time < $0 } ?? true }
+      return time >= lastFrame
+    }
   }
 
   static func loadDuration(of asset: AVURLAsset) async throws -> CMTime {
@@ -36,19 +83,40 @@ enum LibraryVideo {
     return duration
   }
 
-  static func frameStepTarget(from time: CMTime, count: Int, in asset: AVURLAsset) async throws
-    -> FrameStepTarget
-  {
-    guard time.isNumeric, count != 0 else { return .boundary }
-    guard let track = try await asset.loadTracks(withMediaType: .video).first else { return .unsupported }
+  private static func frameTrack(in asset: AVURLAsset) async throws -> (AVAssetTrack, [CMTimeMapping])? {
+    guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
     let mappings = try await track.load(.segments).filter { !$0.isEmpty }.map(\.timeMapping)
       .filter {
         $0.source.start.isNumeric && $0.source.duration.isNumeric && $0.source.duration > .zero
           && $0.target.start.isNumeric && $0.target.duration.isNumeric && $0.target.duration > .zero
       }
       .sorted { $0.target.start < $1.target.start }
-    guard !mappings.isEmpty else { return .unsupported }
+    return mappings.isEmpty ? nil : (track, mappings)
+  }
 
+  // Read the two edge samples once, not on each playhead tick. Trimmed and variable-rate
+  // movies can start partway through a sample or finish before the audio track does.
+  static func frameEdges(in asset: AVURLAsset) async throws -> FrameEdges? {
+    guard let (track, mappings) = try await frameTrack(in: asset),
+      let first = mappings.first, let last = mappings.last,
+      case let .time(final) = lastFrame(in: last, track: track), final.isNumeric
+    else { return nil }
+    let start = first.target.start
+    switch adjacentFrame(from: start, forward: true, track: track, mappings: mappings) {
+    case .time(let next) where next > start && next <= final:
+      return FrameEdges(secondFrame: next, lastFrame: final)
+    case .boundary where start == final:
+      return FrameEdges(secondFrame: nil, lastFrame: final)
+    default:
+      return nil
+    }
+  }
+
+  static func frameStepTarget(from time: CMTime, count: Int, in asset: AVURLAsset) async throws
+    -> FrameStepTarget
+  {
+    guard time.isNumeric, count != 0 else { return .boundary }
+    guard let (track, mappings) = try await frameTrack(in: asset) else { return .unsupported }
     var position = time
     var result = FrameStepTarget.boundary
     for _ in 0..<count.magnitude {
@@ -123,14 +191,39 @@ enum LibraryVideo {
     return CMTimeMaximum(range.start, CMTimeSubtract(end, tick))
   }
 
+  struct CapturedFrame: Sendable {
+    let png: Data
+    let time: CMTime
+    let timestamp: String
+
+    func fileName(for videoTitle: String) -> String {
+      let title = (videoTitle as NSString).deletingPathExtension
+      let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
+      let cleaned = title.components(separatedBy: invalid).joined(separator: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let suffix = " - 帧 " + timestamp.replacingOccurrences(of: ":", with: "-") + ".png"
+      var base = ""
+      for character in cleaned.prefix(120) {
+        guard base.utf8.count + character.utf8.count + suffix.utf8.count <= 255 else { break }
+        base.append(character)
+      }
+      return (base.isEmpty ? "视频" : base) + suffix
+    }
+  }
+
   static func framePNG(at time: CMTime, in asset: AVURLAsset) async throws -> Data {
-    let (frame, _) = try await frameImage(at: time, in: asset)
+    try await captureFrame(at: time, in: asset).png
+  }
+
+  static func captureFrame(at time: CMTime, in asset: AVURLAsset) async throws -> CapturedFrame {
+    let (frame, actualTime) = try await frameImage(at: time, in: asset)
     let data = NSMutableData()
     guard let output = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
     else { throw LibraryVideoError.cannotCaptureFrame }
     CGImageDestinationAddImage(output, frame, nil)
     guard CGImageDestinationFinalize(output) else { throw LibraryVideoError.cannotCaptureFrame }
-    return data as Data
+    let precision = await framePrecision(in: asset)
+    return CapturedFrame(png: data as Data, time: actualTime, timestamp: precision.label(actualTime.seconds))
   }
 
   static func timelinePreview(at time: CMTime, in asset: AVURLAsset) async throws
@@ -207,12 +300,7 @@ enum LibraryVideo {
   }
 
   static func timeLabel(_ seconds: Double, precise: Bool = false) -> String {
-    let centiseconds = max(0, Int((seconds * 100).rounded(.down)))
-    let whole = centiseconds / 100
-    let clock = whole >= 3600
-      ? String(format: "%d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60)
-      : String(format: "%d:%02d", whole / 60, whole % 60)
-    return precise ? clock + String(format: ".%02d", centiseconds % 100) : clock
+    (precise ? TimePrecision.centiseconds : .seconds).label(seconds)
   }
 }
 
@@ -240,11 +328,14 @@ enum LibraryVideo {
 }
 
 extension WorkbenchModel {
-  func saveWebVideo(_ address: URL) {
-    guard mayWrite, webVideoImports.isEmpty, canBeginImports(count: 1) else { return }
+  @discardableResult func saveWebVideo(_ address: URL) -> Bool {
+    if let reason = webImportUnavailableReason(video: true) {
+      error = reason
+      return false
+    }
     guard let url = ShelfImageOrigin.webURL(address) else {
       error = "请输入有效的 HTTP 或 HTTPS 视频网址。"
-      return
+      return false
     }
 
     let generation = beginImports(count: 1)
@@ -276,6 +367,7 @@ extension WorkbenchModel {
         }
       }
     }
+    return true
   }
 }
 

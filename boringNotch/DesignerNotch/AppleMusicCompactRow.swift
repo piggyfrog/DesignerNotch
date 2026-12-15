@@ -6,12 +6,12 @@ import WorkbenchKit
   let size: CGFloat
   let targetSize: CGFloat
   let compact: Bool
-  var artworkOffset: CGFloat = 0
   let action: () -> Void
   @State private var hovering = false
 
   var body: some View {
     let title = compact ? "展开音乐卡片" : "缩小音乐卡片"
+    let compactIcon = min(11, size * 0.75)
     Button(action: action) {
       ZStack {
         Rectangle().fill(.white.opacity(0.09))
@@ -19,18 +19,17 @@ import WorkbenchKit
           let artwork = Image(nsImage: cover).resizable()
           if compact { artwork.scaledToFit() } else { artwork.scaledToFill() }
         } else {
-          WorkbenchGlyph(.music, size: compact ? 11 : 24)
+          WorkbenchGlyph(.music, size: compact ? compactIcon : 24)
             .foregroundStyle(.white.opacity(0.72))
         }
         if hovering {
           Rectangle().fill(.black.opacity(0.55))
-          WorkbenchGlyph(compact ? .expand : .shrink, size: compact ? 11 : 19)
+          WorkbenchGlyph(compact ? .expand : .shrink, size: compact ? compactIcon : 19)
             .foregroundStyle(.white)
         }
       }
       .frame(width: size, height: size)
       .clipShape(RoundedRectangle(cornerRadius: compact ? 4 : 11))
-      .offset(x: artworkOffset)
       .accessibilityHidden(true)
       .frame(width: targetSize, height: targetSize)
       .contentShape(Rectangle())
@@ -40,6 +39,7 @@ import WorkbenchKit
     .accessibilityHint("通过歌曲封面切换尺寸")
     .help(title)
     .onHover { hovering = $0 }
+    .onDisappear { hovering = false }
   }
 }
 
@@ -55,14 +55,18 @@ import WorkbenchKit
     let metrics = CompactMusicRowMetrics(height: height, columnWidth: coverColumnWidth,
       coverLeading: coverLeading)
     HStack(spacing: 6) {
-      AppleMusicCoverButton(data: music.state.track?.details?.artwork,
-        size: metrics.coverSize, targetSize: coverColumnWidth, compact: true,
-        artworkOffset: metrics.coverOffset, action: expand)
+      if metrics.coverTarget.width > 0 {
+        AppleMusicCoverButton(data: music.state.track?.details?.artwork,
+          size: metrics.coverSize, targetSize: metrics.coverTarget.width, compact: true,
+          action: expand)
+          .padding(.leading, metrics.coverTarget.minX)
+          .frame(width: metrics.coverColumnSpan, alignment: .leading)
+      }
       lyrics(height: metrics.lyricHeight)
         .frame(maxWidth: .infinity, alignment: .center)
         .frame(height: metrics.lyricHeight)
     }
-    .padding(.leading, coverLeading).padding(.trailing, metrics.edgeInset)
+    .padding(.trailing, metrics.edgeInset)
     .frame(maxWidth: .infinity).frame(height: height)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("紧凑音乐卡片")
@@ -95,9 +99,9 @@ import WorkbenchKit
   private func status(_ message: String) -> some View {
     HStack(spacing: 7) {
       if let title = music.state.track?.title {
-        Text(title).foregroundStyle(.white).lineLimit(1)
+        WorkbenchFittingText(title, truncation: .tail).foregroundStyle(.white)
       }
-      Text(message).foregroundStyle(.white.opacity(0.72)).lineLimit(1).layoutPriority(1)
+      WorkbenchFittingText(message, truncation: .tail).foregroundStyle(.white.opacity(0.72)).layoutPriority(1)
     }
     .font(.caption)
   }
@@ -112,8 +116,9 @@ import WorkbenchKit
       let line = AppleMusicLyrics.activeLine(in: lines, at: elapsed)
       ZStack {
         if let line {
-          CompactLyricLine(text: line.text, elapsed: elapsed - line.time,
-            duration: line.end.map { $0 - line.time } ?? 4, tint: tint, reduceMotion: reduceMotion)
+          let scroll = CompactLyricMotion.interval(for: line, trackDuration: progress.duration)
+          CompactLyricLine(text: line.text, elapsed: elapsed - scroll.lowerBound,
+            duration: scroll.upperBound - scroll.lowerBound, tint: tint, reduceMotion: reduceMotion)
             .id(line.time)
             .transition(CompactLyricFlip.transition(reduceMotion: reduceMotion))
         }
@@ -127,7 +132,8 @@ import WorkbenchKit
 
 struct CompactMusicRowMetrics {
   let coverSize: CGFloat
-  let coverOffset: CGFloat
+  let coverTarget: CGRect
+  let coverColumnSpan: CGFloat
   let lyricHeight: CGFloat
   let edgeInset: CGFloat
 
@@ -137,8 +143,11 @@ struct CompactMusicRowMetrics {
     edgeInset = min(12, max(0, coverColumnCenter - referenceCoverSize / 2))
     let inset = min(max(0, (height - 1) / 2), max(edgeInset, (height - columnWidth) / 2))
     coverSize = max(1, height - 2 * inset)
-    // Resize around the existing leading inset while preserving the button and lyric column.
-    coverOffset = inset + coverSize / 2 - coverColumnCenter
+    // Reserve the original lyric column, but center all button interactions on the artwork.
+    coverColumnSpan = max(0, coverLeading + columnWidth)
+    let side = max(0, min(columnWidth, height, max(coverSize, 2 * coverColumnSpan - height)))
+    let margin = (height - side) / 2
+    coverTarget = CGRect(x: min(margin, coverColumnSpan - side), y: margin, width: side, height: side)
     lyricHeight = max(1, height - 8)
   }
 }
@@ -197,7 +206,11 @@ private struct CompactLyricLine: View {
       let label = Text(text).font(.system(size: 12, weight: .semibold)).lineLimit(1)
         .foregroundStyle(textColor)
       if reduceMotion {
-        label.truncationMode(.tail).frame(width: width, height: geometry.size.height)
+        ViewThatFits(in: .horizontal) {
+          label.fixedSize(horizontal: true, vertical: false)
+          label.truncationMode(.tail).help(text)
+        }
+        .frame(width: width, height: geometry.size.height)
       } else {
         label
           .fixedSize(horizontal: true, vertical: false)
@@ -207,15 +220,27 @@ private struct CompactLyricLine: View {
           .frame(width: width, height: geometry.size.height, alignment: overflow > 0 ? .leading : .center)
           .clipped()
           .opacity(measuredWidth > 0 ? 1 : 0)
+          .overlay {
+            if overflow > 0 {
+              // Keep help inside the lyric viewport even as the long line scrolls.
+              Color.clear.contentShape(Rectangle()).help(text)
+            }
+          }
       }
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(text)
-    .help(text)
   }
 }
 
 enum CompactLyricMotion {
+  static func interval(for line: AppleMusicLyrics.Line, trackDuration: TimeInterval) -> ClosedRange<TimeInterval> {
+    let start = max(0, line.time)
+    // Preserve explicit TTML timing. Long instrumental gaps shouldn't slow an LRC line down.
+    let end = line.end ?? min(line.nextTime ?? trackDuration, start + 4)
+    return start...max(start, min(end, trackDuration))
+  }
+
   static func overflow(textWidth: CGFloat, viewportWidth: CGFloat) -> CGFloat {
     let overflow = textWidth - viewportWidth
     return overflow > 0.5 ? overflow : 0
