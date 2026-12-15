@@ -57,22 +57,20 @@ struct NotchFunctionWing: View {
   }
 
   var body: some View {
+    let visible = actions
+    let width = max(0, panel.visualWingWidth(left: left))
+    let toolsWidth = NotchToolbarAction.toolsWidth(
+      for: visible, wingWidth: width, buttonWidth: panel.layout.toolbarActionWidth)
     HStack(spacing: NotchToolbarAction.spacing) {
-      ForEach(actions) { action in
-        if action == .eyedropper && fitsMusicAndEyedropper {
-          Color.clear.frame(width: panel.layout.toolbarActionWidth)
-            .accessibilityHidden(true).allowsHitTesting(false)
-        }
-        if action == .playPause {
-          playbackButton(opacity: panel.visual.toolsOpacity, interactive: panel.interaction.toolbarShown)
-        } else {
-          functionButton(action)
-        }
-      }
+      toolButtons(visible.filter { $0 != .collapse })
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(width: toolsWidth, alignment: left ? .trailing : .leading)
+        .clipped()
+        .contentShape(Rectangle())
+      if visible.last == .collapse { functionButton(.collapse) }
     }
-    .fixedSize(horizontal: true, vertical: false)
     .frame(
-      width: max(0, panel.visualWingWidth(left: left)), height: panel.visual.outline.header.height,
+      width: width, height: panel.visual.outline.header.height,
       alignment: left ? .trailing : .leading)
     .overlay(alignment: left ? .trailing : .leading) {
       if left { musicButton } else { idlePlaybackButton }
@@ -87,6 +85,22 @@ struct NotchFunctionWing: View {
       let accepted = session.acceptDrop(providers, pinImages: true)
       if accepted || session.isPresentingDialog { panel.revealForDrop() }
       return accepted
+    }
+  }
+
+  private func toolButtons(_ actions: [NotchToolbarAction]) -> some View {
+    HStack(spacing: NotchToolbarAction.spacing) {
+      ForEach(actions) { action in
+        if action == .eyedropper && fitsMusicAndEyedropper {
+          Color.clear.frame(width: panel.layout.toolbarActionWidth)
+            .accessibilityHidden(true).allowsHitTesting(false)
+        }
+        if action == .playPause {
+          playbackButton(opacity: panel.visual.toolsOpacity, interactive: panel.interaction.toolbarShown)
+        } else {
+          functionButton(action)
+        }
+      }
     }
   }
 

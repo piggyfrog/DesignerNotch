@@ -89,18 +89,44 @@ final class NotchToolbarActionTests: XCTestCase {
     XCTAssertTrue(NotchPresentation.musicCard.showsToolbarCollapse(playback: nil))
   }
 
-  func testCollapseStaysBesideScreenshotAcrossExpandedModes() {
+  func testCollapseStaysOutermostAcrossExpandedModes() {
     for expanded in [false, true] {
       let right = NotchToolbarAction.visible(left: false, expanded: expanded, availableWidth: 72,
         buttonWidth: 32, showsCollapse: true)
       XCTAssertEqual(right, [.screenshot, .collapse])
     }
+    XCTAssertEqual(NotchToolbarAction.visible(left: false, expanded: true, availableWidth: 112,
+      buttonWidth: 32, showsCollapse: true), [.screenshot, .clipboard, .collapse])
     XCTAssertEqual(NotchToolbarAction.visible(left: false, expanded: true, availableWidth: 152,
-      buttonWidth: 32, showsCollapse: true), [.screenshot, .collapse, .clipboard, .terminal])
+      buttonWidth: 32, showsCollapse: true), [.screenshot, .clipboard, .terminal, .collapse])
     XCTAssertEqual(NotchToolbarAction.visible(left: true, expanded: false, availableWidth: 72,
       buttonWidth: 32, showsCollapse: true), [.eyedropper])
     XCTAssertEqual(NotchToolbarAction.visible(left: false, expanded: false, availableWidth: 72,
       buttonWidth: 32), [.screenshot])
+  }
+
+  func testCollapseTracksTheOuterEdgeWithoutCrowdingTheScreenshot() {
+    let gap = NotchToolbarAction.spacing
+    for button: CGFloat in [24, 32, 38, 40] {
+      let minimum = 2 * button + gap
+      for width in stride(from: minimum, through: 380, by: 0.5) {
+        let right = NotchToolbarAction.visible(left: false, expanded: true,
+          availableWidth: width, buttonWidth: button, showsCollapse: true)
+        XCTAssertEqual(right.first, .screenshot)
+        XCTAssertEqual(right.last, .collapse)
+        let tools = NotchToolbarAction.toolsWidth(for: right, wingWidth: width, buttonWidth: button)
+        XCTAssertGreaterThanOrEqual(tools, CGFloat(right.count - 1) * (button + gap) - gap)
+        let inset = width - tools - gap - button
+        XCTAssertTrue((0...4).contains(inset))
+        if width >= 4 * button + 3 * gap + 4 { XCTAssertEqual(inset, 4) }
+      }
+      // During retraction the expanded tools may still be fading out.
+      let fading: [NotchToolbarAction] = [.screenshot, .clipboard, .terminal, .collapse]
+      XCTAssertEqual(NotchToolbarAction.toolsWidth(for: fading, wingWidth: minimum, buttonWidth: button), button)
+      XCTAssertEqual(NotchToolbarAction.toolsWidth(for: [.screenshot], wingWidth: button, buttonWidth: button), button)
+      XCTAssertEqual(NotchToolbarAction.toolsWidth(for: [.screenshot, .playPause],
+        wingWidth: minimum + 4, buttonWidth: button), minimum + 4)
+    }
   }
 
   func testCollapsedToolbarKeepsOnlyRequestedCaptureTools() {

@@ -34,17 +34,27 @@ enum NotchToolbarAction: String, Identifiable {
     showsCollapse: Bool = false, compactMusic: Bool = false
   ) -> [Self] {
     if !left && compactMusic { return [.screenshot, .playPause] }
-    let hasCollapse = !left && showsCollapse
-    let primary: [Self] = left ? [.eyedropper] : hasCollapse ? [.screenshot, .collapse] : [.screenshot]
-    guard expanded, buttonWidth > 0 else { return primary }
-    let navigationWidth = availableWidth - (hasCollapse ? buttonWidth + spacing : 0)
-    if !left && navigationWidth >= 3 * buttonWidth + 2 * spacing {
-      return primary + [.clipboard, .terminal]
+    if left {
+      return expanded && buttonWidth > 0 && availableWidth >= 2 * buttonWidth + spacing
+        ? [.library, .eyedropper] : [.eyedropper]
     }
-    if navigationWidth >= 2 * buttonWidth + spacing {
-      return left ? [.library] + primary : primary + [.clipboard]
+    var actions: [Self] = [.screenshot]
+    if expanded && buttonWidth > 0 {
+      let navigationWidth = availableWidth - (showsCollapse ? buttonWidth + spacing : 0)
+      if navigationWidth >= 2 * buttonWidth + spacing { actions.append(.clipboard) }
+      if navigationWidth >= 3 * buttonWidth + 2 * spacing { actions.append(.terminal) }
     }
-    return primary
+    if showsCollapse { actions.append(.collapse) }
+    return actions
+  }
+
+  /// Clip the navigation tools as the wing retracts. Keep the camera-side button in place.
+  static func toolsWidth(for actions: [Self], wingWidth: CGFloat, buttonWidth: CGFloat) -> CGFloat {
+    guard actions.last == .collapse else { return wingWidth }
+    let slot = buttonWidth + spacing
+    let required = CGFloat(actions.count) * slot - spacing
+    let outerInset = min(4, max(0, wingWidth - required))
+    return max(buttonWidth, wingWidth - slot - outerInset)
   }
   var title: String {
     switch self {
