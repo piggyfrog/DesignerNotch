@@ -109,11 +109,11 @@ extension WorkbenchModel {
           let title = ThumbnailLoader.supportedExtensions.contains(url.pathExtension.lowercased())
             ? name : "网页图片 " + Self.imageImportTimestamp() + "." + file.pathExtension
           if fromDrop {
-            if !self.importDroppedFile(file, title: title, pinImage: pinImages, sourceURL: url) {
+            if !self.importDroppedFile(file, title: title, pinImage: pinImages, sourceURL: fallback ?? url, originalImageURL: url) {
               _ = self.retainFailedTransfer(file, title: title)
             }
           } else {
-            _ = self.saveImportedFile(file, title: title, origin: .web, sourceURL: url)
+            _ = self.saveImportedFile(file, title: title, origin: .web, sourceURL: fallback ?? url, originalImageURL: url)
           }
         }
       } catch {
@@ -179,7 +179,7 @@ enum WebImageDownload {
 enum WebMediaDownload {
   enum Failure: Error { case invalidResponse, tooLarge }
 
-  static func save(_ url: URL, accepting mediaTypes: String, to partial: URL, maximumBytes: Int)
+  static func save(_ url: URL, accepting mediaTypes: String, to partial: URL, maximumBytes: Int, allowRedirects: Bool = true)
     async throws -> HTTPURLResponse
   {
     let config = URLSessionConfiguration.ephemeral
@@ -193,7 +193,7 @@ enum WebMediaDownload {
     defer { session.invalidateAndCancel() }
     var request = URLRequest(url: url)
     request.setValue(mediaTypes, forHTTPHeaderField: "Accept")
-    let (bytes, response) = try await session.bytes(for: request, delegate: MediaRedirectPolicy())
+    let (bytes, response) = try await session.bytes(for: request, delegate: MediaRedirectPolicy(allowRedirects: allowRedirects))
     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
       http.url.flatMap(ShelfImageOrigin.webURL) != nil
     else { throw Failure.invalidResponse }
@@ -206,7 +206,7 @@ enum WebMediaDownload {
     return http
   }
 
-  private static func write(_ bytes: URLSession.AsyncBytes, to partial: URL, maximumBytes: Int) async throws {
+  private static func write(_ bytes: URLSession.AsyncBytes, to partial: URL, maximumBytes: Int, allowRedirects: Bool = true) async throws {
     let file = try FileHandle(forWritingTo: partial)
     defer { try? file.close() }
     var chunk = Data()
@@ -227,12 +227,14 @@ enum WebMediaDownload {
 }
 
 private final class MediaRedirectPolicy: NSObject, URLSessionTaskDelegate {
+  let allowRedirects: Bool
+  init(allowRedirects: Bool) { self.allowRedirects = allowRedirects }
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping @Sendable (URLRequest?) -> Void
   ) {
-    guard let url = request.url.flatMap(ShelfImageOrigin.webURL), request.httpMethod == "GET",
+    guard allowRedirects, let url = request.url.flatMap(ShelfImageOrigin.webURL), request.httpMethod == "GET",
       response.url?.scheme?.lowercased() != "https" || url.scheme?.lowercased() == "https"
     else { completionHandler(nil); return }
     completionHandler(request)

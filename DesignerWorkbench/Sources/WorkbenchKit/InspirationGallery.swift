@@ -70,7 +70,7 @@ import SwiftUI
         LazyVStack(spacing: ShelfGalleryLayout.defaultSpacing) {
           ForEach(plan.tiles(in: column, items: listing.visible)) { tile in
             let asset = Asset(item: tile.item, kind: ShelfGalleryCategory.kind(of: tile.item),
-              file: model.url(for: tile.item))
+              file: model.displayURL(for: tile.item))
             card(asset, width: plan.columnWidth, mediaHeight: tile.mediaHeight)
           }
         }
@@ -144,7 +144,7 @@ import SwiftUI
       }
     }
     if let file = asset.file, issue != .unreadable {
-      preview.onDrag { ShelfDragProvider.make(file: file, title: asset.item.title) }
+      preview.onDrag { ShelfDragProvider.make(item: asset.item, file: file, pipeline: model.onlineImages) }
     } else {
       preview
     }
@@ -207,8 +207,13 @@ import SwiftUI
         Button(reference.menuTitle) { _ = model.openReference(item.id) }
           .disabled(issue != nil || !reference.available)
       }
+      if item.onlineImage != nil {
+        Button("保存原图到本地") { model.withLocalOriginal(item) }
+          .disabled(!model.mayWrite || model.downloadingOriginals.contains(item.id))
+      }
       Button("预览图片") { model.previewPinnedImage(item.id) }.disabled(issue != nil)
-      Button("复制图片") { model.copyImage(item) }.disabled(issue != nil)
+      Button("复制图片") { model.copyImage(item) }
+        .disabled(issue != nil || model.downloadingOriginals.contains(item.id))
     }
     if asset.kind.supportsTags {
       if let source = item.sourceURL {
@@ -221,17 +226,19 @@ import SwiftUI
       if asset.file != nil {
         Button("编辑标签…") { prompts.editingTagsFor = item }
           .disabled(!prompts.mayEditTags)
-        if asset.kind == .images && prompts.needsMetadata(item) {
+        if asset.kind == .images && item.onlineImage == nil && prompts.needsMetadata(item) {
           Button("生成描述和标签") { prompts.describeGalleryImages([item.id]) }
             .disabled(issue != nil || prompts.isBusy || !prompts.mayEditTags)
         }
         if asset.kind == .images {
-          Button("图片描述…") { prompts.present(item) }.disabled(issue != nil)
+          Button("图片描述…") { model.withLocalOriginal(item) { prompts.present($0) } }.disabled(issue != nil)
         }
         Divider()
       }
     }
-    if let file = asset.file {
+    if asset.item.onlineImage != nil {
+      Button("导出副本…") { model.export(item, move: false) }
+    } else if let file = asset.file {
       let exportIssue = model.exportUnavailableReason(for: item)
       Button("打开文件") { model.open(file) }.disabled(issue == .unreadable)
       Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([file]) }

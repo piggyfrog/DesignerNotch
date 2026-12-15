@@ -190,6 +190,7 @@ import IslandCore
     chromeCapture?.stop()
     chromeCapture = nil
     model.stopClipboardServices()
+    model.stopOnlineJobs()
     imagePrompts.shutdown()
     terminal.end()
     for observer in lockObservers {

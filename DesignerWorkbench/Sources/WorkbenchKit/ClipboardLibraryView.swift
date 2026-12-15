@@ -151,6 +151,9 @@ import SwiftUI
         }
         .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24, padding: 0))
         .accessibilityLabel(item.title)
+        .imageCopyMenu(when: isImage, enabled: model.clipboardLibrary?.fileURL(for: item) != nil) {
+          model.copyClipboardItem(item)
+        }
         .accessibilityValue(isImage ? item.created.formatted(date: .abbreviated, time: .standard) : "")
         .accessibilityHint(isImage ? "预览图片" : isExpanded ? "收起文字" : "展开文字")
 

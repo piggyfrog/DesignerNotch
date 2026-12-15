@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import IslandCore
 import UniformTypeIdentifiers
 
 enum ClipboardContents {
@@ -122,6 +123,17 @@ enum ClipboardImportError: LocalizedError {
     _ data: Data, for type: NSPasteboard.PasteboardType, to board: NSPasteboard = .general
   ) -> Bool {
     replace(on: board) { board.setData(data, forType: type) }
+  }
+
+  static func writeImage(_ data: Data, to board: NSPasteboard = .general) throws {
+    let png = try ClipboardReader.normalizedImage(data)
+    guard write(png, for: .png, to: board) else { throw CocoaError(.fileWriteUnknown) }
+  }
+
+  static func writeImage(at file: URL, to board: NSPasteboard = .general) throws {
+    guard let data = try LocalStateIO.readIfPresent(file, maxBytes: 100_000_000)
+    else { throw CocoaError(.fileReadNoSuchFile) }
+    try writeImage(data, to: board)
   }
 
   static func isOwnWrite(_ revision: Int, on board: NSPasteboard) -> Bool {

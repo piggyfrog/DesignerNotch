@@ -56,6 +56,7 @@ import WorkbenchKit
     .buttonStyle(.plain)
     .accessibilityLabel(title)
     .accessibilityHint("通过歌曲封面切换尺寸")
+    .imageCopyMenu(artwork: data)
     .help(title)
     .onHover { hovering = $0 }
     .onDisappear { hovering = false }

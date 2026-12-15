@@ -130,8 +130,8 @@ import UniformTypeIdentifiers
     readBrowserMetadata(provider) { metadata in
       defer { try? FileManager.default.removeItem(at: transfer) }
       model.completeImport(generation) {
-        let sourceURL = metadata.image ?? metadata.link
-        if !model.importDroppedFile(transfer, title: title, pinImage: pinImages, sourceURL: sourceURL) {
+        let sourceURL = metadata.link ?? metadata.image
+        if !model.importDroppedFile(transfer, title: title, pinImage: pinImages, sourceURL: sourceURL, originalImageURL: metadata.image) {
           _ = model.retainFailedTransfer(transfer, title: title)
         }
       }

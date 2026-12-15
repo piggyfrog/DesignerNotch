@@ -751,8 +751,18 @@ enum ReferenceOverlayState: Equatable {
     return super.performKeyEquivalent(with: event)
   }
   @objc private func closeReference() { closeAction() }
+  @objc private func copyReferenceImage() {
+    // A reference can stay open after the user removes its pin.
+    guard !stopped, let model, let item = model.store?.item(withID: id) else { return }
+    model.copyImage(item)
+  }
   override func menu(for event: NSEvent) -> NSMenu? {
     let menu = NSMenu()
+    menu.autoenablesItems = false
+    let copy = menu.addItem(withTitle: "复制图片", action: #selector(copyReferenceImage), keyEquivalent: "")
+    copy.target = self
+    copy.isEnabled = !stopped && image != nil && model?.pinnedFile(id) != nil
+    menu.addItem(.separator())
     let reload = menu.addItem(
       withTitle: "重新载入图片", action: #selector(reloadImage), keyEquivalent: "")
     reload.target = self

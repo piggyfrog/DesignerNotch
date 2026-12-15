@@ -12,6 +12,8 @@ struct ImageDescriptionView: View {
         HStack(spacing: 12) {
           GalleryThumbnail(file: coordinator.selectedFile, revision: 0)
             .frame(width: 56, height: 56)
+            .imageCopyMenu(when: ShelfGalleryCategory.kind(of: item) == .images,
+              enabled: coordinator.selectedFile != nil) { coordinator.copySelectedImage() }
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 4) {

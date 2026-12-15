@@ -69,6 +69,7 @@ import IslandCore
 @MainActor struct ImageKeywordEditor: View {
   @Environment(\.dismiss) private var dismiss
   let item: ShelfItem
+  let model: WorkbenchModel
   let file: URL?
   let revision: UInt64
   let save: ([String], [String]?) throws -> Void
@@ -76,10 +77,11 @@ import IslandCore
   @State private var revealTag: String?
   @FocusState private var editing: Bool
 
-  init(item: ShelfItem, file: URL?, revision: UInt64, tags: [String]?,
+  init(item: ShelfItem, model: WorkbenchModel, file: URL?, revision: UInt64, tags: [String]?,
     save: @escaping ([String], [String]?) throws -> Void
   ) {
     self.item = item
+    self.model = model
     self.file = file
     self.revision = revision
     self.save = save
@@ -97,6 +99,7 @@ import IslandCore
           }
         }
         .frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 8))
+        .imageCopyMenu(item: item, model: model, enabled: file != nil)
         .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {

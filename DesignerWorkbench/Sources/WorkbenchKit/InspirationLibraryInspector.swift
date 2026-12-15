@@ -62,7 +62,7 @@ enum LibraryRegenerationState: Equatable {
   @State private var metadata: GalleryImageMetadata?
 
   var body: some View {
-    let file = model.url(for: item)
+    let file = model.displayURL(for: item)
     let kind = ShelfGalleryCategory.kind(of: item)
     let isImage = kind == .images
     let issue = LibraryMediaIssue.check(file, kind: kind)
@@ -71,6 +71,7 @@ enum LibraryRegenerationState: Equatable {
         if kind.supportsTags {
           LibraryInspectorPreview(file: file, revision: model.assetRevision, isImage: isImage,
             issue: issue, preview: preview)
+            .imageCopyMenu(item: item, model: model, enabled: issue == nil)
         }
 
         VStack(alignment: .leading, spacing: 10) {
@@ -98,7 +99,10 @@ enum LibraryRegenerationState: Equatable {
               LibrarySourceLink(source: source, open: model.open)
             }
           }
-          if let metadata {
+          if let online = item.onlineImage {
+            property("尺寸", value: "\(online.width) × \(online.height) px")
+            property("保存方式", value: "在线收藏")
+          } else if let metadata {
             property("尺寸", value: "\(Int(metadata.pixelWidth)) × \(Int(metadata.pixelHeight)) px")
           }
         }
@@ -134,6 +138,12 @@ enum LibraryRegenerationState: Equatable {
 
   private func fileActions(_ file: URL, kind: ShelfGalleryCategory, issue: LibraryMediaIssue?) -> some View {
     VStack(spacing: 4) {
+      if item.onlineImage != nil {
+        let busy = model.downloadingOriginals.contains(item.id)
+        Button(busy ? "正在获取原图…" : "保存原图到本地", systemImage: "arrow.down.circle") {
+          model.withLocalOriginal(item)
+        }.buttonStyle(LibraryButtonStyle(emphasis: .quiet)).disabled(busy || !model.mayWrite)
+      }
       primaryFileAction(file, kind: kind)
         .disabled(issue != nil)
         .help(issue?.help ?? (kind == .images ? "裁切和调整图片" : kind == .videos ? "设置片段起止时间" : "用默认应用打开"))
@@ -161,7 +171,8 @@ enum LibraryRegenerationState: Equatable {
         .accessibilityLabel("导出副本")
         Menu {
           if kind == .images {
-            Button("复制图片") { model.copyImage(item) }.disabled(issue != nil)
+            Button("复制图片") { model.copyImage(item) }
+              .disabled(issue != nil || model.downloadingOriginals.contains(item.id))
             if model.isPinned(item.id) {
               let reference = model.referenceAction(for: item.id)
               Button(reference.menuTitle) { _ = model.openReference(item.id) }
@@ -173,7 +184,9 @@ enum LibraryRegenerationState: Equatable {
           if let source = item.sourceURL {
             Button("复制来源网址") { ClipboardWriter.write(source.absoluteString) }
           }
-          Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+          if item.onlineImage == nil {
+            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+          }
         } label: {
           Image(systemName: "ellipsis").frame(width: 28, height: 28)
         }
@@ -219,7 +232,7 @@ enum LibraryRegenerationState: Equatable {
     let regenerating = state == .generating
     let assetName = isImage ? "图片" : "视频"
     return Button {
-      prompts.regenerateGalleryAsset(item.id)
+      model.withLocalOriginal(item) { prompts.regenerateGalleryAsset($0.id) }
     } label: {
       HStack(spacing: 7) {
         if regenerating { ProgressView().controlSize(.small) }
@@ -271,7 +284,7 @@ enum LibraryRegenerationState: Equatable {
         Spacer()
         if isImage {
           Button {
-            prompts.present(item, inLibraryWindow: true)
+            model.withLocalOriginal(item) { prompts.present($0, inLibraryWindow: true) }
           } label: {
             Image(systemName: "pencil")
           }

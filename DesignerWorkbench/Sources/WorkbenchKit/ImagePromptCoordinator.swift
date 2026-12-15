@@ -91,6 +91,9 @@ import SwiftUI
     else { return false }
     return draft != (savedDescription ?? "") || (imageTags[selectedItem.id] == nil && draftTags != nil)
   }
+  func copySelectedImage() {
+    if let selectedItem { model?.copyImage(selectedItem) }
+  }
   var selectedFile: URL? { selectedItem.flatMap { model?.url(for: $0) } }
   var displayedTags: [String] { selectedItem.flatMap { imageTags[$0.id] } ?? draftTags ?? [] }
 
@@ -279,7 +282,7 @@ import SwiftUI
 
   func saveEditedTags(_ tags: [String], for id: UUID, expected: [String]?) throws {
     guard mayEditTags, let model, let item = model.items.first(where: { $0.id == id }),
-      ShelfGalleryCategory.kind(of: item).supportsTags, model.url(for: item) != nil
+      ShelfGalleryCategory.kind(of: item).supportsTags, model.displayURL(for: item) != nil
     else { throw CocoaError(.fileWriteNoPermission) }
     try descriptionStore.replaceTags(tags, for: id, expected: expected)
     publishMetadata()
@@ -465,6 +468,7 @@ import SwiftUI
           }
         }
         coordinator.publishMetadata()
+        if !source.isVideo { model.finishOnlineImport(id, metadata: coordinator.descriptionStore) }
       } catch {
         coordinator.publishMetadata()
         model.error = coordinator.failureMessage(error, subject: source.isVideo ? "视频" : "图片")
@@ -520,6 +524,9 @@ import SwiftUI
           saved += ids.count
           try coordinator.applySavedTitles(to: model)
           coordinator.publishMetadata()
+          for id in results.keys {
+            model.finishOnlineImport(id, metadata: coordinator.descriptionStore)
+          }
         }
         coordinator.pinnedDescriptionStatus = "已保存 \(saved)/\(sources.count) \(unit)。"
       } catch {

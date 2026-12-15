@@ -112,6 +112,7 @@ final class PinnedImageFlowTests: XCTestCase {
     XCTAssertEqual(tile.toolTip, pin.title + "\n无法读取图片")
     XCTAssertEqual(tile.accessibilityHelp(), "无法读取图片")
     let menu = try XCTUnwrap(tile.pinMenu())
+    XCTAssertEqual(menu.item(withTitle: "复制图片")?.isEnabled, false)
     XCTAssertEqual(menu.item(withTitle: ReferenceAction.open.menuTitle)?.isEnabled, false)
     XCTAssertEqual(menu.item(withTitle: ReferenceAction.open.menuTitle)?.toolTip, "无法读取图片")
     XCTAssertEqual(menu.item(withTitle: "取消固定")?.isEnabled, true)
@@ -228,6 +229,10 @@ final class PinnedImageFlowTests: XCTestCase {
     XCTAssertEqual(tile.accessibilityLabel(), "固定图片：新名称")
     let left = try XCTUnwrap(tile.pinMenu())
     XCTAssertFalse(left.autoenablesItems)
+    let copy = try XCTUnwrap(left.item(withTitle: "复制图片"))
+    XCTAssertTrue(copy.isEnabled)
+    XCTAssertTrue(copy.target === tile)
+    XCTAssertTrue(tile.responds(to: try XCTUnwrap(copy.action)))
     XCTAssertEqual(left.item(withTitle: "向左移")?.isEnabled, false)
     XCTAssertEqual(left.item(withTitle: "向右移")?.isEnabled, true)
     model.movePin(first.id, by: 1)
@@ -235,6 +240,12 @@ final class PinnedImageFlowTests: XCTestCase {
     try TestRaster.writePNG(to: file, variant: 2)
     XCTAssertTrue(try model.saveClipboardContents(.image(Data(contentsOf: file))))
     let pending = try XCTUnwrap(model.clipboardIntents.first)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    XCTAssertTrue(model.copyPinnedImage(pending.clipboardID, to: board))
+    XCTAssertNotNil(board.data(forType: .png))
+    XCTAssertEqual(model.clipboardIntents.first?.clipboardID, pending.clipboardID)
+    XCTAssertEqual(model.items.count, 2)
     let right = try XCTUnwrap(tile.pinMenu())
     XCTAssertEqual(right.item(withTitle: "向左移")?.isEnabled, true)
     XCTAssertEqual(right.item(withTitle: "向右移")?.isEnabled, false)
@@ -251,6 +262,41 @@ final class PinnedImageFlowTests: XCTestCase {
     model.libraryOperationActive = false
     model.unpin(first.id)
     XCTAssertNil(tile.pinMenu())
+  }
+
+  @MainActor func testCopyPinAndDeletedImagePreservesOriginalDimensionsAndLibraryState() throws {
+    let root = try OnlineImagePipeline.workspace()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let file = root.appendingPathComponent("picture.png")
+    try TestRaster.writePNG(to: file, width: 1800, height: 900)
+    let model = WorkbenchModel(root: root.appendingPathComponent("state"))
+    XCTAssertTrue(model.importDroppedFile(file, pinImage: true))
+    let item = try XCTUnwrap(model.items.first)
+    XCTAssertTrue(model.copyPinnedImage(item.id, to: board))
+    let png = try XCTUnwrap(board.data(forType: .png))
+    let bitmap = try XCTUnwrap(NSBitmapImageRep(data: png))
+    XCTAssertEqual(bitmap.pixelsWide, 1800)
+    XCTAssertEqual(bitmap.pixelsHigh, 900)
+    XCTAssertNil(board.string(forType: .fileURL))
+    XCTAssertTrue(ClipboardWriter.isOwnWrite(board.changeCount, on: board))
+    XCTAssertEqual(model.items, [item])
+    XCTAssertTrue(model.unpin(item.id))
+    let revision = board.changeCount
+    XCTAssertFalse(model.copyPinnedImage(item.id, to: board))
+    XCTAssertEqual(board.changeCount, revision)
+    model.remove(item)
+    let deleted = try XCTUnwrap(model.deletedItems.first)
+    board.clearContents()
+    XCTAssertTrue(model.copyImage(deleted.item, to: board, deleted: deleted))
+    XCTAssertEqual(board.data(forType: .png), png)
+    XCTAssertTrue(model.items.isEmpty)
+    XCTAssertEqual(model.deletedItems, [deleted])
+    XCTAssertTrue(model.restoreDeleted(item.id))
+    let restoredRevision = board.changeCount
+    XCTAssertFalse(model.copyImage(deleted.item, to: board, deleted: deleted))
+    XCTAssertEqual(board.changeCount, restoredRevision)
   }
 
   @MainActor func testInternalReorderDropCannotImportADuplicateImage() throws {

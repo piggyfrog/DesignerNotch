@@ -81,7 +81,7 @@ import IslandCore
         defer { model.error = previous }
         let title = displayName(request, as: file.pathExtension)
         result = model.saveImportedFile(file, title: title, revealShelf: false,
-          origin: .web, sourceURL: request.sourceURL)?.item
+          origin: .web, sourceURL: request.sourceURL, originalImageURL: request.kind == .image ? request.source : nil)?.item
         if result == nil {
           failure = ChromeCaptureSaveFailure(message: model.error ?? "无法保存到灵感库。")
         }

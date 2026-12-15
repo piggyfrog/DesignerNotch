@@ -65,7 +65,7 @@ import SwiftUI
   @State private var requestedDescriptions = false
 
   var body: some View {
-    let images = model.items.filter { folders.folderID(for: $0.id) != folder.id && model.canPin($0) }
+    let images = model.items.filter { folders.folderID(for: $0.id) != folder.id && (model.canPin($0) || $0.onlineImage != nil) }
     let missing = images.filter { prompts.savedImageDescriptions[$0.id] == nil }.map(\.id)
     let candidates = InspirationFolderMatcher(description: folder.description)
       .candidates(for: images, tags: prompts.imageTags, descriptions: prompts.savedImageDescriptions)
@@ -146,12 +146,13 @@ import SwiftUI
       }
       .toggleStyle(.checkbox).labelsHidden().accessibilityLabel(item.title)
       Button { previewing = item } label: {
-        GalleryThumbnail(file: model.url(for: item), revision: model.assetRevision)
+        GalleryThumbnail(file: model.displayURL(for: item), revision: model.assetRevision)
           .frame(width: 56, height: 48)
           .background(LibraryStyle.well, in: RoundedRectangle(cornerRadius: 5))
           .clipShape(RoundedRectangle(cornerRadius: 5))
           .contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel("预览 \(item.title)").help("预览图片")
+        .imageCopyMenu(item: item, model: model, enabled: model.displayURL(for: item) != nil)
       VStack(alignment: .leading, spacing: 4) {
         WorkbenchFittingText(item.title).font(.subheadline.weight(.medium))
         WorkbenchFittingText(candidate.terms.joined(separator: " · "), truncation: .tail)

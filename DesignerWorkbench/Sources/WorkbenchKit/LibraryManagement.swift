@@ -34,7 +34,8 @@ enum LibraryManagementError: LocalizedError {
 /// Model weights can be installed again and are excluded along with transient receiver files.
 enum LibraryArchive {
   private static let receiptName = "designer-library-backup.json"
-  private static let excluded = Set([".writer-lock", "ChromeInbox", "ChromeNotchDrags", "LocalModels"])
+  private static let excluded = Set([".writer-lock", "ChromeInbox", "ChromeNotchDrags", "LocalModels",
+    OnlineImagePipeline.cacheFolder, "web-image-storage.json"])
 
   private struct FileRecord: Codable, Equatable {
     let path: String
@@ -153,6 +154,37 @@ enum LibraryArchive {
     committed = true
     return LibrarySummary(root: destination, itemCount: summary.itemCount, assetBytes: summary.assetBytes,
       deletedBytes: summary.deletedBytes, modelBytes: 0, freeBytes: summary.freeBytes)
+  }
+
+  /// Resolve originals in a disposable snapshot only. Never change the live library to export a package.
+  static func completePackage(from root: URL, at destination: URL, using pipeline: OnlineImagePipeline)
+    async throws -> LibrarySummary
+  {
+    try validateDestination(destination, outside: root)
+    let shelf = try ShelfStore(root: root.appendingPathComponent("Shelf"), limits: .library,
+      createIfMissing: false, writeAccess: { false })
+    guard shelf.items.contains(where: { $0.onlineImage != nil }) else {
+      return try LibraryPackage.create(from: root, at: destination)
+    }
+    let workspace = try OnlineImagePipeline.workspace()
+    defer { try? FileManager.default.removeItem(at: workspace) }
+    let staging = workspace.appendingPathComponent("library")
+    try LocalStateIO.ensureDirectory(staging, create: true)
+    let before = try inventory(root, excluding: excluded)
+    try copy(before, from: root, to: staging)
+    let staged = try ShelfStore(root: staging.appendingPathComponent("Shelf"), limits: .library,
+      createIfMissing: false)
+    for item in staged.items {
+      guard let online = item.onlineImage, let url = item.originalImageURL else { continue }
+      try Task.checkCancellation()
+      let bytes = try await pipeline.originalData(online, at: url)
+      let source = workspace.appendingPathComponent("original." + online.fileExtension)
+      try LocalStateIO.writeAtomic(bytes, to: source, maxBytes: online.bytes)
+      _ = try staged.restoreOriginal(item, from: source)
+      try FileManager.default.removeItem(at: source)
+    }
+    guard try inventory(root, excluding: excluded) == before else { throw LibraryManagementError.changed }
+    return try LibraryPackage.create(from: staging, at: destination)
   }
 
   static func restore(from backup: URL, at destination: URL) throws -> LibrarySummary {
@@ -401,6 +433,16 @@ enum EagleImportOutcome: Equatable {
   }
 
   var root: URL { model.root }
+  var imageStorageMode: ImageStorageMode {
+    get { model.imageStorageMode }
+    set {
+      do {
+        try model.setStorageMode(newValue)
+        objectWillChange.send()
+      } catch { self.error = "无法保存网页图片设置。" }
+    }
+  }
+  var onlineCount: Int { model.items.filter { $0.onlineImage != nil }.count }
   var canRefreshSummary: Bool { !busy && model.pendingImports == 0 }
   var snapshotHint: String? {
     if summaryError != nil { return "请先检查当前资料库" }
@@ -567,14 +609,16 @@ enum EagleImportOutcome: Equatable {
     let panel = NSSavePanel()
     panel.title = "打包导出灵感库"
     panel.prompt = "导出"
-    panel.message = Self.packageHelp
+    panel.message = Self.packageHelp + (onlineCount > 0
+      ? "\n将联网获取并校验 \(onlineCount) 张在线原图。任何一张不可用时都不会导出残缺文件。" : "")
     panel.nameFieldStringValue = "设计岛灵感库-" + Self.timestamp + "." + LibraryPackage.pathExtension
     panel.canCreateDirectories = true
     guard let destination = selectedURL(in: panel) else { return }
     showing = true
     let root = root
     run("正在打包并校验灵感库") { management in
-      let result = try await management.offMain { try LibraryPackage.create(from: root, at: destination) }
+      let result = try await LibraryArchive.completePackage(from: root, at: destination,
+        using: management.model.onlineImages)
       management.notice = "已导出 \(result.itemCount) 项素材到 \(destination.lastPathComponent)。"
     }
   }
@@ -723,7 +767,8 @@ enum EagleImportOutcome: Equatable {
     let panel = NSSavePanel()
     panel.title = "备份灵感库"
     panel.prompt = "备份"
-    panel.message = Self.backupHelp
+    panel.message = Self.backupHelp + (onlineCount > 0
+      ? "\n在线图片保留网址、缩略图和搜索信息。如需包含原图，请选择打包导出。" : "")
     panel.nameFieldStringValue = "设计岛备份-" + Self.timestamp + ".designerlibrary"
     panel.canCreateDirectories = true
     guard let destination = selectedURL(in: panel) else { return }

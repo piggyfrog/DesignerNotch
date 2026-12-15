@@ -35,6 +35,19 @@ public struct ShelfItem: Codable, Identifiable, Equatable, Sendable {
   public let autoDescribeVideo: Bool?
   public fileprivate(set) var imageOrigin: ShelfImageOrigin?
   public fileprivate(set) var sourceURL: URL?
+  public fileprivate(set) var originalImageURL: URL?
+  public fileprivate(set) var onlineImage: OnlineImage?
+
+  var validImageStorage: Bool {
+    if let originalImageURL {
+      guard imageOrigin == .web || imageOrigin == .drop,
+        OnlineImage.reusableURL(originalImageURL) != nil else { return false }
+    }
+    guard let onlineImage else { return true }
+    guard let filename else { return false }
+    return originalImageURL != nil && onlineImage.valid && recoveryID == nil && text == nil
+      && (filename.hasSuffix("-preview.png") || filename.hasSuffix("-preview.jpg"))
+  }
   public fileprivate(set) var imageNamePending: Bool?
   public fileprivate(set) var originalImageTitle: String?
   public fileprivate(set) var videoNamePending: Bool?
@@ -171,7 +184,7 @@ public final class ShelfStore {
       for item in decoded {
         guard !item.title.isEmpty, item.title.count <= 160,
           (item.filename == nil) != (item.text == nil),
-          item.imageOrigin == nil || item.filename != nil,
+          item.imageOrigin == nil || item.filename != nil, item.validImageStorage,
           item.sourceURL.map({ ShelfImageOrigin.webURL($0) != nil && item.filename != nil }) ?? true
         else { throw ShelfError.invalidMetadata }
         if let text = item.text {
@@ -220,7 +233,7 @@ public final class ShelfStore {
   @discardableResult public func importCopy(
     from source: URL, title: String? = nil, recoveryID: UUID? = nil, autoDescribeImage: Bool = false,
     autoDescribeVideo: Bool = false,
-    imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil, editedCopy: Bool = false,
+    imageOrigin: ShelfImageOrigin? = nil, sourceURL: URL? = nil, originalImageURL: URL? = nil, editedCopy: Bool = false,
     preservingMetadata: Bool = false, created: Date? = nil
   ) throws -> ShelfImportResult {
     guard writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
@@ -230,6 +243,12 @@ public final class ShelfStore {
     }
     let size = try importSize(of: source)
     let checksDuplicates = imageOrigin != nil && recoveryID == nil && !editedCopy
+    if checksDuplicates, imageOrigin == .web, let link = originalImageURL,
+      let match = items.first(where: { $0.originalImageURL == link && $0.onlineImage?.bytes == size }),
+      fileURL(for: match) != nil, let bytes = try LocalStateIO.readIfPresent(source, maxBytes: size),
+      match.onlineImage?.matches(bytes) == true {
+      return ShelfImportResult(item: match, wasDuplicate: true)
+    }
     if checksDuplicates, let match = duplicateImage(of: source, byteCount: size) {
       if preservingMetadata { return ShelfImportResult(item: match, wasDuplicate: true) }
       return try reuseImage(match, origin: imageOrigin, sourceURL: sourceURL,
@@ -254,6 +273,9 @@ public final class ShelfStore {
         autoDescribeImage: autoDescribeImage && !preservingMetadata,
         autoDescribeVideo: autoDescribeVideo && !preservingMetadata,
         imageOrigin: imageOrigin, sourceURL: sourceURL, created: created ?? Date())
+      if !editedCopy && !preservingMetadata && (imageOrigin == .web || imageOrigin == .drop) {
+        item.originalImageURL = originalImageURL.flatMap(OnlineImage.reusableURL)
+      }
       if preservingMetadata {
         item.imageNamePending = false
         item.videoNamePending = false
@@ -285,6 +307,29 @@ public final class ShelfStore {
     _ item: ShelfItem, with source: URL, title: String
   ) throws -> ShelfReplacementResult {
     guard writeAccess() else { throw CocoaError(.fileWriteNoPermission) }
+    return try changePayload(item, with: source, title: title, online: nil, restore: false)
+  }
+
+  public func keepThumbnail(_ item: ShelfItem, preview: URL, original: OnlineImage) throws -> ShelfReplacementResult {
+    guard original.valid, item.originalImageURL != nil, item.onlineImage == nil,
+      !item.needsImageContentTitle, item.recoveryID == nil,
+      let file = fileURL(for: item), file.pathExtension.lowercased() == original.fileExtension,
+      let data = try LocalStateIO.readIfPresent(file, maxBytes: original.bytes), original.matches(data),
+      try importSize(of: preview) < original.bytes
+    else { throw ShelfError.staleItem }
+    return try changePayload(item, with: preview, title: item.title, online: original, restore: false)
+  }
+
+  public func restoreOriginal(_ item: ShelfItem, from source: URL) throws -> ShelfReplacementResult {
+    guard let original = item.onlineImage, source.pathExtension.lowercased() == original.fileExtension
+    else { throw ShelfError.invalidMetadata }
+    return try changePayload(item, with: source, title: item.title, online: nil, restore: true)
+  }
+
+  private func changePayload(
+    _ item: ShelfItem, with source: URL, title: String, online: OnlineImage?, restore: Bool
+  ) throws -> ShelfReplacementResult {
+    guard writeAccess(), restore == (item.onlineImage != nil) else { throw ShelfError.staleItem }
     let previous = try currentRecord(item)
     guard let oldFile = fileURL(for: previous) else { throw CocoaError(.fileNoSuchFile) }
     let oldSize = try importSize(of: oldFile)
@@ -294,12 +339,23 @@ public final class ShelfStore {
     let destination = newOwnedPath(for: source)
     var replacement = previous
     replacement.filename = destination.lastPathComponent
+    replacement.onlineImage = online
+    if !restore && online == nil { replacement.originalImageURL = nil }
+    guard replacement.validImageStorage else { throw ShelfError.invalidMetadata }
     replacement.title = String(title.prefix(160))
     if replacement.title.isEmpty { replacement.title = String(source.lastPathComponent.prefix(160)) }
     replacement.imageNamePending = false
     do {
       try copyIntoShelf(source, destination)
       guard try importSize(of: destination) <= remaining else { throw ShelfError.storageFull }
+      if let original = previous.onlineImage {
+        guard let data = try LocalStateIO.readIfPresent(destination, maxBytes: original.bytes),
+          original.matches(data) else { throw ShelfError.invalidFile }
+      }
+      if online != nil {
+        guard FileManager.default.contentsEqual(atPath: source.path, andPath: destination.path)
+        else { throw ShelfError.invalidFile }
+      }
       try persist(items.map { $0.id == previous.id ? replacement : $0 })
     } catch {
       try? FileManager.default.removeItem(at: destination)
@@ -388,7 +444,7 @@ public final class ShelfStore {
 
   private func duplicateImage(of source: URL, byteCount: Int) -> ShelfItem? {
     items.first { item in
-      guard let file = fileURL(for: item),
+      guard item.onlineImage == nil, let file = fileURL(for: item),
         item.imageOrigin != nil || UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true,
         (try? LocalStateIO.regularFileSize(file)) == byteCount
       else { return false }
@@ -442,13 +498,13 @@ public final class ShelfStore {
   public func exportCopy(_ item: ShelfItem, to destination: URL) throws {
     guard destination.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
     let current = try currentRecord(item)
-    guard let source = fileURL(for: current) else { throw CocoaError(.fileNoSuchFile) }
+    guard current.onlineImage == nil, let source = fileURL(for: current) else { throw CocoaError(.fileNoSuchFile) }
     try FileManager.default.copyItem(at: source, to: destination)
   }
   /// Partial failure preserves the destination copy; never rolls back by deleting user-visible output.
   public func moveOwnedCopy(_ item: ShelfItem, to destination: URL, wasPinned: Bool = false) throws {
     let current = try currentRecord(item)
-    guard let source = fileURL(for: current) else { throw CocoaError(.fileNoSuchFile) }
+    guard current.onlineImage == nil, let source = fileURL(for: current) else { throw CocoaError(.fileNoSuchFile) }
     guard destination.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
     // The final leaf does not exist yet; resolve its existing parent, not the full missing path.
     let target = destination.deletingLastPathComponent().resolvingSymlinksInPath()

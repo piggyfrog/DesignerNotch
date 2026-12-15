@@ -411,7 +411,7 @@ import SwiftUI
             ForEach(plan.columns.indices, id: \.self) { column in
               LazyVStack(spacing: spacing) {
                 ForEach(plan.tiles(in: column, items: items)) { tile in
-                  card(tile.item, file: model.url(for: tile.item), height: tile.mediaHeight)
+                  card(tile.item, file: model.displayURL(for: tile.item), height: tile.mediaHeight)
                 }
               }
               .frame(width: plan.columnWidth)
@@ -465,6 +465,9 @@ import SwiftUI
       imageHeight: kind == .images ? height : nil) {
       HStack(spacing: 5) {
         WorkbenchFittingText(item.title).frame(maxWidth: .infinity, alignment: .leading)
+        if item.onlineImage != nil {
+          Image(systemName: "link").font(.system(size: 10)).accessibilityLabel("在线收藏")
+        }
         if pinned {
           Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(LibraryStyle.accent)
         }
@@ -499,13 +502,18 @@ import SwiftUI
         }
         if kind == .images {
           Button("复制图片") { model.copyImage(item) }
+            .disabled(model.downloadingOriginals.contains(item.id))
+          if item.onlineImage != nil {
+            Button("保存原图到本地") { model.withLocalOriginal(item) }
+              .disabled(!model.mayWrite || model.downloadingOriginals.contains(item.id))
+          }
         }
         if kind.supportsTags {
-          Button("转换格式…") { modal = .convertFormat(item.id) }.disabled(!model.mayWrite)
+          Button("转换格式…") { model.withLocalOriginal(item) { modal = .convertFormat($0.id) } }.disabled(!model.mayWrite)
         }
         if kind == .images {
           Button("编辑图片…") { editPhoto(item) }
-          Button("去除背景…") { modal = .removeBackground(item.id) }
+          Button("去除背景…") { model.withLocalOriginal(item) { modal = .removeBackground($0.id) } }
         }
       }
       .disabled(issue != nil)
@@ -539,7 +547,9 @@ import SwiftUI
         .disabled(!model.mayWrite || (item.filename != nil && file == nil))
     }
     return Group {
-      if let file, issue != .unreadable { content.onDrag { ShelfDragProvider.make(file: file, title: item.title) } }
+      if let file, issue != .unreadable {
+        content.onDrag { ShelfDragProvider.make(item: item, file: file, pipeline: model.onlineImages) }
+      }
       else { content }
     }
   }
@@ -551,7 +561,7 @@ import SwiftUI
 
   private func open(_ item: ShelfItem, editVideo: Bool = false) {
     let kind = ShelfGalleryCategory.kind(of: item)
-    if LibraryMediaIssue.check(model.url(for: item), kind: kind) != nil {
+    if LibraryMediaIssue.check(model.displayURL(for: item), kind: kind) != nil {
       selectedID = item.id
       showsInspector = true
       return
@@ -573,7 +583,9 @@ import SwiftUI
   }
 
   private func editPhoto(_ item: ShelfItem) {
-    if model.url(for: item) != nil { modal = .photoStudio(item.id) }
+    if model.displayURL(for: item) != nil {
+      model.withLocalOriginal(item) { modal = .photoStudio($0.id) }
+    }
     else { model.error = "找不到图片文件。" }
   }
 
@@ -632,7 +644,7 @@ import SwiftUI
       }
     case .tags(let id):
       if let item = model.items.first(where: { $0.id == id }) {
-        ImageKeywordEditor(item: item, file: model.url(for: item), revision: model.assetRevision,
+        ImageKeywordEditor(item: item, model: model, file: model.displayURL(for: item), revision: model.assetRevision,
           tags: prompts.imageTags[item.id]) { tags, expected in
           try prompts.saveEditedTags(tags, for: id, expected: expected)
         }

@@ -1,3 +1,4 @@
+import AppKit
 import CoreImage
 import XCTest
 
@@ -54,6 +55,23 @@ final class PhotoBackgroundRemovalTests: XCTestCase {
     XCTAssertEqual(Double(bytes[3]), 128, accuracy: 1)
     XCTAssertEqual(bytes[15], 0)
     XCTAssertEqual(bytes[31], 0)
+  }
+
+  @MainActor func testImageCopyKeepsTransparentPixelsAndRejectsInvalidInputBeforeClearing() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let image = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 0.5))
+      .cropped(to: CGRect(x: 0, y: 0, width: 8, height: 4))
+    let context = CIContext(options: [.useSoftwareRenderer: true])
+    let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+    let png = try XCTUnwrap(context.pngRepresentation(of: image, format: .RGBA8, colorSpace: space))
+    try ClipboardWriter.writeImage(png, to: board)
+    let copied = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(board.data(forType: .png))))
+    let color = try XCTUnwrap(copied.colorAt(x: 0, y: 0))
+    XCTAssertEqual(color.alphaComponent, 0.5, accuracy: 0.01)
+    let revision = board.changeCount
+    XCTAssertThrowsError(try ClipboardWriter.writeImage(Data("broken".utf8), to: board))
+    XCTAssertEqual(board.changeCount, revision)
   }
 
   func testMaskMustMatchOrientedSourceBounds() {

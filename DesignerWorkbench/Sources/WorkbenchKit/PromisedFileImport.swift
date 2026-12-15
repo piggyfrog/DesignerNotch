@@ -116,7 +116,7 @@ import UniformTypeIdentifiers
         return
       }
       if model?.importDroppedFile(file, pinImage: pinImages,
-        sourceURL: browserMetadata?.image ?? browserMetadata?.link) == true {
+        sourceURL: browserMetadata?.link ?? browserMetadata?.image, originalImageURL: browserMetadata?.image) == true {
         if !pinImages, model?.imageSaveReceipt == nil { model?.shelfNotice = "文件已导入。" }
       } else {
         _ = model?.retainFailedTransfer(file)

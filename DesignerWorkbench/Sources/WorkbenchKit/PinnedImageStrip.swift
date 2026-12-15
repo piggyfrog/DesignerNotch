@@ -57,6 +57,9 @@ enum PinnedImageDrag { static let typeIdentifier = "io.github.piggyfrog.designer
                     .frame(
                       width: PinnedStripMetrics.thumbnail, height: PinnedStripMetrics.thumbnail
                     )
+                    .imageCopyMenu(enabled: model.pinnedFile(record.id) != nil) {
+                      model.copyPinnedImage(record.id)
+                    }
                     .accessibilityLabel("预览图片 · \(record.title)")
                     .help(record.title + "\n" + (pending ? "即将加入灵感库" : "入库未完成，可在剪贴板库重试"))
                     .id(record.id)
@@ -237,6 +240,8 @@ private struct PinThumbnail: View {
   var placeholder: PinDragThumbnail?
   @State private var state = PinImageState.loading
   @State private var editingTags = false
+  @State private var onlinePreview: CGImage?
+  @State private var onlineIssue: String?
   private var imageIssue: String? {
     state.thumbnail == nil ? state.problem ?? "正在读取图片" : nil
   }
@@ -247,7 +252,7 @@ private struct PinThumbnail: View {
     return job == .download ? "正在安装本地模型" : "正在生成素材信息"
   }
   var body: some View {
-    let request = ThumbnailRequest(file: model.url(for: item), revision: model.assetRevision)
+    let request = ThumbnailRequest(file: model.displayURL(for: item), revision: model.assetRevision)
     let cover = state.thumbnail ?? (state.problem == nil ? placeholder : nil)
     VStack(spacing: 12) {
       WorkbenchFittingText(item.title).font(.headline)
@@ -260,7 +265,10 @@ private struct PinThumbnail: View {
         }
       }.font(.caption).foregroundStyle(.secondary)
       ZStack {
-        if let cover, cover.request.file == request.file, cover.request.version == request.version {
+        if item.onlineImage != nil, let onlinePreview {
+          Image(decorative: onlinePreview, scale: 1).resizable().scaledToFit()
+            .background { ThumbnailTransparencyBackground(image: onlinePreview) }
+        } else if let cover, cover.request.file == request.file, cover.request.version == request.version {
           Image(decorative: cover.image, scale: 1).resizable().scaledToFit()
             .background { ThumbnailTransparencyBackground(image: cover.image) }
         } else if state.problem != nil {
@@ -269,14 +277,28 @@ private struct PinThumbnail: View {
           ProgressView()
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .imageCopyMenu(item: item, model: model, enabled: state.problem == nil)
+      if item.onlineImage != nil {
+        Text(onlineIssue ?? (onlinePreview == nil ? "正在获取高清预览…" : "在线收藏"))
+          .font(.caption).foregroundStyle(.secondary)
+      }
       HStack(spacing: 6) {
-        LibraryCopyButton(title: "复制图片") { model.copyImage(item, showNotice: false) }
-          .previewDisabled(because: imageIssue).id(item.id)
+        if item.onlineImage != nil {
+          Button("复制图片") { model.copyImage(item) }.disabled(model.downloadingOriginals.contains(item.id))
+        } else {
+          LibraryCopyButton(title: "复制图片") { model.copyImage(item, showNotice: false) }
+            .previewDisabled(because: imageIssue).id(item.id)
+        }
         if model.store?.item(withID: item.id) != nil {
           Button("编辑标签…") { editingTags = true }
             .previewDisabled(because: tagIssue)
         }
-        if let file = request.file {
+        if item.onlineImage != nil {
+          Button(model.downloadingOriginals.contains(item.id) ? "获取中…" : "保存原图") {
+            model.withLocalOriginal(item)
+          }.disabled(!model.mayWrite || model.downloadingOriginals.contains(item.id))
+        } else if let file = request.file {
           PreviewCopyDrag(file: file, title: item.title, unreadable: state.problem != nil)
         }
         Spacer(minLength: 3)
@@ -293,13 +315,22 @@ private struct PinThumbnail: View {
     }.padding(18).frame(width: size.width, height: size.height)
       .background(LibraryStyle.chrome).preferredColorScheme(.dark)
       .sheet(isPresented: $editingTags) {
-        ImageKeywordEditor(item: item, file: model.url(for: item), revision: model.assetRevision,
+        ImageKeywordEditor(item: item, model: model, file: model.displayURL(for: item), revision: model.assetRevision,
           tags: prompts.imageTags[item.id]) { tags, expected in
           try prompts.saveEditedTags(tags, for: item.id, expected: expected)
         }
       }
       .task(id: request) {
+        onlinePreview = nil
+        onlineIssue = nil
         await state.load(request, maxPixelSize: 1200) { state = $0 }
+        guard item.onlineImage != nil, !Task.isCancelled else { return }
+        do {
+          let image = try await model.onlineImages.preview(item)
+          if !Task.isCancelled { onlinePreview = image }
+        } catch {
+          if !Task.isCancelled { onlineIssue = error.localizedDescription }
+        }
       }
   }
 

@@ -113,6 +113,7 @@ enum ShelfGalleryCategory: String, CaseIterable {
       || originalTitle?.localizedStandardContains(query.text) == true
       || imageDescription?.localizedStandardContains(query.text) == true
       || item.sourceURL?.absoluteString.localizedStandardContains(query.text) == true
+      || item.originalImageURL?.absoluteString.localizedStandardContains(query.text) == true
     { return true }
 
     func hasTag(_ term: String) -> Bool { tags.contains { $0.localizedStandardContains(term) } }

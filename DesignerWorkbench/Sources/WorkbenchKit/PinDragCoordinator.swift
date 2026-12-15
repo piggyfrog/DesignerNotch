@@ -245,6 +245,7 @@ struct PinDragThumbnail {
     let reference = model.referenceAction(for: id)
     let reason = imageState.problem ?? (model.pinnedFile(id) == nil ? "无法读取图片" : reference.unavailableReason)
     for (title, selector, enabled) in [
+      ("复制图片", #selector(copyPinnedImage), imageState.problem == nil && model.pinnedFile(id) != nil),
       (reference.menuTitle, #selector(openReference), reason == nil),
       ("向左移", #selector(shiftPinLeft), writable && index > 0),
       ("向右移", #selector(shiftPinRight), writable && index + 1 < pins.count),
@@ -257,6 +258,7 @@ struct PinDragThumbnail {
     }
     return menu
   }
+  @objc private func copyPinnedImage() { model?.copyPinnedImage(id) }
   @objc private func openReference() { _ = model?.openReference(id, preview: thumbnail) }
   @objc private func shiftPinLeft() { model?.movePin(id, by: -1) }
   @objc private func shiftPinRight() { model?.movePin(id, by: 1) }

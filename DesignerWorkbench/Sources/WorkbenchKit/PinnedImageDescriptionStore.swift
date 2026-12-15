@@ -28,6 +28,11 @@ import PromptInferenceProtocol
       return text
     }
   }
+  func hasSearchMetadata(for id: UUID) -> Bool {
+    guard readable, let entry = entries[id] else { return false }
+    return Self.tags(entry)?.isEmpty == false && Self.description(entry)?.isEmpty == false
+  }
+
   var tagsByImage: [UUID: [String]] { entries.compactMapValues(Self.tags) }
   var descriptionsByImage: [UUID: String] { entries.compactMapValues(Self.description) }
   var titlesByImage: [UUID: String] { entries.compactMapValues(\.title) }

@@ -158,6 +158,12 @@ import UniformTypeIdentifiers
   @Published var webImageImports: [UUID: Task<Void, Never>] = [:]
   var latestWebImageImport: UUID?
   @Published var webVideoImports: [UUID: Task<Void, Never>] = [:]
+  let onlineImages: OnlineImagePipeline
+  @Published var imageStorageMode: ImageStorageMode = .local
+  @Published var downloadingOriginals: Set<UUID> = []
+  var onlineCandidates: [UUID: ThumbnailFileVersion] = [:]
+  var onlineJobs: [UUID: Task<Void, Never>] = [:]
+  var onlineQueue: Task<Void, Never>?
   let store: ShelfStore?
   let root: URL
   let storageWritable: Bool
@@ -187,10 +193,11 @@ import UniformTypeIdentifiers
   init(
     root: URL, storageWritable: Bool = true, captureService: (any ScreenCapturing)? = nil,
     colorSampler: (any ColorSampling)? = nil,
-    capturePermission: ScreenshotPermission = .system,
+    capturePermission: ScreenshotPermission = .system, onlinePipeline: OnlineImagePipeline? = nil,
     writeAccess: @escaping () -> Bool = { true }
   ) {
     self.root = root
+    self.onlineImages = onlinePipeline ?? OnlineImagePipeline(root: root)
     let rootIsSafe = LocalStateIO.isPlainDirectoryOrMissing(root)
     self.storageWritable = storageWritable && rootIsSafe
     let validator = {
@@ -214,6 +221,10 @@ import UniformTypeIdentifiers
     } catch {
       store = nil
       self.error = "无法读取灵感库。"
+    }
+    if rootIsSafe, let data = try? LocalStateIO.readIfPresent(
+      root.appendingPathComponent(Self.storagePreference), maxBytes: 128) {
+      imageStorageMode = (try? JSONDecoder().decode(ImageStorageMode.self, from: data)) ?? .local
     }
     items = store?.items ?? []
     deletedItems = store?.deletedItems ?? []
@@ -308,33 +319,39 @@ import UniformTypeIdentifiers
   }
   @discardableResult func saveImportedFile(
     _ url: URL, title: String? = nil, revealShelf: Bool = true, origin: ShelfImageOrigin = .file,
-    sourceURL: URL? = nil, editedCopy: Bool = false
+    sourceURL: URL? = nil, originalImageURL: URL? = nil, editedCopy: Bool = false
   ) -> ShelfImportResult? {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     let filenameExtension = url.pathExtension.lowercased()
     let isImage = ThumbnailLoader.supportedExtensions.contains(filenameExtension)
     let isVideo = !isImage && UTType(filenameExtension: filenameExtension)?.conforms(to: .movie) == true
+    // A transfer with no referring page can supply a signed URL in both fields.
+    let page = isImage && sourceURL == originalImageURL && originalImageURL?.query != nil ? nil : sourceURL
     var result: ShelfImportResult?
     let success = attempt {
       result = try requireStore().importCopy(from: url, title: title, autoDescribeImage: isImage,
         autoDescribeVideo: isVideo && !editedCopy, imageOrigin: isImage ? origin : nil,
-        sourceURL: sourceURL, editedCopy: editedCopy)
+        sourceURL: page, originalImageURL: isImage ? originalImageURL : nil, editedCopy: editedCopy)
     }
     if success && revealShelf {
       selectedTab = 1
       shelfQuery = ""
     }
     if let result {
+      if !result.wasDuplicate, imageStorageMode != .local, result.item.originalImageURL != nil,
+        let file = store?.fileURL(for: result.item), let version = ThumbnailFileVersion.read(file) {
+        onlineCandidates[result.item.id] = version
+      }
       if shelfNotice != nil { shelfNotice = nil }
       imageSaveReceipt = isImage ? ImageSaveReceipt(result: result, origin: origin) : nil
     }
     return result
   }
   @discardableResult func importDroppedFile(
-    _ url: URL, title: String? = nil, pinImage: Bool, sourceURL: URL? = nil
+    _ url: URL, title: String? = nil, pinImage: Bool, sourceURL: URL? = nil, originalImageURL: URL? = nil
   ) -> Bool {
-    guard let result = saveImportedFile(url, title: title, origin: .drop, sourceURL: sourceURL)
+    guard let result = saveImportedFile(url, title: title, origin: .drop, sourceURL: sourceURL, originalImageURL: originalImageURL)
     else { return false }
     if pinImage, canPin(result.item), !pin(result.item) {
       shelfNotice = "图片已保存，固定失败。"
@@ -346,7 +363,7 @@ import UniformTypeIdentifiers
     _ output: URL, item: ShelfItem, version: ThumbnailFileVersion, destination: MediaConversionDestination
   ) throws -> (item: ShelfItem, cleanupIncomplete: Bool) {
     let shelf = try requireStore()
-    guard let current = currentShelfItem(item), let original = shelf.fileURL(for: current),
+    guard let current = currentShelfItem(item), current.onlineImage == nil, let original = shelf.fileURL(for: current),
       version.matches(original)
     else { throw MediaConversionFailure.sourceChanged }
     let titlePath = current.title as NSString
@@ -399,6 +416,10 @@ import UniformTypeIdentifiers
   }
   @discardableResult func pin(_ item: ShelfItem, preview: PinDragThumbnail? = nil) -> Bool {
     if clipboardItems.contains(item) { return pinClipboardRecord(item) }
+    if item.onlineImage != nil {
+      withLocalOriginal(item) { [weak self] saved in self?.pin(saved) }
+      return false
+    }
     let wasPinned = isPinned(item.id)
     let result = attempt {
       guard let pinsStore, let file = url(for: item), canPin(item),
@@ -411,6 +432,7 @@ import UniformTypeIdentifiers
       refreshPins()
     }
     if result {
+      onlineCandidates[item.id] = nil
       if !wasPinned { pinRequestRevision &+= 1 }
       reportPinChange(item.id, message: "已固定到图钉栏。")
     }
@@ -477,7 +499,7 @@ import UniformTypeIdentifiers
   }
   func previewPinnedImage(_ id: UUID, preview: PinDragThumbnail? = nil) {
     guard let item = pinItem(id),
-      let file = url(for: item),
+      let file = displayURL(for: item),
       let thumbnail = PinDragThumbnail.verified(for: file, revision: assetRevision, reusing: preview)
     else {
       previewingImage = nil
@@ -489,19 +511,33 @@ import UniformTypeIdentifiers
     previewPlaceholder = thumbnail
     previewingImage = item
   }
+  @discardableResult func copyPinnedImage(_ id: UUID, to board: NSPasteboard = .general) -> Bool {
+    guard let item = pinItem(id), isPinned(id) || isPendingClipboardPin(id) else { return false }
+    return copyImage(item, to: board)
+  }
   @discardableResult func copyImage(
-    _ item: ShelfItem, to board: NSPasteboard = .general, showNotice: Bool = true
+    _ item: ShelfItem, to board: NSPasteboard = .general, showNotice: Bool = true,
+    deleted: ShelfDeletedItem? = nil
   ) -> Bool {
+    guard deleted == nil || deleted?.item == item else { return false }
+    if item.onlineImage != nil {
+      let revision = board.changeCount
+      fetchOriginal(item, deleted: deleted) { [weak self] data in
+        guard board.changeCount == revision else {
+          self?.shelfNotice = "剪贴板已更新，未覆盖新内容。"
+          return
+        }
+        try ClipboardWriter.writeImage(data, to: board)
+        if showNotice { self?.shelfNotice = "已复制图片。" }
+      }
+      return false
+    }
     do {
-      guard let file = url(for: item),
-        let data = try LocalStateIO.readIfPresent(file, maxBytes: 100_000_000)
-      else {
-        throw CocoaError(.fileReadNoSuchFile)
-      }
-      let png = try ClipboardReader.normalizedImage(data)
-      guard ClipboardWriter.write(png, for: .png, to: board) else {
-        throw CocoaError(.fileWriteUnknown)
-      }
+      let source: URL?
+      if let deleted { source = store?.fileURL(forDeleted: deleted) }
+      else { source = url(for: item) }
+      guard let source else { throw CocoaError(.fileReadNoSuchFile) }
+      try ClipboardWriter.writeImage(at: source, to: board)
       if showNotice { shelfNotice = "已复制图片。" }
       return true
     } catch {
@@ -645,6 +681,8 @@ import UniformTypeIdentifiers
   }
 
   func remove(_ item: ShelfItem) {
+    onlineCandidates[item.id] = nil
+    onlineJobs[item.id]?.cancel()
     defer { refreshPins() }
     attempt {
       try requireStore().remove(item, wasPinned: isPinned(item.id))
@@ -737,6 +775,10 @@ import UniformTypeIdentifiers
     if saved { shelfNotice = "素材已移入最近删除。" }
   }
   func url(for item: ShelfItem) -> URL? {
+    guard item.onlineImage == nil else { return nil }
+    return displayURL(for: item)
+  }
+  func displayURL(for item: ShelfItem) -> URL? {
     currentShelfItem(item).flatMap { store?.fileURL(for: $0) } ?? clipboardLibrary?.fileURL(for: item)
   }
   private func currentShelfItem(_ item: ShelfItem) -> ShelfItem? {
@@ -767,6 +809,10 @@ import UniformTypeIdentifiers
   }
 
   func export(_ item: ShelfItem, move: Bool) {
+    if item.onlineImage != nil {
+      withLocalOriginal(item) { [weak self] saved in self?.export(saved, move: move) }
+      return
+    }
     if let reason = exportUnavailableReason(for: item) {
       error = reason
       return

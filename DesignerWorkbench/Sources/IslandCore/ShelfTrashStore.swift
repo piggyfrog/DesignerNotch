@@ -135,7 +135,7 @@ final class ShelfTrashStore {
       (item.filename == nil) != (item.text == nil),
       (item.filename == nil) == (record.payload == nil),
       item.text.map({ $0.utf8.count <= noteLimit }) ?? true,
-      item.imageOrigin == nil || item.filename != nil,
+      item.imageOrigin == nil || item.filename != nil, item.validImageStorage,
       item.sourceURL.map({ ShelfImageOrigin.webURL($0) != nil && item.filename != nil }) ?? true
     else { throw ShelfError.invalidMetadata }
     if let filename = item.filename {

@@ -84,6 +84,7 @@ struct PhotoStudioDisplay {
   @State private var previewError: String?
   @State private var issue: String?
   @State private var saveTask: Task<Void, Never>?
+  @State private var copying = false
 
   private var isSaving: Bool { saveTask != nil }
   private var hasEdits: Bool { edits != PhotoStudioEdits() }
@@ -212,14 +213,14 @@ struct PhotoStudioDisplay {
         let effect = activePreview
         switch display.comparison {
         case .original:
-          previewPane(source.thumbnail, label: "原图预览")
+          previewPane(source.thumbnail, label: "原图预览", original: true)
         case .edited:
           let cropReady = effect.map { $0.edits.quarterTurns == edits.quarterTurns } ?? (edits.quarterTurns == 0)
           previewPane(effect?.image ?? source.thumbnail, label: "图片编辑预览",
             showsCrop: display.panel == .crop && cropReady)
         case .split:
           HStack(spacing: 0) {
-            previewPane(source.thumbnail, label: "原图")
+            previewPane(source.thumbnail, label: "原图", original: true)
               .overlay(alignment: .topLeading) { comparisonLabel("原图") }
             LibraryStyle.divider
             previewPane(effect?.image ?? source.thumbnail, label: "调整后")
@@ -237,7 +238,7 @@ struct PhotoStudioDisplay {
     .disabled(isSaving)
   }
 
-  private func previewPane(_ image: CGImage, label: String, showsCrop: Bool = false) -> some View {
+  private func previewPane(_ image: CGImage, label: String, original: Bool = false, showsCrop: Bool = false) -> some View {
     GeometryReader { geometry in
       let fit = fittedSize(image, in: geometry.size)
       let factor = display.zoom.factor
@@ -254,6 +255,16 @@ struct PhotoStudioDisplay {
           }
         }
         .accessibilityLabel(label)
+        .contentShape(Rectangle())
+        .imageCopyMenu {
+          if original || !hasEdits {
+            guard let source, model.url(for: item) == file, ThumbnailFileVersion.read(file) == source.version
+            else { issue = PhotoStudioError.sourceChanged.localizedDescription; return }
+            model.copyImage(item)
+          } else {
+            render(copyOnly: true)
+          }
+        }
       if factor == 1 {
         photo.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -480,8 +491,8 @@ struct PhotoStudioDisplay {
       }
       Spacer()
       if isSaving {
-        ProgressView().controlSize(.small).accessibilityLabel("正在生成副本")
-        Button("取消保存") { saveTask?.cancel() }.keyboardShortcut(.cancelAction)
+        ProgressView().controlSize(.small).accessibilityLabel(copying ? "正在复制图片" : "正在生成副本")
+        Button(copying ? "取消复制" : "取消保存") { saveTask?.cancel() }.keyboardShortcut(.cancelAction)
           .buttonStyle(LibraryButtonStyle())
       } else {
         Button("重置") {
@@ -546,10 +557,14 @@ struct PhotoStudioDisplay {
     preset = next.preset
   }
 
-  private func save() {
-    guard let source, !isSaving, saveIssue == nil else { return }
+  private func save() { render(copyOnly: false) }
+
+  private func render(copyOnly: Bool) {
+    guard let source, !isSaving, copyOnly || saveIssue == nil else { return }
     let changes = edits
-    let outputFormat = format
+    let outputFormat = copyOnly ? LibraryImageFormat.png : format
+    let pasteboardRevision = copyOnly ? NSPasteboard.general.changeCount : nil
+    copying = copyOnly
     issue = nil
     saveTask = Task { @MainActor in
       defer { saveTask = nil }
@@ -565,6 +580,15 @@ struct PhotoStudioDisplay {
         guard model.items.contains(where: { $0.id == item.id }), model.url(for: item) == file,
           ThumbnailFileVersion.read(file) == source.version
         else { throw PhotoStudioError.sourceChanged }
+        if let pasteboardRevision {
+          let data = try Data(contentsOf: output)
+          guard NSPasteboard.general.changeCount == pasteboardRevision else {
+            issue = "剪贴板已更新，未覆盖新内容。"
+            return
+          }
+          guard ClipboardWriter.write(data, for: .png) else { throw CocoaError(.fileWriteUnknown) }
+          return
+        }
         let name = String((item.title as NSString).deletingPathExtension.prefix(144))
           + " - 编辑." + outputFormat.suffix
         if let copy = model.saveImportedFile(output, title: name, revealShelf: false,

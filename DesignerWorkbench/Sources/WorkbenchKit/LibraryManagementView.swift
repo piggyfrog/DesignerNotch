@@ -6,6 +6,14 @@ import SwiftUI
   let dismiss: () -> Void
   @State private var showingEagleRules = false
 
+  private var storageHint: String {
+    switch management.imageStorageMode {
+    case .local: "保留原图。在线收藏只保留缩略图和搜索信息，网页失效后可能无法取回原图。"
+    case .smart: "仅将验证通过且可节省至少 256 KB 和一半空间的图片转为在线收藏。链接失效后可能无法取回原图。"
+    case .online: "完成标注并验证直链后，尽可能仅保留缩略图。链接失效后可能无法取回原图。"
+    }
+  }
+
   var body: some View {
     let unavailable = management.candidate == nil ? management.unavailableReason : management.switchUnavailableReason
     let showsActions = management.candidate == nil && management.eaglePreview == nil
@@ -40,6 +48,22 @@ import SwiftUI
         let web = size(Int64(ShelfLimits().maxFileBytes))
         Text("最多 \(count) 项 · 单个本地文件 \(local) · 单个网页素材 \(web)")
           .font(.caption).foregroundStyle(LibraryStyle.muted)
+        LibraryStyle.divider
+        VStack(alignment: .leading, spacing: 6) {
+          HStack {
+            Text("新增网页图片")
+            Spacer()
+            Picker("新增网页图片", selection: $management.imageStorageMode) {
+              ForEach(ImageStorageMode.allCases, id: \.rawValue) { mode in
+                Text(mode.title).tag(mode)
+              }
+            }
+            .pickerStyle(.segmented).labelsHidden().frame(width: 298)
+            .disabled(unavailable != nil)
+          }
+          Text(storageHint).font(.caption).foregroundStyle(LibraryStyle.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
         LibraryStyle.divider
         managementActions(reason: unavailable)
       }
@@ -317,6 +341,10 @@ private struct EaglePreviewRow: View {
       height: Self.height - 4, padding: 8))
     .padding(.vertical, 2)
     .disabled(completed)
+    .imageCopyMenu(when: asset.kind == .image) {
+      do { try ClipboardWriter.writeImage(at: asset.fileURL) }
+      catch { NSSound.beep() }
+    }
     .accessibilityRepresentation {
       let label = "\(asset.name) · \(asset.fileURL.pathExtension.uppercased()) · \(fileSize)"
       if let outcome, completed {

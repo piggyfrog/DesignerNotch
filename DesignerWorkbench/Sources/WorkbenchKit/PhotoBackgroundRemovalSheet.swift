@@ -91,6 +91,17 @@ import SwiftUI
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(comparesOriginal ? "原图预览" : "去背景效果预览")
             .accessibilityAddTraits(.isImage)
+            .contentShape(Rectangle())
+            .imageCopyMenu {
+              do {
+                if comparesOriginal {
+                  guard model.url(for: item) == file, ThumbnailFileVersion.read(file) == result.original.version
+                  else { throw PhotoStudioError.sourceChanged }
+                }
+                try ClipboardWriter.writeImage(at: comparesOriginal ? file : result.file)
+                saveError = nil
+              } catch { saveError = error.localizedDescription }
+            }
         } else if let failure {
           LibraryEmptyState(title: "未能去除背景", symbol: "photo.badge.exclamationmark", detail: failure)
         } else {

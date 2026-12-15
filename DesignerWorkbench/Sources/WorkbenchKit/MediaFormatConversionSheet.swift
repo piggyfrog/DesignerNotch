@@ -59,6 +59,7 @@ import SwiftUI
       }
       .id(readAttempt)
       .frame(width: 46, height: 46)
+      .imageCopyMenu(item: item, model: model)
       .background(LibraryStyle.well)
       .clipShape(RoundedRectangle(cornerRadius: LibraryStyle.corner))
       VStack(alignment: .leading, spacing: 4) {

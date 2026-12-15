@@ -27,7 +27,7 @@ import XCTest
     try TestRaster.writePNG(to: job.payload)
     let data = try Data(contentsOf: job.payload)
     let page = try XCTUnwrap(URL(string: "https://example.invalid/reference"))
-    try job.publish(.init(kind: .image, title: "色彩图形参考", source: nil, referer: page,
+    try job.publish(.init(kind: .image, title: "色彩图形参考", source: URL(string: "https://cdn.example.org/a.png"), referer: page,
       mime: "image/png", byteCount: data.count))
     let importer = ChromeCaptureImport(model: model)
     importer.start()
@@ -36,6 +36,8 @@ import XCTest
     XCTAssertTrue(received.ok, received.error ?? "")
     let stored = try XCTUnwrap(model.items.first)
     XCTAssertEqual(stored.sourceURL, page)
+    XCTAssertEqual(stored.originalImageURL?.absoluteString, "https://cdn.example.org/a.png")
+    XCTAssertNil(stored.onlineImage)
     XCTAssertEqual(stored.title, "色彩图形参考.png")
     XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: stored))), data)
     XCTAssertNil(try job.nextRequest())

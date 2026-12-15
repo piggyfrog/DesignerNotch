@@ -108,7 +108,7 @@ import SwiftUI
       Button("清空", role: .destructive) { model.clear() }
     }
     .sheet(item: $prompts.editingTagsFor) { item in
-      ImageKeywordEditor(item: item, file: model.url(for: item), revision: model.assetRevision,
+      ImageKeywordEditor(item: item, model: model, file: model.displayURL(for: item), revision: model.assetRevision,
         tags: prompts.imageTags[item.id]) { tags, expected in
         try prompts.saveEditedTags(tags, for: item.id, expected: expected)
       }
@@ -341,7 +341,7 @@ import SwiftUI
 
   private func savedImageStatus(_ receipt: ImageSaveReceipt, item: ShelfItem) -> some View {
     let pinned = model.isPinned(item.id)
-    let issue = LibraryMediaIssue.check(model.url(for: item), kind: .images)
+    let issue = LibraryMediaIssue.check(model.displayURL(for: item), kind: .images)
     let tagIssue = issue?.help ?? (prompts.mayEditTags ? nil : "当前无法保存标签")
     let status: WorkbenchSymbol = pinned && !receipt.isScreenshot ? .pin : .selected
     return HStack(spacing: 6) {
@@ -417,7 +417,12 @@ struct ImportRecoveryList: View {
       Group {
         if let file {
           switch ShelfGalleryCategory.kind(of: item) {
-          case .images: GalleryThumbnail(file: file, revision: model.assetRevision)
+          case .images:
+            GalleryThumbnail(file: file, revision: model.assetRevision)
+              .imageCopyMenu {
+                do { try ClipboardWriter.writeImage(at: file) }
+                catch { model.importRecoveryNotice = error.localizedDescription }
+              }
           case .videos: LibraryVideoPoster(file: file, revision: model.assetRevision, cropsToFill: true)
           default: WorkbenchGlyph(.document, size: 14).foregroundStyle(LibraryStyle.muted)
           }

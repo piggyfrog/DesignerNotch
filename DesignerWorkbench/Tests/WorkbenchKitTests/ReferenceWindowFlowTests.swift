@@ -109,6 +109,13 @@ final class ReferenceWindowFlowTests: XCTestCase {
       surface.cacheDisplay(in: surface.bounds, to: bitmap)
       return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
     }
+    let menu = try XCTUnwrap(surface.menu(for: try event(center, .rightMouseDown)))
+    let copy = try XCTUnwrap(menu.item(withTitle: "复制图片"))
+    XCTAssertTrue(copy.isEnabled)
+    XCTAssertTrue(copy.target === surface)
+    XCTAssertTrue(surface.responds(to: try XCTUnwrap(copy.action)))
+    XCTAssertEqual(menu.item(withTitle: "重新载入图片")?.isEnabled, true)
+    XCTAssertEqual(menu.item(withTitle: "关闭参考图")?.isEnabled, true)
     let initial = try snapshot()
     let tags = "渐变 · 几何构成 · 色彩"
     surface.setImageDescription(tags)

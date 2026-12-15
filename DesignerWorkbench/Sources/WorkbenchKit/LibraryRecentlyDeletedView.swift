@@ -146,6 +146,10 @@ import SwiftUI
     }
     .buttonStyle(LibraryButtonStyle(emphasis: selected ? .selected : .quiet, height: 58, padding: 8))
     .background(selected ? .clear : LibraryStyle.card, in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
+    .imageCopyMenu(when: ShelfGalleryCategory.kind(of: entry.item) == .images,
+      enabled: !model.downloadingOriginals.contains(entry.id) && model.store?.fileURL(forDeleted: entry) != nil) {
+      model.copyImage(entry.item, deleted: entry)
+    }
     .accessibilityLabel(entry.item.title)
     .accessibilityAddTraits(selected ? .isSelected : [])
     .accessibilityValue("删除于 \(entry.deletedAt.formatted())" + (entry.wasPinned ? "，原图钉" : ""))

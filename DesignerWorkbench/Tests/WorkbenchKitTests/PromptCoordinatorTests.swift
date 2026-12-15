@@ -70,6 +70,7 @@ final class PromptCoordinatorTests: XCTestCase {
     downloadArtifact: @escaping ImagePromptCoordinator.ModelArtifactDownload = { _, _, _, _ in
       throw URLError(.notConnectedToInternet)
     },
+    pipeline: OnlineImagePipeline? = nil,
     prepareLibrary: ((WorkbenchModel) throws -> Void)? = nil
   ) throws -> (
     URL, WorkbenchModel, ImagePromptCoordinator, TestPromptRunner
@@ -78,7 +79,7 @@ final class PromptCoordinatorTests: XCTestCase {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     let source = root.appendingPathComponent("TEST.png")
     try TestRaster.writePNG(to: source)
-    let model = WorkbenchModel(root: root.appendingPathComponent("state"))
+    let model = WorkbenchModel(root: root.appendingPathComponent("state"), onlinePipeline: pipeline)
     XCTAssertTrue(model.attempt {
       try XCTUnwrap(model.store).importCopy(from: source)
     })
@@ -166,6 +167,45 @@ final class PromptCoordinatorTests: XCTestCase {
     try await finish(coordinator)
     XCTAssertTrue(coordinator.notice?.contains("已取消") == true)
     XCTAssertNil(coordinator.savedImageDescriptions[image.id])
+  }
+
+  @MainActor func testOnlineStorageOnlyFollowsSuccessfulMetadataAndTitleCommit() async throws {
+    let dir = try OnlineImagePipeline.workspace()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("test.png")
+    try TestRaster.writePNG(to: file, width: 1600, height: 1000)
+    let bytes = try Data(contentsOf: file)
+    let pipeline = OnlineImagePipeline(root: dir) { _, _ in bytes }
+    for mode in [TestPromptRunner.Mode.complete, .missing, .loadFailure] {
+      let (root, model, coordinator, runner) = try setup(mode, pipeline: pipeline)
+      defer {
+        coordinator.shutdown()
+        model.stopOnlineJobs()
+        try? FileManager.default.removeItem(at: root)
+      }
+      try model.setStorageMode(.online)
+      let result = try XCTUnwrap(model.saveImportedFile(file, origin: .web,
+        originalImageURL: URL(string: "https://cdn.example.org/test.png")))
+      let id = result.item.id
+      let until = ContinuousClock.now.advanced(by: .seconds(5))
+      while !runner.started && ContinuousClock.now < until { try await Task.sleep(for: .milliseconds(10)) }
+      XCTAssertTrue(runner.started)
+      try await finish(coordinator)
+      await model.onlineQueue?.value
+      let item = try XCTUnwrap(model.store?.item(withID: id))
+      if mode == .complete {
+        XCTAssertNotNil(item.onlineImage)
+        XCTAssertEqual(item.title, "暖黄底上的蓝色玻璃圆形.png")
+        let reopened = WorkbenchModel(root: model.root)
+        let metadata = PinnedImageDescriptionStore(root: model.root, writeAccess: { false })
+        reopened.shelfQuery = "找一张暖黄色背景上有蓝色圆形的图片"
+        XCTAssertEqual(reopened.filteredItems(in: .images, imageTags: metadata.tagsByImage,
+          imageDescriptions: metadata.descriptionsByImage).map(\.id), [id])
+      } else {
+        XCTAssertNil(item.onlineImage)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: item))), bytes)
+      }
+    }
   }
 
   @MainActor func testImportQueuesImagesDuringInferenceAndPersistsSearchableDescriptions() async throws {
