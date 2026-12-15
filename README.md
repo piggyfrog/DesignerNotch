@@ -35,7 +35,21 @@
 
 ## Chrome 网页收藏
 
-Chrome 扩展可通过拖到刘海、右键或扩展菜单收藏网页图片及支持的视频。Pinterest 批量导入会先展示已加载的候选图片，选择后再存入灵感库。接收端随 Mac 安装包提供，启用步骤见[注册 Mac 接收端](ChromeExtension/README.md#注册-mac-接收端)，数据处理见[扩展隐私政策](ChromeExtension/PRIVACY.md)。
+### 本地体验测试版
+
+本版配套的 **Chrome 扩展 0.3.6** 支持 Google Chrome 120 及以上版本。无需编译，注册时需要 Python 3。
+
+1. 按上方步骤安装并打开设计岛。[下载 v0.14.46 源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v0.14.46.zip)，解压后保留整个文件夹。
+2. 打开 `chrome://extensions/`，开启「开发者模式」，点击「加载已解压的扩展程序」，选择 **`DesignerNotch-0.14.46/ChromeExtension`**。确认「设计岛 · 网页收藏」显示 0.3.6。
+3. 如果解压文件夹在「下载」中，打开 Mac「终端」，运行下面的命令。它会将接收端切换为**仅允许测试版连接**。已装商店版且想保留连接时，请改用[双版本注册命令](ChromeExtension/README.md#同时保留两个-id)。
+
+   ```sh
+   cd "$HOME/Downloads/DesignerNotch-0.14.46" && /bin/zsh scripts/register-designer-chrome-host.sh
+   ```
+
+4. 看到「已注册设计岛 Chrome 接收端」后，刷新普通网页。右键一张图片，选择「保存到设计岛灵感库」。切回设计岛按 **⌘L**，确认图片可以预览。
+
+也可以把图片拖到刘海，或在扩展菜单中批量收藏。Pinterest 会先列出当前已加载的图片，勾选后点击「添加选中素材」。[自定义路径、常见问题与切回商店版](ChromeExtension/README.md) · [扩展隐私政策](ChromeExtension/PRIVACY.md)
 
 ## 数据与权限
 
