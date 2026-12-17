@@ -1,43 +1,48 @@
-# 设计岛 v1.15.7 · 过程版
+# 设计岛 1.15.7（137）· 公开过程版
 
-本版为灵感库增加网页图片存储选项，并在更多图片上提供右键复制。项目将继续更新和维护。使用 0.14.47 或更新版本的用户可从菜单栏选择「检查更新…」前往下载。
+**[下载 Mac 安装包（DMG，18.5 MB）](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg)** · [SHA-256 校验文件](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg.sha256) · [完整安装与排查指南](https://github.com/piggyfrog/DesignerNotch/blob/main/README.md#安装与更新)
 
-## 网页图片可以按需保留原图
+适用于配备刘海屏的 MacBook Air 和 MacBook Pro，要求 Apple 芯片（M 系列）和 macOS 14 或更高版本。项目持续更新维护中。
 
-打开「资料库管理」中的「新增网页图片」，可选「本地保存」「智能收藏」或「优先在线」。**默认本地保存，已有素材不会自动转换。**
+## 首次安装或升级
 
-智能收藏只在能节省至少 256 KB 且至少减少一半文件大小时转换。优先在线会尽可能节省空间。两种模式都会先下载图片，完成标注、验证直链和原图内容，符合条件后才释放本地原图，保留缩略图、网址和搜索信息。
+1. 下载上方的 **.dmg** 文件。只安装 Mac 应用无需下载 Source code、Chrome 扩展或模型。建议按[校验步骤](https://github.com/piggyfrog/DesignerNotch/blob/main/README.md#安装与更新)核对下载文件。
+2. 如果正在升级，先从菜单栏选择「退出设计岛」。打开 DMG，把「设计岛」拖到「Applications（应用程序）」，升级时选择「替换」。
+3. 复制完成后推出安装磁盘。在访达「应用程序」里双击「设计岛」。
+4. **启动后默认不弹出窗口，Dock 里通常也没有图标。** 点击顶部菜单栏里形似刘海、下方有小圆点的图标，选择「打开灵感库窗口」。也可双击屏幕顶部正中的刘海打开工作台。
 
-**链接失效或内容发生变化时，可能无法取回原图。** 重要图片请提前选择「保存原图到本地」。普通备份保留在线收藏信息，需要包含原图时请联网使用「打包导出」。
+本版使用临时签名，尚未通过 Apple 公证。若提示无法验证开发者，请先核对来源和校验值，再阅读 [Apple 的说明](https://support.apple.com/zh-cn/102445)。如提示应用已损坏或会损坏电脑，请停止打开。[点击没反应时如何排查](https://github.com/piggyfrog/DesignerNotch/blob/main/README.md#打开后没反应怎么办)
 
-## 右键复制图片
+## 本版新增
 
-- 在图钉栏、桌面参考图、灵感库详情、图片预览、剪贴板库和最近删除等位置，右键图片即可选择「复制图片」。从最近删除复制时不会恢复素材。
-- 图片工作室支持分别复制原图和调整后的效果。去背景结果复制为透明 PNG。
-- 在线收藏会获取并校验原图。若等待期间复制了其他内容，设计岛会保留剪贴板里的新内容。
+- **网页图片存储**　打开「资料库管理…」→「新增网页图片」，选择「本地保存」「智能收藏」或「优先在线」。默认本地保存，已有素材保持原样。智能收藏只在能节省至少 256 KB 且至少减少一半文件大小时转换。
+- **在线原图**　完成标注并校验直链和原图内容后，符合条件的图片才会释放本地原图。原网站若下架或替换图片，可能无法取回原图。重要图片请提前选择「保存原图到本地」。普通备份保留网址、缩略图和搜索信息，需要原图时请联网「打包导出」。
+- **右键复制图片**　覆盖图钉栏、桌面参考图、灵感库详情、图片预览、剪贴板库、最近删除、编辑窗口和音乐封面等位置。可分别复制原图和调色效果，去背景结果保留透明通道。从最近删除复制不会恢复素材。
+- **在线图片复制**　复制时获取并校验原图。若等待期间复制了其他内容，设计岛会保留剪贴板里的新内容。
 
-## 下载与更新
+## 安装后可以做什么
 
-- 本版为 **1.15.7（137）**，面向配备刘海屏的各代 MacBook Air 和 MacBook Pro，要求 Apple 芯片和 macOS 14 或更新版本。
-- 下载 [DMG 安装包](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg) 和 [校验文件](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg.sha256)，放在同一目录运行 `shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256`。确认结果为 `OK` 后退出旧版，将「设计岛」拖入「应用程序」替换。
-- 应用采用临时签名，尚未通过 Apple 公证，系统可能限制首次打开。安装包内含推理助手，Qwen 模型可在应用中按需安装。参见[安装说明](https://github.com/piggyfrog/DesignerNotch/blob/v1.15.7/README.md)和 [Chrome 本地测试教程](https://github.com/piggyfrog/DesignerNotch/blob/main/ChromeExtension/README.md)。
+| 场景 | 功能 |
+| --- | --- |
+| 收集与整理 | 图片和视频导入、区域截图、取色、剪贴板、瀑布流、描述搜索、自定义文件夹和图库走查 |
+| 设计参考 | 刘海图钉、桌面悬浮参考图、等比缩放、复制与拖出副本 |
+| 处理素材 | 裁切调色、去背景、图片和视频格式转换、视频逐帧预览、截帧与裁剪片段 |
+| 管理资料库 | 智能收藏、最近删除、备份恢复、整库打包与 Eagle 文件包导入 |
+| 日常工具 | 岛内终端、Apple Music 播放控制、同步歌词与 LRC 导入、应用内更新提醒 |
 
-## 在本地体验 Chrome 扩展 0.3.6
+[查看全部功能与快捷键](https://github.com/piggyfrog/DesignerNotch/blob/main/README.md#主要功能)
 
-> **Chrome 商店版扩展「设计岛 · 网页收藏」正在审核中**（2026 年 12 月 15 日更新）。审核期间可按下方步骤在本地体验 0.3.6 测试版。
+## 可选组件
 
-1. 将设计岛安装到「应用程序」并打开。[下载本版源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v1.15.7.zip)，解压后保留文件夹。
-2. 在 Google Chrome 120 或更高版本中打开 `chrome://extensions/`，开启「开发者模式」，选择「加载已解压的扩展程序」，指定 **`DesignerNotch-1.15.7/ChromeExtension`**。
-3. 在 Mac「终端」注册接收端。以下命令需要 Python 3，适用于解压到「下载」文件夹的情况。它会将接收端切换为**仅允许测试版连接**。商店版上线后，如需保留两种连接，请改用[双版本注册命令](https://github.com/piggyfrog/DesignerNotch/blob/main/ChromeExtension/README.md#同时保留两个-id)。
-
-   ```sh
-   cd "$HOME/Downloads/DesignerNotch-1.15.7" && /bin/zsh scripts/register-designer-chrome-host.sh
-   ```
-
-4. 注册成功后刷新网页，右键图片选择「保存到设计岛灵感库」，切回设计岛按 **⌘L** 核对。也可以拖到刘海，或从扩展菜单勾选本页素材后再确认导入。
-
-[查看详细教程、常见问题与切回商店版的方法](https://github.com/piggyfrog/DesignerNotch/blob/main/ChromeExtension/README.md)
+- **本地 AI**　导入图片后点「安装 Qwen」，按需下载约 1.75 GB 的模型，为图片和视频生成名称、标签和描述。[安装和使用方法](https://github.com/piggyfrog/DesignerNotch/blob/main/README.md#安装本地模型)
+- **Chrome 网页收藏**　项目上架公告仍标记商店版为审核中。测试版 0.3.6 支持拖到刘海、右键保存、点选、区域截取、批量勾选和 Pinterest 导入。[下载扩展所在的源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v1.15.7.zip) · [加载扩展并连接 Mac 的完整教程](https://github.com/piggyfrog/DesignerNotch/blob/main/ChromeExtension/README.md)
 
 ## 验证范围
 
-本地日用版已确认能启动并读取原资料库。尚未逐个界面实机点击验收，也未覆盖所有适配机型。
+公开版编译通过。592 项自动化测试通过，1 项因缺少外部 Eagle 社区样本跳过。已只读挂载安装包，核对版本、图标、签名完整性和 Swift 兼容库。沿用上一版的推理助手和 Metal 资源，相关源码与依赖未变。推理助手自检和 Chrome 接收端连接测试通过。
+
+日用版已确认能启动并读取原资料库，尚未逐个界面实机点击验收。分发包未通过本机 Gatekeeper 评估。
+
+[源码提交 70fde62](https://github.com/piggyfrog/DesignerNotch/commit/70fde62dfa912432373734fbf70786bcdadbd769) · 安装包 SHA-256
+
+    be39692137b4bdc49c0515667de5fd4a422afafffa0e8dd0f63a6ec3b8ad7727
