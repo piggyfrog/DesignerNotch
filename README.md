@@ -1,6 +1,6 @@
-<p align="center"><img src="Assets/DesignerNotchIcon.png" width="88" alt="设计岛图标"></p>
+![设计岛在 MacBook 内屏上展开，刘海下方显示图钉栏和灵感库，桌面上悬浮人像、书籍、建筑和海浪四张参考图](Assets/Screenshots/desktop.jpg)
 
-# 设计岛 · Designer Notch
+# <img src="Assets/DesignerNotchIcon.png" width="40" alt="设计岛图标" align="absmiddle"> 设计岛 · Designer Notch
 
 把图片拖到 MacBook 刘海，随手截屏、取色，再把收藏的图片拖到桌面当参考图。需要整理素材时，打开独立的灵感库窗口，按画面描述找图、批量归类、调色或截取视频帧。
 
