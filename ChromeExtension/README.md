@@ -44,6 +44,13 @@ cd "$HOME/Downloads/DesignerNotch-1.15.7" && /bin/zsh scripts/register-designer-
 - 把另一张网页图片**拖到刘海**的黑色设计岛区域，松手后到灵感库核对。
 - 在扩展菜单选择**「批量收藏本页素材」**，勾选两项，再点击「添加选中素材」。在 Pinterest 可先滚动页面，再选择「导入本页 Pinterest 图片到灵感库」。Pinterest 候选列表只包含当前已加载的图片。
 
+下图是 0.3.6 扩展的菜单与勾选界面。演示网页使用 AI 生成的样图，选好后可以先核对顶部的「已选 2 / 3」。
+
+<p align="center">
+  <a href="../Assets/Screenshots/menu.png"><img src="../Assets/Screenshots/menu.png" width="256" alt="Chrome 网页收藏菜单中的批量收藏本页素材"></a>
+  <a href="../Assets/Screenshots/batch.png"><img src="../Assets/Screenshots/batch.png" width="344" alt="三张图片中勾选了时尚人像和书籍装帧两张，等待确认添加"></a>
+</p>
+
 ## 常见问题
 
 | 现象 | 处理方法 |

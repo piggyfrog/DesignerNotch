@@ -4,11 +4,17 @@
 
 把图片拖到 MacBook 刘海，随手截屏、取色，再把收藏的图片拖到桌面当参考图。需要整理素材时，打开独立的灵感库窗口，按画面描述找图、批量归类、调色或截取视频帧。
 
-**[下载设计岛 1.15.7 · Mac 安装包（18.5 MB）](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg)**　·　[版本变化](RELEASE_NOTES.md)　·　[全部功能](#主要功能)　·　[Chrome 测试版](#chrome-网页收藏)
+**[下载设计岛 1.15.7 · Mac 安装包（18.5 MB）](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg)**　·　[安装指南](#安装与更新)　·　[版本变化](RELEASE_NOTES.md)　·　[全部功能](#主要功能)　·　[Chrome 测试版](#chrome-网页收藏)
 
 面向配备刘海屏的各代 MacBook Air 和 MacBook Pro。当前安装包需要 **Apple 芯片（M 系列）和 macOS 14 或更高版本**，不支持 Intel Mac。可在  →「关于本机」查看。项目基于 [Boring Notch](https://github.com/TheBoredTeam/boring.notch)，当前为公开过程版，持续更新维护中。
 
 > **双击后没弹窗口？** 设计岛默认驻留在屏幕顶部，通常不会在程序坞（Dock）显示图标。点击右上方菜单栏里的设计岛图标（形似刘海，下方有一个小圆点），选择「打开灵感库窗口」。也可以把鼠标移到屏幕顶部正中，双击刘海打开工作台。[仍然没有反应](#打开后没反应怎么办)
+
+![灵感库独立窗口，左侧按项目分类，中间浏览十张创意素材，右侧查看选中人像的标签和描述](Assets/Screenshots/library.jpg)
+
+**灵感库一览**　左侧切换文件夹，中间浏览瀑布流，选中一张图就能在右侧查看标签和描述。[查看各功能截图](#主要功能)
+
+<sub>界面截自设计岛 1.15.7 的原生窗口、界面组件和 Chrome 扩展 0.3.6。独立演示库使用 AI 生成的样图，视频由样图制成，标签和描述为手动填写的示例。点击截图可放大查看。</sub>
 
 ## 安装与更新
 
@@ -61,6 +67,15 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 
 ### 刘海、图钉和桌面参考图
 
+**从刘海拖出一张参考图**　悬停在刘海上，找到图钉栏里穿红衣的人像。把它拖到桌面，鼠标移入参考图时，左下角会显示「时尚」「人像」「红色」三个标签。
+
+![图钉栏中固定了人像、家具、花卉、海浪、海报等十张参考图](Assets/Screenshots/pins.png)
+
+<p align="center">
+  <a href="Assets/Screenshots/island.jpg"><img src="Assets/Screenshots/island.jpg" width="61%" alt="展开岛内灵感库，按素材类型或标签筛选"></a>
+  <a href="Assets/Screenshots/reference.jpg"><img src="Assets/Screenshots/reference.jpg" width="34%" alt="悬停在桌面参考图上，显示时尚、人像、红色三个标签和关闭按钮"></a>
+</p>
+
 | 想做什么 | 操作 |
 | --- | --- |
 | 打开工作台 | 悬停在刘海上查看工具和图钉，双击展开或收起。外接屏幕顶部也有黑色入口。菜单栏可展开、完全收起或隐藏设计岛。 |
@@ -71,6 +86,13 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 
 ### 收集、搜索和整理素材
 
+**找出画面里的红色**　给「红色灵感」文件夹写上描述「红色」，再点「走查图库…」。除了带有「红色」标签的人像和海报，描述里写着「红色冲浪板」的海浪照片也会出现在候选列表中。勾选后再移入文件夹。
+
+<p align="center">
+  <a href="Assets/Screenshots/tags.png"><img src="Assets/Screenshots/tags.png" width="41%" alt="编辑人像的六个标签，可调整顺序或删除"></a>
+  <a href="Assets/Screenshots/review.png"><img src="Assets/Screenshots/review.png" width="54%" alt="走查红色灵感文件夹，核对四张候选图及其所在文件夹"></a>
+</p>
+
 - **导入**　拖入本地文件，或在「导入素材…」旁点下拉箭头，粘贴图片、输入图片或视频直链、添加文本、截取屏幕区域或导入文件包。视频直链支持 MP4、MOV、M4V。普通网页地址可能无法直接返回媒体文件。
 - **浏览**　可用岛内紧凑图库或独立窗口。瀑布流支持调整缩略图大小、悬停查看素材信息、按名称或添加时间排序、查看已固定素材，以及显示或隐藏详情栏。纯网址记录在图库中隐藏。
 - **搜索**　按名称、原始标题、文字、标签、描述或来源网址查找。在岛内图库还能按标签筛选。可组合标签，也可以输入「蓝色背景的玻璃瓶」等短句。匹配依据是已保存的标签和描述，离线也能搜索。
@@ -80,16 +102,41 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 
 ### 图片工作室与视频编辑
 
+**调整海浪照片的明暗**　右键选「编辑图片…」，在右侧展开「光线」，对照直方图调整高光和阴影。点顶部「并排」可比较调整前后的差异。
+
+![图片工作室打开海岸航拍图，右侧显示 RGB 直方图、光线、颜色、色调曲线和颜色混合器](Assets/Screenshots/studio.jpg)
+
+**去背与转格式**　给香水瓶去背后可另存透明 PNG。要转换图片格式并保留原件，请在转换窗口选「另存为副本」。
+
+<p align="center">
+  <a href="Assets/Screenshots/cutout.png"><img src="Assets/Screenshots/cutout.png" width="47%" alt="去除香水瓶背景后的透明棋盘格预览和另存 PNG 副本按钮"></a>
+  <a href="Assets/Screenshots/conversion.png"><img src="Assets/Screenshots/conversion.png" width="48%" alt="将人像转为 JPEG，保存方式默认为替换原素材"></a>
+</p>
+
+**从视频取一帧或一段**　暂停后逐帧定位，点「保存当前帧」留下静帧。想保留一段画面，点「裁剪…」调整起点和终点，再点「另存片段」。
+
+<p align="center">
+  <a href="Assets/Screenshots/video.jpg"><img src="Assets/Screenshots/video.jpg" width="48%" alt="视频预览窗口中的上一帧、下一帧、拷贝当前帧和保存当前帧"></a>
+  <a href="Assets/Screenshots/trimmed.jpg"><img src="Assets/Screenshots/trimmed.jpg" width="48%" alt="将起点拖到 3.92 秒，预览选段并另存片段"></a>
+</p>
+
 | 入口 | 功能 |
 | --- | --- |
 | 右键图片 →「编辑图片…」 | 自由或按比例裁切、拉直、旋转、水平或垂直翻转。可切换原图、效果与并排对比，放大检查、撤销、重做、重置或另存副本。 |
 | 图片工作室 →「调整」 | 查看直方图，使用中性、暖调、柔和、黑白预设。调整曝光、对比度、高光、阴影、白平衡、饱和度和色调曲线。八色混合器可分色调整色相、饱和度与明亮度，还可调纹理、清晰度、锐化、降噪和暗角。 |
 | 右键图片 →「去除背景…」 | 对比原图与前景，复制透明结果或另存透明 PNG 副本。图片工作室也能分别右键复制原图和调整效果。 |
 | 视频预览 | 拖动进度条连续定位，悬停查看对应时间的缩略图，点击跳转。暂停后用上一帧、下一帧或左右方向键逐帧查看。可调音量、静音或从头播放。 |
-| 当前帧与片段 | 将当前帧拷贝到剪贴板、保存到灵感库或另存为 PNG。用「裁剪视频…」设置起止点、预览选段并另存 MP4，保留原视频。 |
+| 当前帧与片段 | 将当前帧拷贝到剪贴板、保存到灵感库或另存为 PNG。在预览窗口点「裁剪…」设置起止点、预览选段并另存 MP4，保留原视频。 |
 | 右键图片或视频 →「转换格式…」 | 图片目标格式包括 PNG、JPEG、HEIC、TIFF，视频包括 MP4、MOV、M4V。可用项取决于素材和系统。**默认替换库内原素材**，要保留原件请选「另存为副本」。多帧图片转换只保留首帧，转 JPEG 会把透明区域填白。 |
 
 ### 截图、取色、剪贴板、终端与音乐
+
+**保留配色和选片笔记**　悬停查看最近颜色，点色块复制 HEX。再到剪贴板库点「粘贴并保存」，把色值和选片笔记留在一起。
+
+<p align="center">
+  <a href="Assets/Screenshots/colors.png"><img src="Assets/Screenshots/colors.png" width="23%" alt="取色工具的最近颜色列表和五组 HEX 色值"></a>
+  <a href="Assets/Screenshots/clipboard.png"><img src="Assets/Screenshots/clipboard.png" width="71%" alt="岛内剪贴板库的配色、选片笔记和图片入库倒计时"></a>
+</p>
 
 - **区域截图**　框选屏幕范围，截图直接进入灵感库，可继续固定、预览或编辑标签。菜单栏「截屏权限…」可查看权限状态。未能入库的截图可按提示另存。
 - **取色**　使用系统取色器，悬停查看最近颜色，点击色块复制 HEX。色值单独保存，不占用图钉栏。
@@ -118,6 +165,13 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 ## Chrome 网页收藏
 
 按项目的[上架公告](Updates/chrome.json)，Chrome 商店版「设计岛 · 网页收藏」仍在审核中。可以先用 **0.3.6 测试版**。仅使用 Mac 应用的读者可以跳过本节。
+
+**只收想要的两张图**　点「批量收藏本页素材」，勾选人像和书籍装帧，确认顶部显示「已选 2 / 3」，再点「添加选中素材」。
+
+<p align="center">
+  <a href="Assets/Screenshots/menu.png"><img src="Assets/Screenshots/menu.png" width="256" alt="Chrome 网页收藏菜单中的批量收藏本页素材"></a>
+  <a href="Assets/Screenshots/batch.png"><img src="Assets/Screenshots/batch.png" width="344" alt="三张图片中勾选了时尚人像和书籍装帧两张，等待确认添加"></a>
+</p>
 
 - **单张收藏**　从普通网页拖图片到刘海，右键图片选择「保存到设计岛灵感库」，或在扩展菜单中选择「点选图片或视频」「截取可见图片」。
 - **批量收藏**　选择「批量收藏本页素材」，在预览列表勾选后点「添加选中素材」。Pinterest 支持单独导入当前页面已加载的图片，可以先滚动页面再筛选。
