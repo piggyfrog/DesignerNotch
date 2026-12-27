@@ -6,6 +6,347 @@ import XCTest
 @testable import WorkbenchKit
 
 final class LibraryManagementTests: XCTestCase {
+  @MainActor private func waitForManagement(_ manager: LibraryManagement) async throws {
+    for _ in 0..<250 where manager.busy { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertFalse(manager.busy)
+  }
+
+  @MainActor func testFirstLaunchAndDisconnectedLaunchResolveDifferentlyAcrossTheSameConfig() throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let config = folder.appendingPathComponent("test-location.json")
+    let first = WorkbenchSession.initialLibrary(configuration: config)
+    XCTAssertFalse(first.reconnectPrevious)
+    XCTAssertTrue(first.createIfMissing)
+    // Do not instantiate a session at the returned default URL.
+    let (previous, _) = try library(in: folder)
+    try LibraryLocation.select(previous, in: config)
+    let attached = WorkbenchSession.initialLibrary(configuration: config)
+    XCTAssertEqual(attached.root.path, previous.standardizedFileURL.path)
+    XCTAssertFalse(attached.createIfMissing)
+    XCTAssertFalse(attached.reconnectPrevious)
+    let unplugged = folder.appendingPathComponent("disconnected")
+    try FileManager.default.moveItem(at: previous, to: unplugged)
+    let offline = WorkbenchSession.initialLibrary(configuration: config)
+    XCTAssertEqual(offline.root, first.root)
+    XCTAssertTrue(offline.reconnectPrevious)
+    XCTAssertThrowsError(try WorkbenchSession.configuredLibrary(configuration: config),
+      "A background receiver cannot silently send a capture to the fallback library")
+    try FileManager.default.moveItem(at: unplugged, to: previous)
+    let restored = try WorkbenchSession.configuredLibrary(configuration: config)
+    XCTAssertEqual(restored.root, attached.root)
+    XCTAssertTrue(offline.reconnectPrevious, "The session already opened on the default library")
+    XCTAssertEqual(offline.root, first.root)
+  }
+
+  @MainActor func testEmptyWindowOffersTheGuideOrRecoveryWithoutWritingToTheLibrary() throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appendingPathComponent("New")
+    let session = WorkbenchSession(root: root)
+    defer { session.shutdown() }
+    let model = session.model
+    var actions: [String] = []
+    func presentation() -> LibraryEmptyState {
+      .emptyLibrary(model: model, inWindow: true, manage: { actions.append("manage") },
+        recentlyDeleted: { actions.append("recover") }, guide: { actions.append("guide") })
+    }
+    let welcome = presentation()
+    XCTAssertEqual(welcome.action?.title, "导入素材…")
+    XCTAssertNil(welcome.detail)
+    welcome.secondaryAction?.perform()
+    XCTAssertEqual(actions, ["guide"])
+    XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Shelf/shelf.json").path))
+    XCTAssertTrue(model.addText("可以恢复的说明"))
+    model.remove(try XCTUnwrap(model.items.first))
+    XCTAssertTrue(model.items.isEmpty)
+    XCTAssertEqual(presentation().secondaryAction?.title, "最近删除 · 1")
+    presentation().secondaryAction?.perform()
+    XCTAssertEqual(actions, ["guide", "recover"])
+    XCTAssertEqual(model.deletedItems.count, 1)
+    let readOnly = WorkbenchSession(root: root)
+    defer { readOnly.shutdown() }
+    let disabled = LibraryEmptyState.emptyLibrary(model: readOnly.model, inWindow: true,
+      manage: { XCTFail() }, recentlyDeleted: { XCTFail() }, guide: { XCTFail() })
+    XCTAssertNil(disabled.action)
+    XCTAssertNil(disabled.secondaryAction)
+  }
+
+  @MainActor func testOnlyHiddenLinksOfferManagementAtTheLimitInEitherGallery() throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for count in [3, ShelfLimits.library.maxItems] {
+      let root = folder.appendingPathComponent("legacy-\(count)")
+      let shelf = root.appendingPathComponent("Shelf")
+      try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+      let items = (0..<count).map { ShelfItem(title: "旧收藏", text: "https://example.invalid/\($0)") }
+      let data = try JSONEncoder().encode(items)
+      let index = shelf.appendingPathComponent("shelf.json")
+      try data.write(to: index)
+      let session = WorkbenchSession(root: root)
+      defer { session.shutdown() }
+      var opened = 0
+      for inWindow in [true, false] {
+        let state = LibraryEmptyState.emptyLibrary(model: session.model, inWindow: inWindow, manage: { opened += 1 })
+        XCTAssertTrue(try XCTUnwrap(state.detail).contains(count.formatted()))
+        XCTAssertFalse(try XCTUnwrap(state.detail).contains("example.invalid"))
+        if count == ShelfLimits.library.maxItems {
+          XCTAssertEqual(state.action?.title, "资料库管理…")
+          state.action?.perform()
+        } else {
+          XCTAssertEqual(state.action?.title, "导入素材…")
+        }
+      }
+      XCTAssertEqual(opened, count == ShelfLimits.library.maxItems ? 2 : 0)
+      XCTAssertEqual(try Data(contentsOf: index), data)
+    }
+  }
+
+  @MainActor func testExplicitEmptyLibraryStaysSeparateAndCanReturnAfterConfirmation() async throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (source, item) = try library(in: folder)
+    let models = source.appendingPathComponent("LocalModels")
+    try FileManager.default.createDirectory(at: models, withIntermediateDirectories: false)
+    let fixture = models.appendingPathComponent("model-sample")
+    try Data("model sample".utf8).write(to: fixture)
+    let initial = WorkbenchSession(root: source)
+    let manager = initial.libraryManagement
+    let config = folder.appendingPathComponent("selection.json")
+    try LibraryLocation.select(source, in: config)
+    let originalConfig = try Data(contentsOf: config)
+    let index = source.appendingPathComponent("Shelf/shelf.json")
+    let originalIndex = try Data(contentsOf: index)
+    let new = folder.appendingPathComponent("图形研究", isDirectory: true)
+    var requests: [URL] = []
+    initial.onRequestLibrarySwitch = { requests.append($0) }
+    manager.createLibrary(at: new)
+    try await waitForManagement(manager)
+    XCTAssertNil(manager.error)
+    let summary = try XCTUnwrap(manager.candidate)
+    XCTAssertTrue(summary.stillMatchesPreview)
+    XCTAssertEqual(summary.assetBytes, 0)
+    XCTAssertEqual(summary.itemCount, 0)
+    XCTAssertEqual(summary.modelBytes, 0)
+    XCTAssertFalse(summary.awaitingFirstItem)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: new.path), ["Shelf"])
+    XCTAssertEqual(try Data(contentsOf: new.appendingPathComponent("Shelf/shelf.json")), Data("[]".utf8))
+    XCTAssertTrue(requests.isEmpty)
+    manager.cancelSwitch()
+    XCTAssertNil(manager.candidate)
+    XCTAssertTrue(initial.libraryReady)
+    XCTAssertEqual(try LibraryArchive.inspect(new).itemCount, 0)
+    XCTAssertEqual(try Data(contentsOf: config), originalConfig)
+    manager.previewLibrary(new)
+    try await waitForManagement(manager)
+    manager.confirmSwitch()
+    XCTAssertEqual(requests.map(\.path), [new.path])
+    let second = WorkbenchSession(root: new, createIfMissing: false)
+    try LibraryLocation.select(new, in: config)
+    second.rememberPreviousLibrary(initial)
+    initial.shutdown()
+    defer { second.shutdown() }
+    XCTAssertTrue(second.libraryReady)
+    XCTAssertTrue(second.model.items.isEmpty)
+    XCTAssertEqual(second.libraryManagement.previousLibrary?.path, source.path)
+    XCTAssertTrue(second.model.addText("只在新库中显示"))
+    second.onRequestLibrarySwitch = { requests.append($0) }
+    second.libraryManagement.previewLibrary(try XCTUnwrap(second.libraryManagement.previousLibrary))
+    try await waitForManagement(second.libraryManagement)
+    XCTAssertEqual(second.libraryManagement.candidate?.itemCount, 1)
+    XCTAssertEqual(requests.count, 1)
+    second.libraryManagement.confirmSwitch()
+    XCTAssertEqual(requests.map(\.path), [new.path, source.path])
+    XCTAssertEqual(try Data(contentsOf: index), originalIndex)
+    XCTAssertEqual(try Data(contentsOf: fixture), Data("model sample".utf8))
+    XCTAssertEqual(try ShelfStore(root: source.appendingPathComponent("Shelf")).items, [item])
+    XCTAssertEqual(try ShelfStore(root: new.appendingPathComponent("Shelf")).items.first?.text, "只在新库中显示")
+    XCTAssertTrue(second.isUsingLibrary(try XCTUnwrap(LibraryLocation.selected(in: config))))
+  }
+
+  func testCreatingAnEmptyLibraryRejectsExistingNestedAndLinkedDestinations() throws {
+    let folder = try temporary()
+    let files = FileManager.default
+    defer { try? files.removeItem(at: folder) }
+    let (source, _) = try library(in: folder)
+    let other = folder.appendingPathComponent("other")
+    _ = try LibraryArchive.createEmpty(at: other, outside: source)
+    let backup = folder.appendingPathComponent("copy.designerlibrary")
+    _ = try LibraryArchive.create(from: source, at: backup)
+    let linked = folder.appendingPathComponent("linked")
+    try files.createSymbolicLink(at: linked, withDestinationURL: source)
+    let document = folder.appendingPathComponent("keep")
+    try Data("keep".utf8).write(to: document)
+    let original = try Data(contentsOf: source.appendingPathComponent("Shelf/shelf.json"))
+    for directory in [source, source.appendingPathComponent("Shelf"), other, backup, linked] {
+      let inside = directory.appendingPathComponent("nested")
+      XCTAssertThrowsError(try LibraryArchive.createEmpty(at: inside, outside: source))
+      XCTAssertFalse(files.fileExists(atPath: inside.path))
+    }
+    for occupied in [source, folder, document, other, backup, linked] {
+      XCTAssertThrowsError(try LibraryArchive.createEmpty(at: occupied, outside: source))
+    }
+    XCTAssertEqual(try Data(contentsOf: document), Data("keep".utf8))
+    XCTAssertEqual(try Data(contentsOf: source.appendingPathComponent("Shelf/shelf.json")), original)
+    XCTAssertFalse(try files.contentsOfDirectory(atPath: folder.path).contains { $0.hasPrefix(".designer-library-") })
+  }
+
+  @MainActor func testCreatingAnEmptyLibraryHonorsBusyStateAndEarlyCancellation() async throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appendingPathComponent("default")
+    let destination = folder.appendingPathComponent("cancelled")
+    let active = WorkbenchSession(root: source)
+    defer { active.shutdown() }
+    let manager = active.libraryManagement
+    let generation = active.model.beginImports(count: 1)
+    manager.createLibrary(at: destination)
+    XCTAssertFalse(manager.busy)
+    active.model.completeImport(generation) {}
+    manager.createLibrary(at: destination)
+    manager.cancel()
+    try await waitForManagement(manager)
+    XCTAssertNil(manager.candidate)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: source.appendingPathComponent("Shelf/shelf.json").path))
+    XCTAssertTrue(active.libraryReady)
+  }
+
+  @MainActor func testRecoveredLocationIsPreviewedBeforeLeavingTheFallbackLibrary() async throws {
+    let folder = try temporary()
+    let files = FileManager.default
+    defer { try? files.removeItem(at: folder) }
+    let (previous, item) = try library(in: folder)
+    let previousIndex = previous.appendingPathComponent("Shelf/shelf.json")
+    let bytes = try Data(contentsOf: previousIndex)
+    let configuration = folder.appendingPathComponent("test-location.json")
+    try LibraryLocation.select(previous, in: configuration)
+    let settings = try Data(contentsOf: configuration)
+    let disconnected = folder.appendingPathComponent("offline")
+    try files.moveItem(at: previous, to: disconnected)
+    let fallback = folder.appendingPathComponent("fallback")
+    let otherStore = try ShelfStore(root: fallback.appendingPathComponent("Shelf"), limits: .library)
+    try otherStore.add(text: "留在默认库")
+    let otherIndex = fallback.appendingPathComponent("Shelf/shelf.json")
+    let otherBytes = try Data(contentsOf: otherIndex)
+    let active = WorkbenchSession(root: fallback)
+    defer { active.shutdown() }
+    let manager = active.libraryManagement
+    var targets: [URL] = []
+    active.onRequestLibrarySwitch = { targets.append($0) }
+    XCTAssertFalse(manager.offersReconnection)
+    manager.offerReconnection(configuration: configuration)
+    manager.reconnectPreviousLibrary()
+    try await waitForManagement(manager)
+    XCTAssertNil(manager.candidate)
+    XCTAssertEqual(manager.error, LibraryManagementError.disconnected.localizedDescription)
+    XCTAssertFalse(files.fileExists(atPath: previous.path))
+    manager.showing = false
+    manager.showing = true
+    XCTAssertTrue(manager.offersReconnection)
+    try files.moveItem(at: disconnected, to: previous)
+    let remembered = try XCTUnwrap(LibraryLocation.selected(in: configuration))
+    XCTAssertTrue(active.isUsingLibrary(fallback))
+    XCTAssertFalse(active.isUsingLibrary(remembered))
+    manager.reconnectPreviousLibrary()
+    try await waitForManagement(manager)
+    XCTAssertEqual(manager.candidate?.itemCount, 1)
+    XCTAssertNil(manager.error)
+    XCTAssertTrue(targets.isEmpty)
+    manager.cancelSwitch()
+    XCTAssertTrue(manager.offersReconnection)
+    XCTAssertEqual(try Data(contentsOf: configuration), settings)
+    let generation = active.model.beginImports(count: 1)
+    manager.reconnectPreviousLibrary()
+    XCTAssertFalse(manager.busy)
+    XCTAssertNil(manager.candidate)
+    active.model.completeImport(generation) {}
+    manager.reconnectPreviousLibrary()
+    try await waitForManagement(manager)
+    manager.confirmSwitch()
+    XCTAssertEqual(targets.map(\.path), [previous.path])
+    let replacement = WorkbenchSession(root: try XCTUnwrap(targets.first), createIfMissing: false)
+    defer { replacement.shutdown() }
+    XCTAssertTrue(replacement.libraryReady)
+    XCTAssertTrue(replacement.isUsingLibrary(remembered))
+    XCTAssertEqual(replacement.model.items, [item])
+    XCTAssertFalse(replacement.libraryManagement.offersReconnection)
+    XCTAssertEqual(try Data(contentsOf: previousIndex), bytes)
+    try replacement.model.store?.add(text: "重新连接后添加")
+    XCTAssertEqual(try LibraryArchive.inspect(previous).itemCount, 2)
+    XCTAssertEqual(try Data(contentsOf: otherIndex), otherBytes)
+    XCTAssertEqual(try Data(contentsOf: configuration), settings)
+  }
+
+  @MainActor func testLockedLibraryCanBeRetriedBeforePreviewAndBeforeOpening() async throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (target, _) = try library(in: folder)
+    let current = WorkbenchSession(root: folder.appendingPathComponent("current"))
+    defer { current.shutdown() }
+    var requests: [URL] = []
+    current.onRequestLibrarySwitch = { requests.append($0) }
+    let manager = current.libraryManagement
+    let occupied = try DirectoryLease(root: target)
+    manager.previewLibrary(target)
+    try await waitForManagement(manager)
+    XCTAssertNil(manager.candidate)
+    XCTAssertEqual(manager.error, LibraryManagementError.inUse.errorDescription)
+    occupied.release()
+    manager.previewLibrary(target)
+    try await waitForManagement(manager)
+    XCTAssertEqual(manager.candidate?.itemCount, 1)
+    XCTAssertNil(manager.error)
+    let occupiedAgain = try DirectoryLease(root: target)
+    manager.confirmSwitch()
+    XCTAssertEqual(manager.error, LibraryManagementError.inUse.errorDescription)
+    XCTAssertTrue(requests.isEmpty)
+    XCTAssertTrue(manager.showing)
+    XCTAssertNotNil(manager.candidate)
+    occupiedAgain.release()
+    manager.confirmSwitch()
+    XCTAssertEqual(requests.map(\.path), [target.path])
+    XCTAssertFalse(manager.showing)
+  }
+
+  @MainActor func testConfirmationAfterRemovalOrReplacementNeverOpensOrRecreatesTheTarget() async throws {
+    let folder = try temporary()
+    let files = FileManager.default
+    defer { try? files.removeItem(at: folder) }
+    let (previous, _) = try library(in: folder)
+    let active = WorkbenchSession(root: folder.appendingPathComponent("fallback"))
+    defer { active.shutdown() }
+    let manager = active.libraryManagement
+    active.onRequestLibrarySwitch = { _ in XCTFail("Opened a different library from the preview") }
+    manager.previewLibrary(previous)
+    try await waitForManagement(manager)
+    XCTAssertTrue(try XCTUnwrap(manager.candidate).stillMatchesPreview)
+    let disconnected = folder.appendingPathComponent("unplugged")
+    try files.moveItem(at: previous, to: disconnected)
+    manager.confirmSwitch()
+    XCTAssertNil(manager.candidate)
+    XCTAssertEqual(manager.error, LibraryManagementError.previewChanged.localizedDescription)
+    XCTAssertFalse(files.fileExists(atPath: previous.path))
+    XCTAssertThrowsError(try DirectoryLease(root: previous, createIfMissing: false))
+    let vanished = WorkbenchSession(root: previous, createIfMissing: false)
+    XCTAssertFalse(vanished.libraryReady)
+    vanished.shutdown()
+    XCTAssertFalse(files.fileExists(atPath: previous.path))
+    try files.moveItem(at: disconnected, to: previous)
+    manager.previewLibrary(previous)
+    try await waitForManagement(manager)
+    let preview = try XCTUnwrap(manager.candidate)
+    let index = previous.appendingPathComponent("Shelf/shelf.json")
+    let contents = try Data(contentsOf: index)
+    try contents.write(to: index, options: .atomic)
+    XCTAssertFalse(preview.stillMatchesPreview)
+    manager.confirmSwitch()
+    XCTAssertNil(manager.candidate)
+    XCTAssertEqual(manager.error, LibraryManagementError.previewChanged.localizedDescription)
+    XCTAssertTrue(active.libraryReady)
+    XCTAssertEqual(try Data(contentsOf: index), contents)
+  }
+
   @MainActor func testFilePickerBlocksCompetingIslandActionsUntilAcceptedOrCancelled() throws {
     let folder = try temporary()
     defer { try? FileManager.default.removeItem(at: folder) }

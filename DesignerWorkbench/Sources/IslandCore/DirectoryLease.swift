@@ -7,9 +7,11 @@ public final class DirectoryLease: @unchecked Sendable {
   private var descriptor: Int32?
   private let lockFile: URL
   private let root: URL
-  public init(root: URL) throws {
+  public init(root: URL, createIfMissing: Bool = true) throws {
     self.root = root
-    try LocalStateIO.ensureDirectory(root, create: true)
+    // A user may unplug an external drive between the preview and confirmation.
+    // Opening a known library must never recreate the vanished path.
+    try LocalStateIO.ensureDirectory(root, create: createIfMissing)
     let file = root.appendingPathComponent(".writer-lock")
     lockFile = file
     let fd = Darwin.open(

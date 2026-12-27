@@ -65,12 +65,14 @@ struct NotchLayout {
     let scale = (min(toolbarHeight, toolbarActionWidth) - 10) / 18
     return normal * min(1, max(0.5, scale))
   }
-  private var virtualTop: CGFloat { min(screen.maxY, visible.maxY) }
   private var virtualRegionSize: CGSize? {
     guard !hasNotch, let size = virtualNotchSize, size.width.isFinite, size.height.isFinite,
-      size.width > 0, size.height > 0, screen.width >= 1, virtualTop > screen.minY
+      size.width > 0, size.height > 0, screen.width >= 1, screen.height >= 1
     else { return nil }
-    let height = min(size.height, virtualTop - screen.minY)
+    // visible.maxY is the bottom of this display's menu bar in AppKit coordinates.
+    // A hidden menu bar may reserve only a hairline. Keep the entry usable then.
+    let barHeight = screen.maxY - visible.maxY
+    let height = barHeight > 1 && barHeight < screen.height ? barHeight : min(size.height, screen.height)
     let wing = min(height, availableWidth / 4)
     return CGSize(width: min(size.width, availableWidth - 2 * wing), height: height)
   }
@@ -130,10 +132,7 @@ struct NotchLayout {
   var toolbarWidth: CGFloat { toolbarContainerFrame.width }
   var usesHorizontalMusicCard: Bool { toolbarWidth >= 300 }
   var contentTop: CGFloat { toolbarTop - toolbarSurfaceHeight }
-  private var toolbarTop: CGFloat {
-    if hasNotch { return screen.maxY }
-    return virtualRegionSize != nil ? virtualTop : visible.maxY
-  }
+  private var toolbarTop: CGFloat { hasNotchRegion ? screen.maxY : visible.maxY }
   func toolbarFrame(left: Bool) -> CGRect {
     let surface = toolbarContainerFrame
     let split = hasNotchRegion ? centerX : surface.midX

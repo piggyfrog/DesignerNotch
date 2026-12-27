@@ -3,9 +3,28 @@ import IslandCore
 import UniformTypeIdentifiers
 
 @MainActor enum WorkbenchDropReceiver {
+  /// Request all explicit URLs during the drop callback, then preserve the
+  /// source's order even when the last provider replies first. A missing URL
+  /// is settled by its own error or browser fallback, outside this batch.
+  @MainActor private final class OrderedFileURLs {
+    private var remaining: Int
+    private var files: [URL?]
+
+    init(count: Int) {
+      remaining = count
+      files = Array(repeating: nil, count: count)
+    }
+
+    func received(_ url: URL?, at index: Int) -> [URL]? {
+      files[index] = url
+      remaining -= 1
+      return remaining == 0 ? files.compactMap { $0 } : nil
+    }
+  }
+
   static let types = [
     UTType.fileURL.identifier, UTType.image.identifier, UTType.url.identifier,
-    UTType.html.identifier, UTType.utf8PlainText.identifier,
+    UTType.html.identifier, UTType.utf8PlainText.identifier, InspirationFolders.dragType,
   ]
   static func accept(
     _ providers: [NSItemProvider], model: WorkbenchModel, pinImages: Bool = false, imagesOnly: Bool = false
@@ -13,6 +32,11 @@ import UniformTypeIdentifiers
     guard model.mayWrite else {
       model.error = "灵感库为只读。"
       return false
+    }
+    if let library = providers.first(where: { $0.hasItemConformingToTypeIdentifier(InspirationFolders.dragType) }) {
+      guard pinImages, providers.count == 1,
+        !library.hasItemConformingToTypeIdentifier(PinnedImageDrag.typeIdentifier) else { return false }
+      return model.libraryDragSource?.pinDrag(library) == true
     }
     let accepted = providers.filter { provider in
       !provider.hasItemConformingToTypeIdentifier(PinnedImageDrag.typeIdentifier)
@@ -25,7 +49,11 @@ import UniformTypeIdentifiers
     }
     let generation = model.beginImports(count: accepted.count)
     let cancellation = model.importCancellation
-    for provider in accepted {
+    let files = accepted.allSatisfy {
+      $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        && !$0.hasItemConformingToTypeIdentifier(UTType.html.identifier)
+    } ? OrderedFileURLs(count: accepted.count) : nil
+    for (index, provider) in accepted.enumerated() {
       if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
         let browserFallback: @MainActor @Sendable () -> Void = {
           if provider.hasItemConformingToTypeIdentifier(UTType.html.identifier)
@@ -37,20 +65,25 @@ import UniformTypeIdentifiers
           }
         }
         provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { value, _ in
-          let url =
-            decodedURL(value)
+          let url = decodedURL(value)
           Task { @MainActor in
             guard !cancellation.isCancelled else { return }
+            var local: URL?
+            defer {
+              if let batch = files?.received(local, at: index), !cancellation.isCancelled {
+                model.selectedFiles.enqueueReservedDrop(batch, model: model, pinImages: pinImages, generation: generation)
+              }
+            }
             guard let url, url.isFileURL else {
               browserFallback()
               return
             }
-            model.completeImport(generation) {
-              if imagesOnly && !ThumbnailLoader.supportedExtensions.contains(url.pathExtension.lowercased()) {
-                model.error = "图钉栏仅支持图片。"
-                return
-              }
-              model.importDroppedFile(url, pinImage: pinImages)
+            if imagesOnly && !ThumbnailLoader.supportedExtensions.contains(url.pathExtension.lowercased()) {
+              model.completeImport(generation) { model.error = "图钉栏仅支持图片。" }
+            } else if files != nil && (url.host?.isEmpty != false || url.host == "localhost") {
+              local = url
+            } else {
+              model.completeImport(generation) { model.importDroppedFile(url, pinImage: pinImages) }
             }
           }
         }

@@ -2,26 +2,47 @@ import AppKit
 import IslandCore
 import SwiftUI
 
-struct ImageDescriptionView: View {
+struct MediaDescriptionView: View {
   @ObservedObject var coordinator: ImagePromptCoordinator
+  var onSave: (ImagePromptCoordinator.MetadataEdit) -> Void = { _ in }
+  @State private var receipt: ImagePromptCoordinator.MetadataEdit?
   @State private var confirmingRemoval = false
+  @State private var confirmingDiscard = false
+  @State private var confirmingReplacement = false
+  @FocusState private var editing: Bool
+
+  private var online: Bool { coordinator.selectedItem?.onlineImage != nil }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       if let item = coordinator.selectedItem {
         HStack(spacing: 12) {
-          GalleryThumbnail(file: coordinator.selectedFile, revision: 0)
-            .frame(width: 56, height: 56)
-            .imageCopyMenu(when: ShelfGalleryCategory.kind(of: item) == .images,
-              enabled: coordinator.selectedFile != nil) { coordinator.copySelectedImage() }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .accessibilityHidden(true)
+          if coordinator.editingVideo {
+            LibraryVideoPoster(file: coordinator.selectedFile, revision: 0, cropsToFill: true)
+              .frame(width: 56, height: 56)
+              .clipShape(RoundedRectangle(cornerRadius: 8))
+              .accessibilityHidden(true)
+          } else {
+            GalleryThumbnail(file: coordinator.selectedFile, revision: 0)
+              .frame(width: 56, height: 56)
+              .imageCopyMenu(when: true, enabled: coordinator.selectedFile != nil) { coordinator.copySelectedImage() }
+              .clipShape(RoundedRectangle(cornerRadius: 8))
+              .accessibilityHidden(true)
+          }
           VStack(alignment: .leading, spacing: 4) {
-            Text("图片描述").font(.headline)
-            Text(item.title).lineLimit(1).foregroundStyle(.secondary)
+            Text(coordinator.descriptionTitle).font(.headline).accessibilityAddTraits(.isHeader)
+            WorkbenchFittingText(item.title).foregroundStyle(LibraryStyle.muted)
           }
           Spacer()
-          Button("关闭") { coordinator.dismiss() }.keyboardShortcut(.cancelAction)
+          Button("关闭") {
+            if coordinator.hasDraftEdits { confirmingDiscard = true }
+            else { coordinator.dismiss() }
+          }
+          .buttonStyle(LibraryButtonStyle()).keyboardShortcut(.cancelAction)
+          .confirmationDialog("放弃未保存的描述？", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("放弃修改", role: .destructive) { coordinator.dismiss() }
+            Button("继续编辑", role: .cancel) { editing = true }
+          }
         }
       }
 
@@ -29,9 +50,15 @@ struct ImageDescriptionView: View {
         .font(.body)
         .scrollContentBackground(.hidden)
         .padding(8)
-        .frame(minHeight: 140, idealHeight: 190)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityLabel("图片描述")
+        .frame(height: 170)
+        .background(LibraryStyle.well, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+          RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(editing ? LibraryStyle.accent.opacity(0.74) : LibraryStyle.stroke)
+            .allowsHitTesting(false)
+        }
+        .focused($editing)
+        .accessibilityLabel(coordinator.descriptionTitle)
         .disabled(coordinator.job == .draft || !coordinator.mayEditTags)
 
       if !coordinator.displayedTags.isEmpty {
@@ -40,39 +67,67 @@ struct ImageDescriptionView: View {
             ForEach(coordinator.displayedTags, id: \.self) { tag in
               Text(tag).font(.caption)
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.white.opacity(0.09), in: Capsule())
+                .background(LibraryStyle.selection, in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(LibraryStyle.accent)
             }
           }
         }.scrollIndicators(.hidden)
       }
 
-      if let notice = coordinator.notice {
-        Text(notice).font(.caption).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+      if !online {
+        if !coordinator.installed || !coordinator.available || coordinator.showsModelInstallation {
+          PromptModelInstallationView(coordinator: coordinator)
+        }
+        if coordinator.installed && coordinator.available { modelControls }
       }
-      if !coordinator.installed || !coordinator.available || coordinator.showsModelInstallation {
-        PromptModelInstallationView(coordinator: coordinator)
-      }
-      if coordinator.installed && coordinator.available {
-        modelControls
-      }
-      Divider()
-      HStack {
+      LibraryStyle.divider
+      HStack(spacing: 9) {
         Button("复制描述") { ClipboardWriter.write(coordinator.draft) }
+          .buttonStyle(LibraryButtonStyle())
           .disabled(coordinator.draft.isEmpty)
-        Spacer()
-        Button("保存描述") { coordinator.saveDraft() }
-          .disabled(!coordinator.canSaveDescription || coordinator.job == .draft)
-          .keyboardShortcut(.defaultAction)
+        if let receipt, coordinator.matchesMetadataEdit(receipt) {
+          Button { undo(receipt) } label: {
+            Image(systemName: "arrow.uturn.backward")
+          }
+          .buttonStyle(LibraryButtonStyle(emphasis: .quiet, padding: 0))
+          .help("撤销本次描述保存")
+          .accessibilityLabel("撤销本次描述保存")
+          .disabled(coordinator.job == .draft || coordinator.hasDraftEdits || !coordinator.mayEditTags)
+        }
+        Spacer(minLength: 0)
+        if let problem = coordinator.draftProblem {
+          Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        } else if let notice = coordinator.notice {
+          Text(notice).font(.caption).foregroundStyle(LibraryStyle.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Button("保存描述") {
+          if let saved = coordinator.saveDraft() {
+            receipt = saved
+            onSave(saved)
+          }
+        }
+          .buttonStyle(LibraryButtonStyle(emphasis: .primary))
+          .disabled(!coordinator.canSaveDescription)
+          .fixedSize().keyboardShortcut("s")
+          .help("保存描述  ⌘S")
       }
     }
-    .padding(16)
+    .padding(18)
     .frame(width: min(540, (NSScreen.main?.visibleFrame.width ?? 1024) - 44))
-    .background(Color(nsColor: WorkbenchAppearance.opaqueBackground))
+    .background(LibraryStyle.chrome)
     .preferredColorScheme(.dark)
+    .interactiveDismissDisabled(coordinator.hasDraftEdits)
+    .onAppear { editing = coordinator.mayEditTags }
     .confirmationDialog("移除本地 Qwen 模型？", isPresented: $confirmingRemoval) {
       Button("移除模型", role: .destructive) { coordinator.removeModel() }
+    } message: {
+      Text("只移除当前资料库的 Qwen 文件。素材、名称、标签和描述都会保留。")
     }
+  }
+
+  private func undo(_ change: ImagePromptCoordinator.MetadataEdit) {
+    if coordinator.undoDraftSave(change) { receipt = nil }
   }
 
   private var modelControls: some View {
@@ -101,15 +156,22 @@ struct ImageDescriptionView: View {
       Button("取消") { coordinator.cancel() }
     } else {
       Button(coordinator.savedDescription == nil ? "生成描述和标签" : "重新生成") {
-        coordinator.generateDraft()
-      }.disabled(coordinator.isBusy || !coordinator.mayEditTags)
+        if coordinator.hasDraftEdits { confirmingReplacement = true }
+        else { coordinator.generateDraft() }
+      }
+      .disabled(coordinator.isBusy || !coordinator.mayEditTags)
+      .confirmationDialog("用生成结果替换未保存的描述？", isPresented: $confirmingReplacement,
+        titleVisibility: .visible) {
+        Button("继续生成") { coordinator.generateDraft() }
+        Button("取消", role: .cancel) {}
+      }
       Menu {
         Button("移除模型…", role: .destructive) { confirmingRemoval = true }
       } label: {
         WorkbenchGlyph(.more, size: 14)
       }
       .menuStyle(.borderlessButton).fixedSize()
-      .disabled(coordinator.isBusy).accessibilityLabel("本地模型选项")
+      .disabled(!coordinator.canRemoveModel).accessibilityLabel("本地模型选项")
     }
   }
 }

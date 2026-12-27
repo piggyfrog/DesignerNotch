@@ -74,10 +74,41 @@ final class LibraryPackageTests: XCTestCase {
       createIfMissing: false, keepsDeletedItems: true, writeAccess: { false })
     XCTAssertEqual(reopened.deletedItems.first?.item.sourceURL, url)
     for help in [LibraryManagement.packageHelp, LibraryManagement.backupHelp] {
-      for category in ["剪贴板", "最近删除", "来源网址"] { XCTAssertTrue(help.contains(category)) }
+      for category in ["剪贴板", "最近删除", "隐藏链接", "来源网址"] { XCTAssertTrue(help.contains(category)) }
       XCTAssertFalse(help.contains("private fixture"))
       XCTAssertFalse(help.contains(url.absoluteString))
     }
+  }
+
+  func testHiddenLinksAreCountedSeparatelyInThePreviewAndAfterRestore() throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (source, image) = try library(in: folder)
+    let first = try LibraryArchive.inspect(source)
+    XCTAssertEqual(first.hiddenLinkCount, 0)
+    XCTAssertEqual(first.countDescription, "1 项素材")
+    let note = ShelfItem(title: "说明", text: "设计手稿")
+    let hidden = ShelfItem(title: "旧网页", text: "https://example.invalid/private")
+    let original = try JSONEncoder().encode([image, note, hidden])
+    try original.write(to: source.appendingPathComponent("Shelf/shelf.json"))
+    let backup = folder.appendingPathComponent("copy.designerlibrary")
+    let package = folder.appendingPathComponent("copy.designerpack")
+    let restored = folder.appendingPathComponent("reopened")
+    let summaries = try [
+      LibraryArchive.inspect(source),
+      LibraryArchive.create(from: source, at: backup),
+      LibraryArchive.restore(from: backup, at: folder.appendingPathComponent("from-backup")),
+      LibraryPackage.create(from: source, at: package),
+      LibraryPackage.inspect(package),
+      LibraryPackage.restore(from: package, at: restored),
+    ]
+    for summary in summaries {
+      XCTAssertEqual(summary.itemCount, 2)
+      XCTAssertEqual(summary.hiddenLinkCount, 1)
+      XCTAssertEqual(summary.countDescription, "2 项素材 · 另有 1 条隐藏链接")
+      XCTAssertFalse(summary.countDescription.contains("private"))
+    }
+    XCTAssertEqual(try Data(contentsOf: restored.appendingPathComponent("Shelf/shelf.json")), original)
   }
 
   func testRefusesOverwriteAndNestedExportWithoutChangingExistingFiles() throws {
@@ -113,6 +144,63 @@ final class LibraryPackageTests: XCTestCase {
     XCTAssertThrowsError(try LibraryPackage.inspect(changed))
     XCTAssertThrowsError(try LibraryPackage.restore(from: changed, at: destination))
     XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+  }
+
+  func testRestorePublishesOnlyVerifiedFilesAndNeverConsumesItsSource() throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (root, item) = try library(in: folder)
+    let backup = folder.appendingPathComponent("资料库.designerlibrary")
+    _ = try LibraryArchive.create(from: root, at: backup)
+    let receipt = backup.appendingPathComponent(LibraryArchive.receiptName)
+    let receiptBytes = try Data(contentsOf: receipt)
+    for finderInfo in [false, true] {
+      let label = finderInfo ? "访达" : "原始"
+      if finderInfo {
+        try Data("temporary Finder metadata".utf8).write(to: backup.appendingPathComponent("Shelf/.DS_Store"))
+      }
+      let package = folder.appendingPathComponent(label + ".designerpack")
+      try SafePackageArchive.create(from: backup, at: package)
+      let original = try Data(contentsOf: package)
+      let destination = folder.appendingPathComponent(label)
+      let summary = try LibraryPackage.restore(from: package, at: destination)
+      XCTAssertEqual(summary.root, destination)
+      XCTAssertEqual(summary.itemCount, 1)
+      XCTAssertTrue(summary.stillMatchesPreview)
+      XCTAssertEqual(try ShelfStore(root: destination.appendingPathComponent("Shelf")).items, [item])
+      XCTAssertFalse(LibraryArchive.isBackup(destination))
+      XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("Shelf/.DS_Store").path))
+      XCTAssertThrowsError(try LibraryPackage.restore(from: package, at: destination))
+      XCTAssertEqual(try Data(contentsOf: package), original)
+      XCTAssertEqual(try Data(contentsOf: receipt), receiptBytes)
+    }
+    let contents = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+    XCTAssertFalse(contents.contains(where: { $0.hasPrefix(".designer-") }))
+  }
+
+  func testWriterRejectsMismatchedBytesAndCompetingOutputWithoutPublishingAPartialFile() throws {
+    let folder = try temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (root, item) = try library(in: folder)
+    let archive = folder.appendingPathComponent("影集.designerpack")
+    let path = "Shelf/" + (try XCTUnwrap(item.filename))
+    let size = Int64(try Data(contentsOf: root.appendingPathComponent(path)).count)
+    do {
+      let writer = try SafePackageArchive.Writer(from: root, at: archive)
+      try writer.appendDirectory("Shelf")
+      XCTAssertThrowsError(try writer.appendFile(path, size: size, sha256: String(repeating: "0", count: 64)))
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: archive.path))
+    let external = Data("保留已有文件".utf8)
+    do {
+      let writer = try SafePackageArchive.Writer(from: root, at: archive)
+      try writer.appendData(Data("包内".utf8), path: "file.txt")
+      try external.write(to: archive)
+      XCTAssertThrowsError(try writer.publish())
+    }
+    XCTAssertEqual(try Data(contentsOf: archive), external)
+    let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+    XCTAssertFalse(files.contains { $0.hasPrefix(".designer-package-") })
   }
 
   func testExtractorRejectsTraversalAbsoluteAndWindowsPaths() throws {

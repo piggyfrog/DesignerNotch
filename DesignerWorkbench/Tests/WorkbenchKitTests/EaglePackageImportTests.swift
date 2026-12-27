@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import IslandCore
 import XCTest
 
 @testable import WorkbenchKit
@@ -50,6 +51,9 @@ final class EaglePackageImportTests: XCTestCase {
     XCTAssertNil(manager.error)
     let plan = try XCTUnwrap(manager.eaglePreview)
     XCTAssertEqual(plan.assets.map(\.previewDetail), ["PNG", "MOV"])
+    XCTAssertEqual(plan.mediaSummary, "1 张图片 · 1 个视频")
+    XCTAssertTrue(plan.skippedSummary.isEmpty)
+    XCTAssertTrue(plan.skippedList.isEmpty)
     XCTAssertEqual(plan.selectedBytes(for: manager.eagleSelection), plan.totalBytes)
     XCTAssertEqual(manager.eagleChoice.bytes, plan.totalBytes)
     XCTAssertTrue(session.model.items.isEmpty)
@@ -94,6 +98,99 @@ final class EaglePackageImportTests: XCTestCase {
     let package = root.appendingPathComponent("selection.eaglepack")
     try SafePackageArchive.create(from: source, at: package)
     return package
+  }
+
+  @MainActor func testCapacityCountsHiddenLinksAndKeepsLaterMatchesEligibleWhenFull() async throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let package = try interruptionPackage(in: root)
+    let packageBytes = try Data(contentsOf: package)
+    let library = root.appendingPathComponent("test-library")
+    let shelf = library.appendingPathComponent("Shelf")
+    let original = try ShelfStore(root: shelf, limits: .library)
+    let duplicate = root.appendingPathComponent("contents/S3.info/素材3.png")
+    let existing = try original.importCopy(from: duplicate, imageOrigin: .file).item
+    let limit = ShelfLimits.library.maxItems
+    let records = (0..<(limit - 3)).map { index in
+      ShelfItem(title: "参考 \(index)", text: index == 0 ? "https://example.invalid/link" : "笔记 \(index)")
+    }
+    try JSONEncoder().encode([existing] + records).write(to: shelf.appendingPathComponent("shelf.json"))
+    let session = WorkbenchSession(root: library)
+    defer { session.shutdown() }
+    let manager = session.libraryManagement
+    XCTAssertEqual(try LibraryArchive.inspect(library).itemCount, limit - 3)
+    XCTAssertEqual(manager.remainingLibraryItems, 2)
+    XCTAssertTrue(try XCTUnwrap(session.model.fileImportCapacityHint).contains("2 项"))
+    manager.previewEaglePackage(package)
+    try await waitForImport(manager)
+    XCTAssertTrue(try XCTUnwrap(manager.eagleCapacityWarning).contains("2 项"))
+    manager.eagleSelection = ["S0", "S1"]
+    XCTAssertNil(manager.eagleCapacityWarning)
+    manager.selectRemainingEagleAssets()
+    XCTAssertEqual(manager.eagleSelection.count, 4)
+    XCTAssertEqual(session.model.items.count, limit - 2)
+    manager.confirmEagleImport()
+    try await waitForImport(manager)
+    XCTAssertEqual(session.model.items.count, limit)
+    XCTAssertEqual(manager.remainingLibraryItems, 0)
+    XCTAssertEqual(manager.eagleOutcomes, ["S0": .added, "S1": .added, "S2": .libraryFull, "S3": .reused])
+    XCTAssertEqual(manager.eagleSelection, ["S2"])
+    XCTAssertEqual(manager.eagleOutcomes["S2"]?.title, "未添加")
+    let issues = try XCTUnwrap(manager.eagleIssueReport())
+    XCTAssertEqual(issues.list, "素材2.png · 资料库已满，未添加")
+    XCTAssertNotNil(issues.guidance)
+    XCTAssertTrue(try XCTUnwrap(manager.eagleCapacityWarning).contains("已满"))
+    XCTAssertTrue(try XCTUnwrap(session.model.fileImportCapacityHint).contains("已满"))
+    manager.eagleSelection = []
+    XCTAssertNil(manager.eagleCapacityWarning)
+    manager.selectRemainingEagleAssets()
+    XCTAssertEqual(manager.eagleSelection, ["S2"])
+    manager.closeEaglePreview()
+    XCTAssertNil(manager.eagleIssueReport())
+    XCTAssertFalse(manager.hasEagleIssues)
+    XCTAssertEqual(try LibraryArchive.inspect(library).itemCount, limit - 1)
+    XCTAssertEqual(try Data(contentsOf: package), packageBytes)
+  }
+
+  @MainActor func testStopDuringFirstTransferDoesNotCreateEmptyFoldersOrPartialRecords() async throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = WorkbenchSession(root: root.appendingPathComponent("isolated"))
+    defer { session.shutdown() }
+    let manager = session.libraryManagement
+    manager.previewEaglePackage(try interruptionPackage(in: root))
+    try await waitForImport(manager)
+    let shelf = try XCTUnwrap(session.model.store).root
+    let initial = try FileManager.default.contentsOfDirectory(atPath: shelf.path).sorted()
+    let stopping = manager.$operation.sink { value in
+      if value?.contains("1/4") == true { manager.cancel() }
+    }
+    manager.confirmEagleImport()
+    try await waitForImport(manager)
+    stopping.cancel()
+    XCTAssertNil(manager.error)
+    XCTAssertTrue(manager.notice?.contains("剩余 4 项") == true)
+    XCTAssertTrue(session.model.items.isEmpty)
+    XCTAssertTrue(session.inspirationFolders.folders.isEmpty)
+    XCTAssertTrue(manager.eagleOutcomes.isEmpty)
+    XCTAssertEqual(manager.eagleSelection.count, 4)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shelf.path).sorted(), initial)
+    XCTAssertTrue(try EagleLibraryImport.previousImports(in: session.model).isEmpty)
+
+    let immediatelyAfterCommit = session.model.$items.dropFirst().sink { _ in manager.cancel() }
+    manager.confirmEagleImport()
+    try await waitForImport(manager)
+    immediatelyAfterCommit.cancel()
+    XCTAssertNil(manager.error)
+    XCTAssertEqual(manager.eagleSelection.count, 3)
+    let item = try XCTUnwrap(session.model.items.first)
+    XCTAssertEqual(session.inspirationFolders.folders.map(\.name), ["色彩"])
+    XCTAssertEqual(session.inspirationFolders.folderID(for: item.id), session.inspirationFolders.folders.first?.id)
+    XCTAssertEqual(session.imagePrompts.imageTags[item.id], ["海报"])
+    XCTAssertEqual(try EagleLibraryImport.previousImports(in: session.model), ["S0": [item.id]])
+    let reopened = WorkbenchModel(root: session.model.root)
+    XCTAssertEqual(reopened.items, [item])
+    XCTAssertEqual(InspirationFolders(model: reopened).assignments, session.inspirationFolders.assignments)
   }
 
   @MainActor func testStoppingImportKeepsCompletedRowsOutOfSelectAllAndResumesOnlyPendingAssets() async throws {
@@ -166,6 +263,11 @@ final class EaglePackageImportTests: XCTestCase {
     XCTAssertEqual(manager.eagleOutcomes["S0"]?.title, "待补全")
     XCTAssertEqual(manager.eagleSelection, ["S0"])
     XCTAssertTrue(manager.notice?.contains("1 项信息未补全") == true)
+    let report = try XCTUnwrap(manager.eagleIssueReport())
+    XCTAssertEqual(report.rows.count, 1)
+    XCTAssertEqual(report.rows.first?.name, "素材0.png")
+    XCTAssertTrue(report.list.contains("已保存，信息待补全"))
+    XCTAssertNil(report.guidance)
     canWriteTags = true
     manager.confirmEagleImport()
     try await waitForImport(manager)
@@ -173,6 +275,72 @@ final class EaglePackageImportTests: XCTestCase {
     XCTAssertEqual(session.model.items.map(\.id), [item.id])
     XCTAssertEqual(prompts.imageTags[item.id], ["海报"])
     XCTAssertEqual(manager.notice, "已添加 1 项，复用 0 项。")
+    XCTAssertNil(manager.eagleIssueReport())
+  }
+
+  func testIssueReportSeparatesUnfinishedFromUnselectedAndPreflightSkips() throws {
+    let root = URL(fileURLWithPath: "/tmp/mock-extraction")
+    let names = ["同名\n图片", "完成", "同名 图片.png", "已存文件", "未选中", "复用"]
+    let assets = names.enumerated().map { index, name in
+      EagleImportAsset(id: String(index), fileURL: root.appendingPathComponent("\(index).png"), name: name,
+        kind: .image, tags: [], description: "", sourceURL: nil, folderIDs: [], created: nil, modified: nil, byteCount: 10)
+    }
+    let plan = EagleImportPlan(root: root, assets: assets, folders: [],
+      skipped: [.init(id: "other", name: "跳过", reason: .unsupported)])
+    XCTAssertNil(EagleImportIssues(plan: plan, outcomes: ["1": .added, "5": .reused]))
+    let report = try XCTUnwrap(EagleImportIssues(plan: plan, outcomes: [
+      "0": .libraryFull, "1": .added, "2": .failed("无法读取 /tmp/mock-extraction/2.png"),
+      "3": .incomplete(wasNew: true, reason: "标签\n未写入"), "5": .reused,
+    ]))
+    XCTAssertNil(report.guidance)
+    XCTAssertEqual(report.rows.map(\.name), ["第 1 项 · 同名 图片.png", "第 3 项 · 同名 图片.png", "已存文件.png"])
+    XCTAssertEqual(report.rows.first?.reason, "资料库已满，未添加")
+    XCTAssertTrue(report.rows[2].reason.contains("文件已保存，信息待补全"))
+    XCTAssertFalse(report.list.contains(root.path))
+    XCTAssertEqual(report.list.components(separatedBy: "\n").count, 3)
+  }
+
+  func testPreviewSearchCombinesFolderFormatTagAndNoteWithoutChangingSelection() throws {
+    let root = URL(fileURLWithPath: "/mock")
+    func item(_ id: String, ext: String, folders: [String], tags: [String] = [],
+      note: String = "") -> EagleImportAsset {
+      .init(id: id, fileURL: root.appendingPathComponent(id + "." + ext), name: "日落 " + id,
+        kind: ext == "mov" ? .video : .image, tags: tags, description: note, sourceURL: nil,
+        folderIDs: folders, created: nil, modified: nil, byteCount: 100)
+    }
+    let assets = [
+      item("C", ext: "png", folders: ["B", "A"], tags: ["蓝调", "灯光"], note: "岸边的灯塔"),
+      item("B", ext: "mov", folders: ["B"], tags: ["蓝调"]),
+      item("A", ext: "png", folders: ["A"], tags: ["蓝调"]),
+    ]
+    let plan = EagleImportPlan(root: root, assets: assets, folders: [
+      .init(id: "A", name: "海报", path: ["视觉设计", "海报"], description: ""),
+      .init(id: "B", name: "摄影", path: ["外景", "摄影"], description: ""),
+    ], skipped: [.init(id: "D", name: "日落", reason: .unsupported)])
+    let selection = EagleImportSelection(plan) { _ in true }
+    let matching = try EaglePreviewMatches(plan: plan, query: " PNG   蓝调  视觉设计 ")
+    XCTAssertEqual(matching.rows.map(\.id), ["C", "A"])
+    XCTAssertEqual(matching.context(for: assets[0]), "文件夹 · 视觉设计 / 海报")
+    XCTAssertEqual(try EaglePreviewMatches(plan: plan, query: "蓝调 灯塔").context(for: assets[0]), "备注 · 岸边的灯塔")
+    XCTAssertNil(try EaglePreviewMatches(plan: plan, query: "蓝调").context(for: assets[0]))
+    let note = item("D", ext: "png", folders: [], tags: (0..<12).map(String.init) + ["标签示例"],
+      note: String(repeating: "海岸线", count: 30) + "\n一块红色冲浪板")
+    let one = EagleImportPlan(root: root, assets: [note], folders: [], skipped: [])
+    XCTAssertEqual(try EaglePreviewMatches(plan: one, query: "标签示例").context(for: note), "标签 · 标签示例")
+    let snippet = try XCTUnwrap(EaglePreviewMatches(plan: one, query: "红色").context(for: note))
+    XCTAssertTrue(snippet.contains("红色冲浪板"))
+    XCTAssertFalse(snippet.contains("\n"))
+    XCTAssertLessThan(snippet.count, 50)
+    XCTAssertEqual(matching.hiddenCount(in: selection.ids), 1)
+    XCTAssertEqual(matching.hiddenCount(in: ["A"]), 0)
+    XCTAssertEqual(try EaglePreviewMatches(plan: plan, query: "摄影 灯塔").ids, ["C"])
+    XCTAssertEqual(try EaglePreviewMatches(plan: plan, query: "日落 mov").ids, ["B"])
+    XCTAssertEqual(try EaglePreviewMatches(plan: plan, query: "日落").ids, ["A", "B", "C"])
+    let empty = try EaglePreviewMatches(plan: plan, query: "建筑")
+    XCTAssertTrue(empty.rows.isEmpty)
+    XCTAssertEqual(empty.hiddenCount(in: selection.ids), 3)
+    XCTAssertEqual(selection.bytes, 300)
+    XCTAssertEqual(selection.ids, ["C", "B", "A"])
   }
 
   func testSelectedBytesTrackIndividualChangesWithoutDoubleCountingOrIntegerOverflow() {
@@ -299,6 +467,26 @@ final class EaglePackageImportTests: XCTestCase {
     XCTAssertEqual(plan.missingCount, 1)
     XCTAssertEqual(plan.deletedCount, 1)
     XCTAssertEqual(plan.skipped.map(\.id), ["PDF", "MISSING", "DELETED"])
+    XCTAssertEqual(plan.skippedSummary, "格式不支持 1 项 · 缺少原文件 1 项 · 已删除 1 项")
+    XCTAssertEqual(plan.skippedList, """
+      Document.pdf · 暂不支持此格式
+      Missing.jpg · 文件包中缺少原文件，或原文件为空
+      Deleted.jpg · 已在 Eagle 中删除
+      """)
+  }
+
+  func testSkippedDetailsStayOnOneLineAndAvoidDuplicateOrMalformedExtensions() {
+    let skipped: [EagleImportSkippedItem] = [
+      .init(id: "A", name: "海报\n设计.PDF", reason: .unsupported, suffix: "pdf"),
+      .init(id: "B", name: "短片\t2", reason: .tooLarge, suffix: "mp4"),
+      .init(id: "C", name: "网页链接", reason: .unsupported, suffix: "../some/path\n.png"),
+      .init(id: "D", name: "\t\r", reason: .unsupported),
+    ]
+    let plan = EagleImportPlan(root: URL(fileURLWithPath: "/"), assets: [], folders: [], skipped: skipped)
+    XCTAssertEqual(plan.mediaSummary, "")
+    XCTAssertEqual(plan.skippedSummary, "格式不支持 3 项 · 超过 2 GB 1 项")
+    XCTAssertEqual(plan.skipped.map(\.displayName), ["海报 设计.PDF", "短片 2.mp4", "网页链接", "未命名素材"])
+    XCTAssertEqual(plan.skippedList.split(whereSeparator: \.isNewline).count, 4)
   }
 
   func testItemMetadataOverridesPackButRetainsFieldsAbsentFromItem() throws {
@@ -404,6 +592,9 @@ final class EaglePackageImportTests: XCTestCase {
     XCTAssertEqual(plan.deletedCount, 0)
     XCTAssertEqual(plan.tooLargeCount, 0)
     XCTAssertEqual(Set(plan.skipped.map(\.id)), ["LKGOU8LVS0SCD", "LKG83ZS9DEDXN"])
+    XCTAssertEqual(plan.mediaSummary, "74 张图片")
+    XCTAssertEqual(plan.skippedSummary, "格式不支持 2 项")
+    XCTAssertEqual(Set(plan.skipped.map(\.suffix)), ["pdf", "url"])
     XCTAssertEqual(plan.folders.count, 3)
     XCTAssertEqual(plan.folders.last?.path,
       ["JP Digital Agency-Design System Illustrations", "illustration", "png"])

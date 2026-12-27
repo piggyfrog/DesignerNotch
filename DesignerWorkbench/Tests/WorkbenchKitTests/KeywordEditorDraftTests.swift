@@ -4,6 +4,112 @@ import XCTest
 @testable import WorkbenchKit
 
 final class KeywordEditorDraftTests: XCTestCase {
+  @MainActor func testCorrectionKeepsPositionAndOnlyWritesOnExplicitSave() {
+    let original = ["时尚", "人像", "红色", "蓝天"]
+    var draft = KeywordEditorDraft(tags: original)
+    draft.beginCorrection("人像")
+    XCTAssertEqual(draft.correction, "人像")
+    XCTAssertFalse(draft.hasChanges)
+    draft.correction = "  侧脸 "
+    XCTAssertTrue(draft.hasChanges)
+    XCTAssertTrue(draft.applyCorrection())
+    XCTAssertNil(draft.editingTag)
+    XCTAssertEqual(draft.tags, ["时尚", "侧脸", "红色", "蓝天"])
+    XCTAssertEqual(draft.original, original)
+    var writes = 0
+    XCTAssertTrue(draft.save { next, expected in
+      writes += 1
+      XCTAssertEqual(expected, original)
+      XCTAssertEqual(next, ["时尚", "侧脸", "红色", "蓝天"])
+    })
+    XCTAssertEqual(writes, 1)
+  }
+
+  @MainActor func testInvalidOrDuplicateCorrectionStaysEditableWithoutPartialSave() {
+    let original = ["Studio", "夜景", "柔焦"]
+    var draft = KeywordEditorDraft(tags: original)
+    draft.input = "黄昏"
+    draft.beginCorrection("夜景")
+    for bad in ["STUDIO", "Ｓｔｕｄｉｏ", "柔焦", " ", "标签，说明", "一二三四五六七八九十十一二"] {
+      draft.correction = bad
+      XCTAssertFalse(draft.save { _, _ in XCTFail("Invalid edits cannot write") })
+      XCTAssertNotNil(draft.error)
+      XCTAssertEqual(draft.editingTag, "夜景")
+      XCTAssertEqual(draft.correction, bad)
+      XCTAssertEqual(draft.input, "黄昏")
+      XCTAssertEqual(draft.tags, original)
+    }
+    draft.correction = "车轨"
+    XCTAssertNil(draft.error)
+    XCTAssertTrue(draft.save { next, previous in
+      XCTAssertEqual(previous, original)
+      XCTAssertEqual(next, ["Studio", "车轨", "柔焦", "黄昏"])
+    })
+  }
+
+  @MainActor func testCancelOrStaleClickCannotReplacePendingTextOrASecondRow() {
+    let original = ["海岸", "日落", "泡沫"]
+    var draft = KeywordEditorDraft(tags: original)
+    draft.beginCorrection("过期标签")
+    XCTAssertNil(draft.editingTag)
+    draft.input = "逆光"
+    draft.beginCorrection("日落")
+    draft.correction = "夕阳"
+    draft.beginCorrection("海岸")
+    draft.remove("日落")
+    draft.move("海岸", up: false)
+    XCTAssertFalse(draft.addInput())
+    XCTAssertEqual(draft.editingTag, "日落")
+    XCTAssertEqual(draft.correction, "夕阳")
+    draft.cancelCorrection()
+    XCTAssertNil(draft.editingTag)
+    XCTAssertEqual(draft.tags, original)
+    XCTAssertEqual(draft.input, "逆光")
+    XCTAssertTrue(draft.save { next, _ in XCTAssertEqual(next, original + ["逆光"]) })
+  }
+
+  @MainActor func testCorrectingAnExistingTagIsAllowedAtCapacityAndPreservesCase() {
+    let original = ["chrome"] + (1..<PinnedImageDescriptionStore.maximumTags).map { "设计\($0)" }
+    var draft = KeywordEditorDraft(tags: original)
+    draft.beginCorrection("chrome")
+    draft.correction = "Chrome"
+    XCTAssertTrue(draft.save { updated, _ in
+      XCTAssertEqual(updated.first, "Chrome")
+      XCTAssertEqual(updated.dropFirst(), original.dropFirst())
+    })
+    draft.beginCorrection("Chrome")
+    draft.correction = "chrome"
+    XCTAssertTrue(draft.applyCorrection())
+    XCTAssertFalse(draft.hasChanges)
+  }
+
+  @MainActor func testUnchangedImportedLabelIsNotRevalidatedAsANewEntry() {
+    var draft = KeywordEditorDraft(tags: ["The North Face", "服装"])
+    draft.beginCorrection("The North Face")
+    draft.correction = " The North Face "
+    XCTAssertFalse(draft.hasChanges)
+    XCTAssertTrue(draft.save { _, _ in XCTFail("Same label") })
+    XCTAssertNil(draft.error)
+    XCTAssertNil(draft.editingTag)
+  }
+
+  @MainActor func testCorrectionSurvivesAConcurrentMetadataChangeWithoutOverwritingIt() {
+    let original = ["金属", "哑光"]
+    var draft = KeywordEditorDraft(tags: original)
+    draft.beginCorrection("哑光")
+    draft.correction = "磨砂"
+    XCTAssertFalse(draft.save { _, expected in
+      XCTAssertEqual(expected, original)
+      throw CocoaError(.fileWriteFileExists)
+    })
+    XCTAssertEqual(draft.tags, ["金属", "磨砂"])
+    XCTAssertTrue(draft.error?.contains("已更改") == true)
+    XCTAssertTrue(draft.save { next, expected in
+      XCTAssertEqual(next, ["金属", "磨砂"])
+      XCTAssertEqual(expected, original)
+    })
+  }
+
   @MainActor func testSavingIncludesPendingTagAndPreservesOriginalForConflictDetection() {
     let original = ["柔光", "紫色"]
     var draft = KeywordEditorDraft(tags: original)

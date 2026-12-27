@@ -47,7 +47,7 @@ import XCTest
     }
     XCTAssertEqual(ChromeListing.store.absoluteString,
       "https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd")
-    XCTAssertEqual(ChromeListing.migration.fragment(percentEncoded: false), "退出测试或切回商店版")
+    XCTAssertEqual(ChromeListing.connection.fragment(percentEncoded: false), "连接设计岛")
     for source in [AppUpdateCatalog.Source.releases, .chrome] {
       XCTAssertEqual(source.request.url?.host, "api.github.com")
       XCTAssertEqual(source.request.url?.scheme, "https")
@@ -311,7 +311,7 @@ import XCTest
     controller.perform(.guide)
     XCTAssertEqual(controller.page?.linkFailed, false)
     controller.perform(.store)
-    XCTAssertEqual(urls, [newer.page, ChromeListing.migration, ChromeListing.store])
+    XCTAssertEqual(urls, [newer.page, ChromeListing.connection, ChromeListing.store])
     controller.checkNow()
     try await waitForResult { controller.page?.catalog != nil }
     controller.perform(.release)

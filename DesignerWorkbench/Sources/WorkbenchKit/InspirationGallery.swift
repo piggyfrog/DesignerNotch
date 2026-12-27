@@ -5,12 +5,14 @@ import SwiftUI
 @MainActor struct InspirationGallery<Status: View>: View {
   @ObservedObject var model: WorkbenchModel
   @ObservedObject var prompts: ImagePromptCoordinator
+  let folders: InspirationFolders
   let inIsland: Bool
   let inspectNote: (ShelfItem) -> Void
+  var openLibraryManagement: (@MainActor () -> Void)? = nil
   @ViewBuilder let status: () -> Status
 
   @State private var category = ShelfGalleryCategory.all
-  @State private var listings = LibraryGalleryListing.Cache()
+  @StateObject private var listings = LibraryGalleryListing.Cache()
   @State private var requiredTag: String?
   @State private var aspectRatios: [String: CGFloat] = [:]
 
@@ -22,56 +24,81 @@ import SwiftUI
   }
 
   var body: some View {
-    let listing = listings.listing(for: .init(
+    let current = LibraryGalleryListing.Input(
       items: model.items, pinnedIDs: [], assignments: [:], presentation: .island(category, requiredTag: requiredTag),
       search: model.shelfQuery, tags: prompts.imageTags, descriptions: prompts.savedImageDescriptions,
-      revision: model.assetRevision))
+      revision: model.assetRevision)
+    let input = listings.inputForDisplay(current, importing: model.pendingImports > 0 && model.selectedFiles.importing)
+    let display = listings.display(for: input)
+    let listing = display.listing
     let request = listing.aspectRequest
 
     VStack(spacing: 12) {
       ShelfGalleryFilterBar(category: $category,
         requiredTag: Binding(get: { listing.activeTag }, set: { requiredTag = $0 }),
-        query: $model.shelfQuery, tags: listing.tagOptions, incomplete: listing.incompleteImages, prompts: prompts)
+        query: $model.shelfQuery, tags: listing.tagOptions, incomplete: listing.incompleteImages,
+        pending: display.showsSearchActivity(for: model.shelfQuery), prompts: prompts)
       GeometryReader { geometry in
         WorkbenchScrollView(surface: .black, inset: 0, reach: inIsland ? 16 : 0) {
           VStack(alignment: .leading, spacing: 12) {
             status()
             if prompts.showsModelInstallation {
-              PromptModelInstallationView(coordinator: prompts)
-            } else if let message = prompts.pinnedDescriptionStatus {
+              PromptModelInstallationView(coordinator: prompts, isBanner: true)
+            } else if prompts.hasUnfinishedImports && !prompts.isBusy {
+              ResumeImageMetadataButton(prompts: prompts)
+            } else if let message = prompts.metadataActivity ?? prompts.pinnedDescriptionStatus {
               HStack(spacing: 8) {
-                Text(message).font(.caption).foregroundStyle(.secondary)
+                Text(message).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 if prompts.isGeneratingMetadata {
-                  Button("取消") { prompts.cancelMetadataGeneration() }.font(.caption)
+                  Button(prompts.isProcessingImports ? "暂停标注" : "停止标注") {
+                    prompts.cancelMetadataGeneration()
+                  }.font(.caption).help("保留已保存的信息")
                 }
               }
             }
-            if listing.visible.isEmpty {
-              emptyState(hasAssets: !listing.counts.isEmpty)
+            let removed = listing.excludedResults
+            if listing.visible.isEmpty && display.pending {
+              ProgressView().controlSize(.small).accessibilityLabel("正在筛选素材")
+                .frame(maxWidth: .infinity).padding(.vertical, 32)
             } else {
-              grid(listing, width: geometry.size.width)
+              if let removed, removed.restoredQuery(for: model.shelfQuery) != nil {
+                LibraryExcludedResults(results: removed, remaining: listing.visible.count, query: $model.shelfQuery)
+              } else if listing.visible.isEmpty {
+                emptyState(activeTag: listing.activeTag, search: listing.query)
+              }
+              if !listing.visible.isEmpty { grid(listing, width: geometry.size.width) }
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }
         .defaultScrollAnchor(.top)
+        .id(listing.scope)
       }
     }
     .onChange(of: listing.tagOptions) { _, _ in requiredTag = listing.activeTag }
+    .task(id: input) { await listings.resolve(input) }
     .task(id: request) {
-      if let loaded = await request.load(from: model.store), !Task.isCancelled { aspectRatios = loaded }
+      let loaded = await request.load(from: model.store, cache: model.galleryAspectCache,
+        prioritizing: listing.visibleIDs) { page in
+        if page.contains(where: { aspectRatios[$0.key] != $0.value }) {
+          aspectRatios.merge(page) { _, new in new }
+        }
+      }
+      if let loaded, !Task.isCancelled, aspectRatios != loaded { aspectRatios = loaded }
     }
   }
 
   private func grid(_ listing: LibraryGalleryListing, width: CGFloat) -> some View {
-    let plan = ShelfGalleryLayout.plan(width: width, aspectRatios: listing.aspects(using: aspectRatios))
+    let grid = listings.grid(for: listing, ratios: aspectRatios, size: .island(width: width))
+    let plan = grid.plan
     return HStack(alignment: .top, spacing: ShelfGalleryLayout.defaultSpacing) {
       ForEach(plan.columns.indices, id: \.self) { column in
         LazyVStack(spacing: ShelfGalleryLayout.defaultSpacing) {
-          ForEach(plan.tiles(in: column, items: listing.visible)) { tile in
-            let asset = Asset(item: tile.item, kind: ShelfGalleryCategory.kind(of: tile.item),
-              file: model.displayURL(for: tile.item))
-            card(asset, width: plan.columnWidth, mediaHeight: tile.mediaHeight)
+          ForEach(grid.columns[column]) { tile in
+            let item = listing.visible[tile.index]
+            let asset = Asset(item: item, kind: ShelfGalleryCategory.kind(of: item),
+              file: model.displayURL(for: item))
+            card(asset, query: listing.query, width: plan.columnWidth, mediaHeight: tile.mediaHeight)
           }
         }
         .frame(width: plan.columnWidth)
@@ -79,21 +106,30 @@ import SwiftUI
     }
   }
 
-  private func card(_ asset: Asset, width: CGFloat, mediaHeight: CGFloat) -> some View {
+  private func card(_ asset: Asset, query: ShelfGalleryQuery, width: CGFloat, mediaHeight: CGFloat) -> some View {
     let item = asset.item
     let pinned = model.isPinned(item.id)
     let issue = LibraryMediaIssue.check(asset.file, kind: asset.kind)
     let showsCaptionOnHover = asset.kind == .images || asset.kind == .videos
+    let caption = ShelfSearchCaption(query: query, kind: asset.kind, title: item.title,
+      textWidth: width - (asset.kind == .images ? 72 : 46), mediaHeight: mediaHeight,
+      baseline: showsCaptionOnHover ? ShelfCaptionLayout.islandHeight : ShelfGalleryLayout.defaultChromeHeight,
+      available: issue == nil)
 
     let preview = media(asset, height: mediaHeight, issue: issue)
       .frame(width: width, height: mediaHeight)
       .clipped()
     return preview.shelfCardCaption(onHoverOnly: showsCaptionOnHover,
-      height: showsCaptionOnHover ? 30 : ShelfGalleryLayout.defaultChromeHeight,
-      imageHeight: asset.kind == .images ? mediaHeight : nil) {
+      height: caption.height, imageHeight: asset.kind == .images ? mediaHeight : nil) { revealed in
       HStack(spacing: 6) {
-        WorkbenchFittingText(item.title).font(.caption.weight(.medium))
-          .frame(maxWidth: .infinity, alignment: .leading)
+        if asset.kind == .notes {
+          ShelfNoteFooter(item: item).font(.caption.weight(.medium))
+        } else {
+          caption.label(item, revealed: revealed, tags: prompts.imageTags[item.id] ?? [],
+            description: prompts.savedImageDescriptions[item.id])
+            .font(.caption.weight(.medium))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
         if asset.kind == .images && (asset.file != nil || pinned) {
           let reason = model.pinActionUnavailableReason(for: item.id, imageIssue: issue?.help)
           Button {
@@ -144,7 +180,7 @@ import SwiftUI
       }
     }
     if let file = asset.file, issue != .unreadable {
-      preview.onDrag { ShelfDragProvider.make(item: asset.item, file: file, pipeline: model.onlineImages) }
+      preview.onDrag { folders.dragProvider(for: asset.item, file: file) }
     } else {
       preview
     }
@@ -167,16 +203,11 @@ import SwiftUI
           GalleryThumbnail(file: asset.file, revision: model.assetRevision)
             .accessibilityHidden(true)
         } else if asset.kind == .videos {
-          LibraryVideoPoster(file: asset.file, revision: model.assetRevision, cropsToFill: true)
-        } else if asset.kind == .notes {
-          VStack(alignment: .leading, spacing: 6) {
-            WorkbenchGlyph(.text, size: 15)
-            Text(asset.item.text ?? asset.item.title)
-              .font(.caption).lineLimit(2)
+          LibraryVideoPoster(file: asset.file, revision: model.assetRevision) { ratio in
+            listings.recordVideoAspect(ratio, filename: asset.item.filename)
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(10)
-          .foregroundStyle(.secondary)
+        } else if asset.kind == .notes {
+          ShelfNotePreview(item: asset.item)
         } else {
           WorkbenchGlyph(.document, size: 22)
             .foregroundStyle(.secondary)
@@ -230,9 +261,8 @@ import SwiftUI
           Button("生成描述和标签") { prompts.describeGalleryImages([item.id]) }
             .disabled(issue != nil || prompts.isBusy || !prompts.mayEditTags)
         }
-        if asset.kind == .images {
-          Button("图片描述…") { model.withLocalOriginal(item) { prompts.present($0) } }.disabled(issue != nil)
-        }
+        Button(asset.kind == .videos ? "视频描述…" : "图片描述…") { prompts.present(item) }
+          .disabled(issue != nil || prompts.showing)
         Divider()
       }
     }
@@ -255,15 +285,26 @@ import SwiftUI
       .disabled(!model.mayWrite || (item.filename != nil && asset.file == nil))
   }
 
-  private func emptyState(hasAssets: Bool) -> some View {
-    VStack(spacing: 9) {
-      WorkbenchGlyph(hasAssets ? .search : .library, size: 23)
-        .accessibilityHidden(true)
-      Text(hasAssets ? "未找到素材" : "灵感库为空").font(.subheadline)
+  @ViewBuilder private func emptyState(activeTag: String?, search: ShelfGalleryQuery) -> some View {
+    let searching = !model.shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if search.needsSubject && activeTag == nil {
+      LibraryEmptyState(title: "请补充想找的内容", symbol: "magnifyingglass", detail: "例如「海报，不要人像」",
+        action: .init("清除搜索") { model.shelfQuery = "" })
+    } else if searching && (activeTag != nil || category != .all) {
+      LibraryEmptyState(title: "当前范围内没有匹配的素材", symbol: "magnifyingglass",
+        action: .init("在全部素材中搜索") { category = .all; requiredTag = nil })
+    } else if searching {
+      LibraryEmptyState(title: "未找到匹配的素材", symbol: "magnifyingglass",
+        action: .init("清除搜索") { model.shelfQuery = "" })
+    } else if activeTag != nil {
+      LibraryEmptyState(title: "暂无匹配的素材", symbol: "tag",
+        action: .init("清除标签筛选") { requiredTag = nil })
+    } else if category == .all {
+      LibraryEmptyState.emptyLibrary(model: model, inWindow: false, manage: openLibraryManagement)
+    } else {
+      LibraryEmptyState(title: "暂无" + category.title, symbol: category.librarySymbol,
+        action: .init("查看全部素材") { category = .all })
     }
-    .foregroundStyle(.secondary)
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, 32)
   }
 }
 
@@ -273,6 +314,7 @@ import SwiftUI
   @Binding var query: String
   let tags: [String]
   let incomplete: [UUID]
+  let pending: Bool
   @ObservedObject var prompts: ImagePromptCoordinator
   @FocusState private var searchFocused: Bool
 
@@ -363,29 +405,7 @@ import SwiftUI
   }
 
   private var searchField: some View {
-    HStack(spacing: 8) {
-      WorkbenchGlyph(.search)
-        .foregroundStyle(LibraryStyle.muted).accessibilityHidden(true)
-      TextField("搜索灵感", text: $query)
-        .textFieldStyle(.plain)
-        .accessibilityLabel("搜索灵感")
-        .accessibilityHint(category.canFilterTags ? "可按名称、标签或素材描述搜索" : "")
-        .focused($searchFocused)
-        .onChange(of: searchFocused) { _, focused in
-          if focused, !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-        }
-      if !query.isEmpty {
-        Button {
-          query = ""
-        } label: {
-          WorkbenchGlyph(.closeCircle).foregroundStyle(LibraryStyle.muted)
-        }
-        .buttonStyle(.plain).help("清除搜索").accessibilityLabel("清除搜索")
-      }
-    }
-    .font(.subheadline)
-    .padding(.horizontal, 10)
-    .frame(height: 28)
-    .libraryField(focused: searchFocused, fill: .white.opacity(0.055))
+    WorkbenchSearchField(query: $query, focused: $searchFocused, location: .island, pending: pending,
+      searchesTags: category.canFilterTags)
   }
 }

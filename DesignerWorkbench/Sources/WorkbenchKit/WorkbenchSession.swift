@@ -7,6 +7,8 @@ import IslandCore
   public let terminal = EmbeddedTerminalSession()
   public let imagePrompts: ImagePromptCoordinator
   public var onRequestLibrarySwitch: ((URL) -> Void)?
+  public enum GuideDestination { case overview, importHelp }
+  public var onRequestGuide: (@MainActor (GuideDestination) -> Void)?
   lazy var libraryManagement = LibraryManagement(model: model, prompts: imagePrompts, folders: inspirationFolders,
     terminal: terminal) { [weak self] root in
     self?.onRequestLibrarySwitch?(root)
@@ -19,7 +21,21 @@ import IslandCore
     model.mayWrite && model.store != nil && inspirationFolders.readable
       && model.clipboardLibrary != nil
   }
-  public func openLibraryManagement() {
+  public func isUsingLibrary(_ root: URL) -> Bool {
+    // A remembered volume can reappear while the fallback session stays open.
+    model.root.standardizedFileURL.path == root.standardizedFileURL.path
+  }
+  public func rememberPreviousLibrary(_ previous: WorkbenchSession) {
+    // Remember one path until the next switch, without retaining the session
+    // or writing a recent-items list to disk. A fresh default library may
+    // not have an index to reopen until the user saves their first item.
+    let root = previous.model.root
+    guard !isUsingLibrary(root),
+      (try? LocalStateIO.regularFileSize(root.appendingPathComponent("Shelf/shelf.json"))) != nil else { return }
+    libraryManagement.previousLibrary = root
+  }
+  public func openLibraryManagement(reconnectPrevious: Bool = false) {
+    if reconnectPrevious { libraryManagement.offerReconnection() }
     openInspirationLibrary()
     libraryManagement.showing = true
   }
@@ -59,8 +75,8 @@ import IslandCore
   private var inspirationLibrary: InspirationLibraryWindow?
   private var chromeCapture: ChromeCaptureImport?
 
-  public init(root: URL) {
-    let obtainedLease = try? DirectoryLease(root: root)
+  public init(root: URL, createIfMissing: Bool = true) {
+    let obtainedLease = try? DirectoryLease(root: root, createIfMissing: createIfMissing)
     lease = obtainedLease
     model = WorkbenchModel(
       root: root, storageWritable: obtainedLease != nil,
@@ -227,21 +243,37 @@ import IslandCore
     return NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
   }
   public func importFiles(_ urls: [URL]) { for url in urls { model.importFile(url) } }
-  public static func validateSelectedLibrary(bundle: Bundle = .main) throws {
-    if ProcessInfo.processInfo.environment["DESIGNER_ISLAND_DATA_ROOT"] == nil,
-      bundle.object(forInfoDictionaryKey: "DesignerIslandDataRoot") == nil {
-      _ = try LibraryLocation.selected()
+
+  private static var defaultRoot: URL {
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DesignerIsland")
+  }
+
+  // Resolve once per decision. On removable volumes, checking the saved
+  // location and then reading it again can select two different libraries.
+  static func configuredLibrary(bundle: Bundle = .main, configuration: URL = LibraryLocation.configuration)
+    throws -> (root: URL, createIfMissing: Bool) {
+    if let path = ProcessInfo.processInfo.environment["DESIGNER_ISLAND_DATA_ROOT"]
+      ?? bundle.object(forInfoDictionaryKey: "DesignerIslandDataRoot") as? String {
+      return (URL(fileURLWithPath: path), true)
+    }
+    if let selected = try LibraryLocation.selected(in: configuration) { return (selected, false) }
+    return (defaultRoot, true)
+  }
+
+  public static func initialLibrary(bundle: Bundle = .main, configuration: URL = LibraryLocation.configuration)
+    -> (root: URL, createIfMissing: Bool, reconnectPrevious: Bool) {
+    do {
+      let library = try configuredLibrary(bundle: bundle, configuration: configuration)
+      return (library.root, library.createIfMissing, false)
+    } catch {
+      return (defaultRoot, true, true)
     }
   }
+
+  public static func validateSelectedLibrary(bundle: Bundle = .main) throws {
+    _ = try configuredLibrary(bundle: bundle)
+  }
   public static func dataRoot(bundle: Bundle = .main) -> URL {
-    ProcessInfo.processInfo.environment["DESIGNER_ISLAND_DATA_ROOT"].map {
-      URL(fileURLWithPath: $0)
-    }
-      ?? (bundle.object(forInfoDictionaryKey: "DesignerIslandDataRoot") as? String).map {
-        URL(fileURLWithPath: $0)
-      }
-      ?? (try? LibraryLocation.selected())
-      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-        "Library/Application Support/DesignerIsland")
+    initialLibrary(bundle: bundle).root
   }
 }

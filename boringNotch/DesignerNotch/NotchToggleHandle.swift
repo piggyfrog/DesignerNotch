@@ -39,21 +39,19 @@ import WorkbenchKit
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func isAccessibilityElement() -> Bool { true }
   override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-    guard sender.draggingSource == nil, NativeWorkbenchDrop.canRead(sender.draggingPasteboard),
-      workbenchSession != nil else { return [] }
+    guard NativeWorkbenchDrop.canReceiveAtNotch(sender, session: workbenchSession) else { return [] }
     dropEntered?()
     return .copy
   }
   override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-    sender.draggingSource == nil && NativeWorkbenchDrop.canRead(sender.draggingPasteboard) ? .copy : []
+    NativeWorkbenchDrop.canReceiveAtNotch(sender, session: workbenchSession) ? .copy : []
   }
   override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
     draggingUpdated(sender) == .copy
   }
   override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-    guard sender.draggingSource == nil, let workbenchSession else { return false }
-    return NativeWorkbenchDrop.accept(sender.draggingPasteboard, session: workbenchSession,
-      pinImages: true, chromeNotchTarget: true)
+    guard let workbenchSession else { return false }
+    return NativeWorkbenchDrop.acceptAtNotch(sender, session: workbenchSession)
   }
   override func updateTrackingAreas() {
     if let tracking { removeTrackingArea(tracking) }

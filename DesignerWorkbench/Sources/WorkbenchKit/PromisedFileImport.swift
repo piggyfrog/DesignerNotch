@@ -162,13 +162,35 @@ import UniformTypeIdentifiers
 
   // Chrome uses this flavor instead of public.html when it also exposes image bytes.
   private static let chromiumImageHTML = NSPasteboard.PasteboardType("org.chromium.image-html")
-  static let imageTypes: [NSPasteboard.PasteboardType] = imageFileTypes + [.URL, .html, chromiumImageHTML]
+  private static let libraryType = NSPasteboard.PasteboardType(InspirationFolders.dragType)
+  static let imageTypes: [NSPasteboard.PasteboardType] = imageFileTypes + [.URL, .html, chromiumImageHTML, libraryType]
   public static var types: [NSPasteboard.PasteboardType] { imageTypes + [.string] }
+
+  fileprivate static func isLibraryDrag(_ board: NSPasteboard) -> Bool {
+    board.availableType(from: [libraryType]) != nil
+  }
+
+  public static func canReceiveAtNotch(_ sender: any NSDraggingInfo, session: WorkbenchSession?) -> Bool {
+    guard let session else { return false }
+    if isLibraryDrag(sender.draggingPasteboard) {
+      return canReceiveImage(sender, model: session.model)
+    }
+    return sender.draggingSource == nil && session.model.mayWrite && canRead(sender.draggingPasteboard)
+  }
+
+  public static func acceptAtNotch(_ sender: any NSDraggingInfo, session: WorkbenchSession) -> Bool {
+    if isLibraryDrag(sender.draggingPasteboard) { return pinImage(sender, model: session.model) }
+    guard canReceiveAtNotch(sender, session: session) else { return false }
+    return accept(sender.draggingPasteboard, session: session, pinImages: true, chromeNotchTarget: true)
+  }
 
   static func canReceiveImage(_ sender: any NSDraggingInfo, model: WorkbenchModel?) -> Bool {
     let board = sender.draggingPasteboard
-    guard board.availableType(from: [.init(PinnedImageDrag.typeIdentifier)]) == nil, model?.mayWrite == true
-    else { return false }
+    guard board.availableType(from: [.init(PinnedImageDrag.typeIdentifier)]) == nil else { return false }
+    if isLibraryDrag(board) {
+      return sender.draggingSource != nil && model?.libraryDragSource?.canPinDrag == true
+    }
+    guard model?.mayWrite == true else { return false }
     if PromisedFileImport.canRead(board)
       || board.availableType(from: imageFileTypes + [.html, chromiumImageHTML]) != nil {
       return true
@@ -179,12 +201,17 @@ import UniformTypeIdentifiers
 
   static func pinImage(_ sender: any NSDraggingInfo, model: WorkbenchModel?) -> Bool {
     guard let model, canReceiveImage(sender, model: model) else { return false }
+    if isLibraryDrag(sender.draggingPasteboard) {
+      guard let items = sender.draggingPasteboard.pasteboardItems, items.count == 1,
+        let ticket = items.first?.data(forType: libraryType) else { return false }
+      return model.libraryDragSource?.pinDrag(ticket) == true
+    }
     return accept(sender.draggingPasteboard, model: model, pinImages: true,
       imagesOnly: true, chromeNotchTarget: true)
   }
 
   public static func canRead(_ board: NSPasteboard) -> Bool {
-    guard board.availableType(from: [.init(PinnedImageDrag.typeIdentifier)]) == nil else { return false }
+    guard board.availableType(from: [.init(PinnedImageDrag.typeIdentifier), libraryType]) == nil else { return false }
     return PromisedFileImport.canRead(board)
       || board.availableType(from: types) != nil
   }
@@ -211,6 +238,7 @@ import UniformTypeIdentifiers
     _ board: NSPasteboard, model: WorkbenchModel, pinImages: Bool, imagesOnly: Bool = false,
     chromeNotchTarget: Bool = false
   ) -> Bool {
+    guard !isLibraryDrag(board) else { return false }
     WorkbenchInteractionLog.record("external-drop native pin=\(pinImages) strip=\(imagesOnly)")
     if chromeNotchTarget, canRead(board), let token = chromeNotchToken(board) {
       guard model.mayWrite else { return false }
@@ -225,7 +253,29 @@ import UniformTypeIdentifiers
     if PromisedFileImport.canRead(board) {
       return PromisedFileImport.accept(board, model: model, pinImages: pinImages, imagesOnly: imagesOnly)
     }
-    guard canRead(board), let items = board.pasteboardItems, items.count <= 24 else { return false }
+    guard canRead(board), let items = board.pasteboardItems, !items.isEmpty else { return false }
+    guard items.count <= WorkbenchModel.importBatchLimit else {
+      model.error = model.importLimitReason(count: items.count)
+      return false
+    }
+    // A Finder file URL is stable beyond this callback. A browser pasteboard
+    // may include temporary files, HTML or promised data. Leave it intact.
+    if items.allSatisfy({ $0.types.contains(.fileURL) && $0.availableType(from: [.html, chromiumImageHTML]) == nil }) {
+      guard model.mayWrite, model.store != nil else { model.error = "灵感库不可写。"; return false }
+      if let reason = model.importLimitReason(count: items.count) { model.error = reason; return false }
+      let urls = items.compactMap { item -> URL? in
+        guard let data = item.data(forType: .fileURL),
+          let url = WorkbenchDropReceiver.decodedURL(data as NSData), url.isFileURL,
+          url.host?.isEmpty != false || url.host == "localhost",
+          !imagesOnly || ThumbnailLoader.supportedExtensions.contains(url.pathExtension.lowercased())
+        else { return nil }
+        return url
+      }
+      if urls.count == items.count {
+        model.selectedFiles.enqueue(urls, model: model, revealShelf: pinImages, source: .drop(pinImages: pinImages))
+        return true
+      }
+    }
     let hasImageFile = items.contains { $0.availableType(from: imageFileTypes) != nil }
     var providers: [NSItemProvider] = []
     for item in items {
@@ -253,47 +303,60 @@ import UniformTypeIdentifiers
   }
 }
 
-/// Prefer AppKit file promises; preserve SwiftUI's handling for ordinary data/file/URL drops.
+/// Receive the original pasteboard here. A second SwiftUI image target inside
+/// this view would turn Finder URLs into temporary image copies and lose names,
+/// ordering, video files and browser metadata before the importer sees them.
 @MainActor public final class PromiseAwareHostingView<Content: View>: NSHostingView<Content> {
   public weak var workbenchSession: WorkbenchSession?
   public var didAcceptPromise: (() -> Void)?
   public var didEnterExternalDrag: (() -> Void)?
   public var pinsDroppedImages = false
   public var acceptsChromeNotchDrag = false
+
   public override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     registerForDraggedTypes(Array(Set(registeredDraggedTypes + NativeWorkbenchDrop.types)))
+    if window == nil { highlightLibrary(false) }
   }
-  private func canReceivePromise(_ sender: any NSDraggingInfo) -> Bool {
-    // Internal SwiftUI pin drags must reach their reorder target, not become a new import.
-    sender.draggingSource == nil && NativeWorkbenchDrop.canRead(sender.draggingPasteboard)
+
+  private func highlightLibrary(_ active: Bool) {
+    guard !pinsDroppedImages, let model = workbenchSession?.model, model.libraryDropTargeted != active else { return }
+    model.libraryDropTargeted = active
   }
+
+  private func allowsDrop(_ sender: any NSDraggingInfo) -> Bool {
+    if pinsDroppedImages { return NativeWorkbenchDrop.canReceiveAtNotch(sender, session: workbenchSession) }
+    // The window itself must never re-import a library item. Individual folder
+    // rows and pin tiles register their own more specific destinations.
+    return sender.draggingSource == nil && workbenchSession?.model.mayWrite == true
+      && NativeWorkbenchDrop.canRead(sender.draggingPasteboard)
+  }
+
   public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-    if canReceivePromise(sender) {
-      if workbenchSession?.model.mayWrite == true { didEnterExternalDrag?() }
-      return workbenchSession?.model.mayWrite == true ? .copy : []
-    }
-    return super.draggingEntered(sender)
+    let accepted = allowsDrop(sender)
+    highlightLibrary(accepted)
+    if accepted { didEnterExternalDrag?() }
+    return accepted ? .copy : []
   }
   public override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-    if canReceivePromise(sender) {
-      return workbenchSession?.model.mayWrite == true ? .copy : []
-    }
-    return super.draggingUpdated(sender)
+    let accepted = allowsDrop(sender)
+    highlightLibrary(accepted)
+    return accepted ? .copy : []
   }
+  public override func draggingExited(_ sender: (any NSDraggingInfo)?) { highlightLibrary(false) }
+  public override func draggingEnded(_ sender: any NSDraggingInfo) { highlightLibrary(false) }
   public override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-    if canReceivePromise(sender) {
-      return workbenchSession?.model.mayWrite == true
-    }
-    return super.prepareForDragOperation(sender)
+    let accepted = allowsDrop(sender)
+    if !accepted { highlightLibrary(false) }
+    return accepted
   }
   public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-    guard canReceivePromise(sender), let session = workbenchSession
-    else {
-      return super.performDragOperation(sender)
-    }
-    let accepted = NativeWorkbenchDrop.accept(sender.draggingPasteboard, session: session,
-      pinImages: pinsDroppedImages, chromeNotchTarget: acceptsChromeNotchDrag)
+    highlightLibrary(false)
+    guard let session = workbenchSession, allowsDrop(sender) else { return false }
+    let accepted = NativeWorkbenchDrop.isLibraryDrag(sender.draggingPasteboard)
+      ? NativeWorkbenchDrop.pinImage(sender, model: session.model)
+      : NativeWorkbenchDrop.accept(sender.draggingPasteboard, session: session,
+        pinImages: pinsDroppedImages, chromeNotchTarget: acceptsChromeNotchDrag)
     if accepted || session.model.error != nil { didAcceptPromise?() }
     return accepted
   }

@@ -13,7 +13,7 @@ extension WorkbenchModel {
       }
   }
   func refreshPins() {
-    let archived = Set(store?.deletedItems.map(\.id) ?? [])
+    let archived = Set(store?.deletionListing.map(\.id) ?? [])
     if mayWrite, let pinsStore {
       for pin in pinsStore.items where archived.contains(pin.id) {
         try? pinsStore.remove(pin.id)

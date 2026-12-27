@@ -127,6 +127,10 @@ struct GalleryThumbnail: View {
     func canSatisfy(_ next: Self) -> Bool {
       source.version != nil && source == next.source && pixels >= next.pixels
     }
+
+    func canDisplay(whileLoading next: Self) -> Bool {
+      source.sameFile(as: next.source)
+    }
   }
 
   private struct Loaded {
@@ -141,7 +145,7 @@ struct GalleryThumbnail: View {
         .first { CGFloat($0) >= longest } ?? 1600
       let request = Request(source: ThumbnailRequest(file: file, revision: revision), pixels: pixels)
       ZStack {
-        if let loaded, loaded.request.source == request.source {
+        if let loaded, loaded.request.canDisplay(whileLoading: request) {
           Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
             .background { ThumbnailTransparencyBackground(image: loaded.image) }
         } else if failed == request || request.source.version == nil {

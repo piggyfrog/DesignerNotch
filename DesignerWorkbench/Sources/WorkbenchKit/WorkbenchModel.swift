@@ -1,14 +1,17 @@
 import AppKit
 import CoreGraphics
+import CoreMedia
 import ImageIO
 import IslandCore
 import UniformTypeIdentifiers
 
 @MainActor final class WorkbenchModel: ObservableObject {
+  let galleryAspectCache = GalleryAspectCache()
+  weak var libraryDragSource: InspirationFolders?
+  @Published var libraryDropTargeted = false
   @Published var items: [ShelfItem] = []
   @Published var deletedItems: [ShelfDeletedItem] = []
   @Published var libraryOperationActive = false
-  var deletedBytes: Int { store?.deletedBytes ?? 0 }
   @Published var pinnedImages: [PinnedImage] = []
   @Published var clipboardItems: [ShelfItem] = []
   @Published var clipboardIntents: [ClipboardPinIntent] = []
@@ -29,6 +32,7 @@ import UniformTypeIdentifiers
   @Published var error: String?
   @Published private(set) var assetRevision: UInt64 = 0
   @Published private(set) var pinRequestRevision: UInt64 = 0
+  private(set) var requestedPinID: UUID?
   @Published var capturing = false
   @Published var presentingDialog = false
   @Published var confirmingClear = false
@@ -152,6 +156,7 @@ import UniformTypeIdentifiers
     }
   }
   @Published private(set) var pendingImports = 0
+  let selectedFiles = SelectedFileImports()
   private var importGeneration = UUID()
   private(set) var importCancellation = ImportCancellation()
   private var promisedBatches: [UUID: PromisedFileBatch] = [:]
@@ -227,7 +232,7 @@ import UniformTypeIdentifiers
       imageStorageMode = (try? JSONDecoder().decode(ImageStorageMode.self, from: data)) ?? .local
     }
     items = store?.items ?? []
-    deletedItems = store?.deletedItems ?? []
+    deletedItems = store?.deletionListing ?? []
     do {
       guard rootIsSafe else { throw CocoaError(.fileReadNoPermission) }
       pinsStore = try PinnedImageStore(
@@ -295,9 +300,14 @@ import UniformTypeIdentifiers
       return false
     }
     defer {
-      items = store?.items ?? []
-      deletedItems = store?.deletedItems ?? []
-      if let previewingImage, !(items + clipboardItems).contains(previewingImage) {
+      // Pin changes have their own publisher. Avoid refreshing every library
+      // observer (including reference windows) if its records did not change.
+      let live = store?.items ?? []
+      let deleted = store?.deletionListing ?? []
+      if live != items { items = live }
+      if deleted != deletedItems { deletedItems = deleted }
+      if let previewingImage, store?.item(withID: previewingImage.id) != previewingImage,
+        !clipboardItems.contains(previewingImage) {
         self.previewingImage = nil
       }
       if let imageSaveReceipt, store?.item(withID: imageSaveReceipt.itemID) == nil {
@@ -348,15 +358,50 @@ import UniformTypeIdentifiers
     }
     return result
   }
+  func sourceVideo(for frame: ShelfItem.VideoFrame) -> ShelfItem? {
+    guard let source = store?.item(withID: frame.videoID), frame.belongs(to: source),
+      ShelfGalleryCategory.kind(of: source) == .videos, let file = url(for: source),
+      LibraryMediaIssue.check(file, kind: .videos) == nil else { return nil }
+    return source
+  }
+
+  func saveVideoFrame(
+    _ frame: LibraryVideo.CapturedFrame, from video: ShelfItem, version: ThumbnailFileVersion
+  ) async throws -> ShelfImportResult {
+    let shelf = try requireStore()
+    guard mayWrite else { throw CocoaError(.fileWriteNoPermission) }
+    guard let source = shelf.fileURL(for: video), version.matches(source) else { throw ShelfError.staleItem }
+    let folder = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let output = folder.appendingPathComponent("Frame.png")
+    try Task.checkCancellation()
+    try await Task.detached(priority: .userInitiated) { try frame.png.write(to: output, options: .atomic) }.value
+    let result = try await shelf.importVideoFrame(from: output, video: video,
+      timeValue: frame.time.value, timescale: frame.time.timescale, usesMilliseconds: frame.precision == .milliseconds,
+      title: frame.fileName(for: video.title)) {
+        self.mayWrite && self.store === shelf && version.matches(source)
+      }
+    if items != shelf.items { items = shelf.items }
+    if shelfNotice != nil { shelfNotice = nil }
+    imageSaveReceipt = ImageSaveReceipt(result: result, origin: .file)
+    return result
+  }
+
   @discardableResult func importDroppedFile(
     _ url: URL, title: String? = nil, pinImage: Bool, sourceURL: URL? = nil, originalImageURL: URL? = nil
   ) -> Bool {
     guard let result = saveImportedFile(url, title: title, origin: .drop, sourceURL: sourceURL, originalImageURL: originalImageURL)
     else { return false }
-    if pinImage, canPin(result.item), !pin(result.item) {
+    if pinImage { pinDroppedImage(result.item) }
+    return true
+  }
+  func pinDroppedImage(_ item: ShelfItem, preview: PinDragThumbnail? = nil) {
+    guard canPin(item) else { return }
+    if isPinned(item.id) {
+      requestPinStrip(showing: item.id)
+    } else if !pin(item, preview: preview) {
       shelfNotice = "图片已保存，固定失败。"
     }
-    return true
   }
 
   func commitFormatConversion(
@@ -387,7 +432,10 @@ import UniformTypeIdentifiers
   }
 
   func refreshImageViews() { assetRevision &+= 1 }
-  func requestPinStrip() { pinRequestRevision &+= 1 }
+  func requestPinStrip(showing id: UUID? = nil) {
+    requestedPinID = id ?? pinnedImages.last?.id
+    pinRequestRevision &+= 1
+  }
   func canPin(_ item: ShelfItem) -> Bool {
     guard let file = url(for: item) else { return false }
     return ThumbnailLoader.supportedExtensions.contains(file.pathExtension.lowercased())
@@ -433,7 +481,7 @@ import UniformTypeIdentifiers
     }
     if result {
       onlineCandidates[item.id] = nil
-      if !wasPinned { pinRequestRevision &+= 1 }
+      if !wasPinned { requestPinStrip(showing: item.id) }
       reportPinChange(item.id, message: "已固定到图钉栏。")
     }
     return result
@@ -624,7 +672,18 @@ import UniformTypeIdentifiers
     if saved { importRecoveryNotice = "素材已另存。" }
     return saved
   }
-  func chooseFiles() {
+  // The gallery hides legacy web links, but each record still uses a slot in
+  // the shelf index. Only the store can decide if an import needs a new one.
+  var remainingLibraryItems: Int? {
+    guard let store else { return nil }
+    return max(0, ShelfLimits.library.maxItems - store.items.count)
+  }
+  var fileImportCapacityHint: String? {
+    guard let remaining = remainingLibraryItems, remaining <= Self.importBatchLimit else { return nil }
+    if remaining == 0 { return "当前资料库已满。仍可识别库中已有的图片和视频。" }
+    return "当前资料库还可新增 \(remaining) 项。复用已有素材不占名额。"
+  }
+  func chooseFiles(revealShelf: Bool = true) {
     presentingDialog = true
     defer { presentingDialog = false }
     NSApp.activate(ignoringOtherApps: true)
@@ -633,7 +692,10 @@ import UniformTypeIdentifiers
     panel.allowsMultipleSelection = true
     panel.canChooseDirectories = false
     panel.prompt = "保存到灵感库"
-    if panel.runModal() == .OK { for url in panel.urls { importFile(url) } }
+    if let hint = fileImportCapacityHint { panel.message = hint }
+    if panel.runModal() == .OK {
+      selectedFiles.enqueue(panel.urls, model: self, revealShelf: revealShelf)
+    }
   }
   private func requireStore() throws -> ShelfStore {
     guard let store else { throw CocoaError(.fileReadCorruptFile) }
@@ -723,7 +785,9 @@ import UniformTypeIdentifiers
   static let importQueueLimit = 48
   func importLimitReason(count: Int) -> String? {
     guard count > 0 else { return "请选择要导入的素材" }
-    guard count <= Self.importBatchLimit else { return "每次最多拖入 \(Self.importBatchLimit) 项，请分批导入" }
+    guard count <= Self.importBatchLimit else {
+      return "每次最多拖入 \(Self.importBatchLimit) 项。请分批拖入，或在灵感库点「导入素材…」选择更多文件。"
+    }
     let remaining = Self.importQueueLimit - pendingImports
     guard remaining > 0 else { return "导入队列已满，请稍后重试" }
     return count > remaining ? "当前还可导入 \(remaining) 项，请分批导入或稍后重试" : nil
@@ -748,6 +812,7 @@ import UniformTypeIdentifiers
   func trackPromise(_ batch: PromisedFileBatch) { promisedBatches[batch.id] = batch }
   func untrackPromise(_ id: UUID) { promisedBatches.removeValue(forKey: id) }
   func cancelPendingImports() {
+    selectedFiles.stop()
     for task in webImageImports.values { task.cancel() }
     for task in webVideoImports.values { task.cancel() }
     webImageImports.removeAll()
@@ -789,8 +854,30 @@ import UniformTypeIdentifiers
     guard !titles.isEmpty else { return }
     let shelf = try requireStore()
     try shelf.applyImageContentTitles(titles, replacingExisting: replacingExisting)
+    publishNames(from: shelf, includesImages: true)
+  }
+
+  @discardableResult func renameMedia(_ item: ShelfItem, to draft: String) throws -> ShelfItem {
+    guard mayWrite else { throw CocoaError(.fileWriteNoPermission) }
+    let shelf = try requireStore()
+    let kind = ShelfGalleryCategory.kind(of: item)
+    guard kind.supportsTags else { throw ShelfError.staleItem }
+    let renamed = try shelf.renameMedia(item, to: draft)
+    publishNames(from: shelf, includesImages: kind == .images)
+    return renamed
+  }
+
+  func applyPendingContentTitles(images: [UUID: String], videos: [UUID: String]) throws {
+    guard !images.isEmpty || !videos.isEmpty else { return }
+    let shelf = try requireStore()
+    try shelf.applyPendingContentTitles(images: images, videos: videos)
+    publishNames(from: shelf, includesImages: !images.isEmpty)
+  }
+
+  private func publishNames(from shelf: ShelfStore, includesImages: Bool) {
     guard items != shelf.items else { return }
     items = shelf.items
+    guard includesImages else { return }
     if let previewingImage, let current = currentShelfItem(previewingImage), current != previewingImage {
       self.previewingImage = current
     }
@@ -800,6 +887,11 @@ import UniformTypeIdentifiers
     let shelf = try requireStore()
     try shelf.applyVideoContentTitle(title, to: item)
     if items != shelf.items { items = shelf.items }
+  }
+  func restoreContentTitle(_ previous: ShelfItem, replacing expected: ShelfItem) throws {
+    let shelf = try requireStore()
+    try shelf.restoreContentTitle(previous, replacing: expected)
+    publishNames(from: shelf, includesImages: ShelfGalleryCategory.kind(of: previous) == .images)
   }
   func exportUnavailableReason(for item: ShelfItem) -> String? {
     guard mayWrite else { return libraryOperationActive ? "资料库操作进行中" : "资料库不可写" }

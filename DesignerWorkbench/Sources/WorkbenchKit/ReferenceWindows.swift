@@ -491,8 +491,8 @@ enum ReferenceOverlayState: Equatable {
   }
 }
 
-@MainActor enum ReferenceResizeCursor {
-  static func cursor(for edges: ReferenceResizeEdges) -> NSCursor {
+@MainActor public enum ReferenceResizeCursor {
+  public static func cursor(for edges: ReferenceResizeEdges) -> NSCursor {
     if #available(macOS 15, *), let position = position(for: edges) {
       return .frameResize(position: position, directions: .all)
     }

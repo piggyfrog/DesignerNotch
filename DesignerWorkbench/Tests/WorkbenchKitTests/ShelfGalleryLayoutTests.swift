@@ -5,6 +5,96 @@ import XCTest
 @testable import WorkbenchKit
 
 final class ShelfGalleryLayoutTests: XCTestCase {
+  @MainActor func testWideVideoKeepsDurationClearOfCaptionWithoutChangingPanoramicPhotos() {
+    let movie = ShelfItem(title: "宽银幕", filename: "wide.mov")
+    let photo = ShelfItem(title: "全景", filename: "wide.png")
+    let cache = LibraryGalleryListing.Cache()
+    let listing = cache.listing(for: .init(items: [movie, photo], pinnedIDs: [], assignments: [:],
+      presentation: .island(.all, requiredTag: nil), search: "", tags: [:], descriptions: [:], revision: 0))
+    cache.recordVideoAspect(3.8, filename: movie.filename)
+    let layouts: [(LibraryGalleryListing.Grid.Size, CGFloat)] = [
+      (.island(width: 314), 30), (.window(viewport: 386, preferred: 110), 32)
+    ]
+    for (size, caption) in layouts {
+      let grid = cache.grid(for: listing, ratios: ["wide.png": 3.8], size: size)
+      let video = grid.plan.placements[0]
+      let panorama = grid.plan.placements[1]
+      let room = ShelfCaptionLayout(height: caption)
+      XCTAssertGreaterThanOrEqual(video.mediaHeight, room.height + room.fade + 26)
+      XCTAssertEqual(panorama.mediaHeight, grid.plan.columnWidth / 2.75, accuracy: 0.01)
+      XCTAssertEqual(VideoPosterBadgeLayout(size: video.frame.size, captionInset: room.height + room.fade), .inline)
+    }
+  }
+
+  @MainActor func testPosterRatiosOnlyReflowCurrentMoviesAndAreDroppedOnRemoval() {
+    let movie = ShelfItem(title: "竖拍", filename: "portrait.mov")
+    let photo = ShelfItem(title: "人像", filename: "portrait.png")
+    let cache = LibraryGalleryListing.Cache()
+    func layout(_ items: [ShelfItem]) -> LibraryGalleryListing.Grid {
+      let listing = cache.listing(for: .init(items: items, pinnedIDs: [], assignments: [:],
+        presentation: .island(.all, requiredTag: nil), search: "", tags: [:], descriptions: [:], revision: 0))
+      return cache.grid(for: listing, ratios: [:], size: .island(width: 480))
+    }
+    let rows = [movie, photo]
+    let initial = layout(rows)
+    cache.recordVideoAspect(.nan, filename: movie.filename)
+    cache.recordVideoAspect(-1, filename: movie.filename)
+    cache.recordVideoAspect(0.5, filename: photo.filename)
+    XCTAssertTrue(layout(rows) === initial)
+    cache.recordVideoAspect(0.6, filename: movie.filename)
+    let portrait = layout(rows)
+    XCTAssertEqual(portrait.plan.placements[0].mediaHeight, portrait.plan.columnWidth / 0.6)
+    XCTAssertEqual(portrait.plan.placements[1].mediaHeight, portrait.plan.columnWidth)
+    cache.recordVideoAspect(0.6, filename: movie.filename)
+    XCTAssertTrue(layout(rows) === portrait)
+    _ = layout([photo])
+    cache.recordVideoAspect(0.5, filename: movie.filename)
+    XCTAssertEqual(layout(rows).plan, initial.plan)
+  }
+
+  @MainActor func testGridRetainsOnlyCurrentLayoutAndInvalidatesOnSizeRatioOrListingChange() {
+    let items = (0..<9).map { ShelfItem(title: "\($0)", filename: "\($0).png") }
+    let cache = LibraryGalleryListing.Cache()
+    func rows(_ items: [ShelfItem]) -> LibraryGalleryListing {
+      cache.listing(for: .init(items: items, pinnedIDs: [], assignments: [:], presentation: .island(.all, requiredTag: nil),
+        search: "", tags: [:], descriptions: [:], revision: 0))
+    }
+    let initial = rows(items)
+    let size = LibraryGalleryListing.Grid.Size.window(viewport: 700, preferred: 155)
+    let first = cache.grid(for: initial, ratios: [:], size: size)
+    XCTAssertTrue(first === cache.grid(for: rows(items), ratios: [:], size: size))
+    let measured = cache.grid(for: initial, ratios: ["0.png": 2], size: size)
+    XCTAssertFalse(first === measured)
+    XCTAssertEqual(first.plan.placements[0].mediaHeight, 2 * measured.plan.placements[0].mediaHeight)
+    let larger = cache.grid(for: initial, ratios: ["0.png": 2], size: .window(viewport: 700, preferred: 225))
+    XCTAssertLessThan(larger.columns.count, measured.columns.count)
+    let island = cache.grid(for: initial, ratios: ["0.png": 2], size: .island(width: 380))
+    XCTAssertNotEqual(island.plan.columnWidth, larger.plan.columnWidth)
+    let updated = rows(Array(items.reversed()))
+    let changed = cache.grid(for: updated, ratios: ["0.png": 2], size: .island(width: 380))
+    XCTAssertFalse(island === changed)
+    for tile in changed.columns.joined() {
+      XCTAssertEqual(tile.id, updated.visible[tile.index].id)
+    }
+  }
+
+  func testNotesDoNotRepeatTheGeneratedTitleOrTruncateTheSavedText() {
+    let line = "构图与排版 · 选片"
+    let short = ShelfItem(title: line, text: line)
+    XCTAssertNil(ShelfNoteSummary(short).distinctTitle)
+    XCTAssertEqual(ShelfNoteSummary(short).excerpt, line)
+    let text = String(repeating: "蓝天🌤️\n", count: 120)
+    let long = ShelfItem(title: String(text.prefix(60)), text: text)
+    let summary = ShelfNoteSummary(long)
+    XCTAssertNil(summary.distinctTitle)
+    XCTAssertEqual(summary.excerpt, String(text.prefix(200)))
+    XCTAssertEqual(long.text, text)
+    let named = ShelfItem(title: "风景", text: "  \n蓝天🌤️ \n")
+    XCTAssertEqual(ShelfNoteSummary(named).distinctTitle, "风景")
+    XCTAssertEqual(ShelfNoteSummary(named).excerpt, "蓝天🌤️")
+    XCTAssertEqual(named.text, "  \n蓝天🌤️ \n")
+  }
+
   func testHoverCaptionFitsPanoramasAndLeavesVideoBadgeSpaceUnchanged() {
     for height: CGFloat in [30, 32] {
       let video = ShelfCaptionLayout(height: height)
@@ -98,6 +188,74 @@ final class ShelfGalleryLayoutTests: XCTestCase {
     try store.remove(replacement)
     let deleted = await changed.load(from: store)
     XCTAssertEqual(deleted, [:])
+  }
+
+  @MainActor func testFirstPageUsesFilteredOrderAndGalleryCacheSurvivesRefresh() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try ShelfStore(root: root.appendingPathComponent("Shelf"))
+    let source = root.appendingPathComponent("wide.png")
+    try TestRaster.writePNG(to: source, width: 8)
+    for _ in 0..<70 { try store.importCopy(from: source, editedCopy: true) }
+    let last = try XCTUnwrap(store.items.last)
+    let lastName = try XCTUnwrap(last.filename)
+    var reads = 0
+    let cache = GalleryAspectCache { url in
+      reads += 1
+      return ThumbnailLoader.metadata(url)?.aspectRatio
+    }
+    var pages = 0
+    let request = GalleryAspectRequest(images: store.items, revision: 0)
+    let loaded = await request.load(from: store, cache: cache, prioritizing: [last.id]) { page in
+      pages += 1
+      XCTAssertEqual(page, [lastName: 2])
+      XCTAssertEqual(reads, 1)
+    }
+    XCTAssertEqual(loaded?.count, 70)
+    XCTAssertEqual(pages, 1)
+    XCTAssertEqual(reads, 70)
+    let refresh = GalleryAspectRequest(images: store.items, revision: 1)
+    let unchanged = await refresh.load(from: store, cache: cache)
+    XCTAssertEqual(unchanged, loaded)
+    XCTAssertEqual(reads, 70)
+    let file = try XCTUnwrap(store.fileURL(for: last))
+    try TestRaster.writePNG(to: file, width: 4, height: 8)
+    let changed = await refresh.load(from: store, cache: cache)
+    XCTAssertEqual(changed?[lastName], 0.5)
+    XCTAssertEqual(reads, 71)
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: source)
+    let missing = await refresh.load(from: store, cache: cache)
+    XCTAssertNil(missing?[lastName])
+    XCTAssertEqual(missing?.count, 69)
+    XCTAssertEqual(reads, 71)
+  }
+
+  @MainActor func testGalleryDoesNotReuseMeasurementsAcrossLibrariesOrInterruptedReplacements() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try ShelfStore(root: root.appendingPathComponent("Shelf"))
+    let source = root.appendingPathComponent("img.png")
+    try TestRaster.writePNG(to: source, width: 8)
+    let item = try first.importCopy(from: source).item
+    let name = try XCTUnwrap(item.filename)
+    let copy = root.appendingPathComponent("Copy")
+    try FileManager.default.copyItem(at: first.root, to: copy)
+    let second = try ShelfStore(root: copy)
+    try TestRaster.writePNG(to: XCTUnwrap(second.fileURL(for: item)), height: 8)
+    let request = GalleryAspectRequest(images: first.items, revision: 0)
+    let cache = GalleryAspectCache()
+    let wide = await request.load(from: first, cache: cache)
+    let tall = await request.load(from: second, cache: cache)
+    XCTAssertEqual(wide, [name: 2])
+    XCTAssertEqual(tall, [name: 0.5])
+    let replacing = GalleryAspectCache { file in
+      let ratio = ThumbnailLoader.metadata(file)?.aspectRatio
+      try? FileManager.default.removeItem(at: file)
+      return ratio
+    }
+    let stale = await request.load(from: first, cache: replacing)
+    XCTAssertEqual(stale, [:])
   }
 
   func testTileIDsAndHeightsStayWithTheirItemsWhenTheGridIsFilteredAndResorted() {

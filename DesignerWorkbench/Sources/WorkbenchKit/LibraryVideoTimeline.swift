@@ -3,10 +3,56 @@ import Dispatch
 import SwiftUI
 
 @MainActor struct LibraryVideoTimeline: View {
+  /// Sample the newest hover point at a bounded rate. A continuous stream of
+  /// pointer events must not keep restarting the initial delay. While dragging,
+  /// give the player priority and only decode when the pointer rests.
+  @MainActor final class PreviewSampler {
+    private(set) var target: Double?
+    private var worker: Task<Void, Never>?
+    private var ready = ContinuousClock.now
+    private var nextSample = ContinuousClock.now
+
+    func request(_ fraction: Double, dragging: Bool, sample: @escaping @MainActor (Double) async -> Void) {
+      let now = ContinuousClock.now
+      if target == nil { ready = now.advanced(by: .milliseconds(30)) }
+      if dragging { ready = now.advanced(by: .milliseconds(80)) }
+      target = fraction
+      guard worker == nil else { return }
+      worker = Task { @MainActor [weak self] in
+        guard let self else { return }
+        defer { if !Task.isCancelled { worker = nil } }
+        while !Task.isCancelled, let fraction = target {
+          let deadline = max(ready, nextSample)
+          if ContinuousClock.now < deadline {
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            continue
+          }
+          nextSample = .now.advanced(by: .milliseconds(50))
+          await sample(fraction)
+          if target == fraction { return }
+        }
+      }
+    }
+
+    func cancel(keepingTarget: Bool = false) {
+      worker?.cancel()
+      worker = nil
+      if !keepingTarget { target = nil }
+    }
+  }
+
   struct Preview {
     let fraction: Double
     let image: CGImage
     let timeLabel: String
+
+    // The bubble stays anchored to the sample's real time. Hide it on a
+    // larger jump, or immediately when the user starts a precise seek.
+    static func showsSample(_ sample: Double, at pointer: Double, width: CGFloat, tracking: Bool) -> Bool {
+      guard sample.isFinite, pointer.isFinite, width.isFinite, width > 0 else { return false }
+      if sample == pointer { return true }
+      return !tracking && abs(pointer - sample) * width <= min(width * 0.075, 36)
+    }
 
     // Keep the familiar 16:9 footprint, fitting other ratios into a similar area.
     // Cap portrait height so it stays below the decoded frame's 144-pixel limit.
@@ -77,8 +123,10 @@ import SwiftUI
       .accessibilityAdjustableAction(adjust)
       .overlay(alignment: .bottomLeading) {
         if isEnabled, let hoverFraction {
-          let frame = preview?.fraction == hoverFraction ? preview : nil
-          thumbnail(at: hoverFraction, width: width, frame: frame)
+          let frame = preview.flatMap {
+            Preview.showsSample($0.fraction, at: hoverFraction, width: width, tracking: isTracking) ? $0 : nil
+          }
+          thumbnail(at: frame?.fraction ?? hoverFraction, width: width, frame: frame)
             .offset(y: -height - 5)
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)

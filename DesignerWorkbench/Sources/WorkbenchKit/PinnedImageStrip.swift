@@ -99,12 +99,11 @@ enum PinnedImageDrag { static let typeIdentifier = "io.github.piggyfrog.designer
           .mask {
             edges.horizontalMask(width: width, reach: contrast == .increased ? 8 : PinnedStripMetrics.inset)
           }
-          .onChange(of: model.pinRequestRevision) { _, _ in
-            if imageCount > PinnedStripMetrics.maximumVisibleSlots,
-              let last = model.pinnedImages.last
-            {
-              proxy.scrollTo(last.id, anchor: .trailing)
-            }
+          .onChange(of: model.pinRequestRevision, initial: true) { _, _ in
+            guard let id = model.requestedPinID, model.isPinned(id),
+              PinnedStripMetrics.rowWidth(slots: imageCount) + 2 * PinnedStripMetrics.inset > width
+            else { return }
+            proxy.scrollTo(id, anchor: .center)
           }
         }
       }

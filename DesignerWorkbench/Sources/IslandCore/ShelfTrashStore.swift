@@ -55,12 +55,20 @@ final class ShelfTrashStore {
   }
 
   func file(for entry: ShelfDeletedItem) -> URL? {
+    payload(for: entry)?.url
+  }
+
+  func byteCount(for entry: ShelfDeletedItem) -> Int {
+    entry.item.text?.utf8.count ?? payload(for: entry)?.size ?? 0
+  }
+
+  private func payload(for entry: ShelfDeletedItem) -> (url: URL, size: Int)? {
     guard let record = try? read(entry.id), record.entry == entry, let payload = record.payload else {
       return nil
     }
     let file = directory(entry.id).appendingPathComponent(payload)
-    guard (try? LocalStateIO.regularFileSize(file)) != nil else { return nil }
-    return file
+    guard let size = try? LocalStateIO.regularFileSize(file) else { return nil }
+    return (file, size)
   }
 
   func prepare(_ item: ShelfItem, source: URL?, wasPinned: Bool = false) throws {

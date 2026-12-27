@@ -190,6 +190,18 @@ import XCTest
     }
   }
 
+  func testVideoPosterUsesOrientedSizeAndReusesUnchangedMovieOnFocus() async throws {
+    let folder = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appendingPathComponent("vertical.mov")
+    let rotation = CGAffineTransform(translationX: 96, y: 0).rotated(by: .pi / 2)
+    try await TestVideo.write(to: file, transform: rotation)
+    let first = await VideoPosters.frame(for: file, revision: 1)
+    let refreshed = await VideoPosters.frame(for: file, revision: 2)
+    XCTAssertEqual(try XCTUnwrap(first?.aspectRatio), 96.0 / 160.0, accuracy: 0.001)
+    XCTAssertTrue(first === refreshed)
+  }
+
   func testVideoPosterRejectsStaleFramesWhenTheFileChangesAtTheSamePath() async throws {
     let folder = try LibraryVideo.temporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -280,6 +292,66 @@ import XCTest
     let final = try await brightness(at: duration)
     XCTAssertLessThan(early + 30, late)
     XCTAssertEqual(final, late, accuracy: 2)
+  }
+
+  func testTimelineHoverAdvancesDuringMovementAndKeepsOnlyTheNewestQueuedPoint() async throws {
+    let sampler = LibraryVideoTimeline.PreviewSampler()
+    defer { sampler.cancel() }
+    var requested: [Double] = []
+    var busy = false
+    func draw(_ fraction: Double) async {
+      XCTAssertFalse(busy)
+      busy = true
+      defer { busy = false }
+      requested.append(fraction)
+      if requested.count == 1 {
+        for next in [0.22, 0.45, 0.71, 0.64] {
+          sampler.request(next, dragging: false, sample: draw)
+          await Task.yield()
+        }
+      }
+    }
+    sampler.request(0.1, dragging: false, sample: draw)
+    sampler.request(0.2, dragging: false, sample: draw)
+    let end = ContinuousClock.now.advanced(by: .seconds(2))
+    while requested.count < 2 && ContinuousClock.now < end {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertEqual(requested, [0.2, 0.64])
+    XCTAssertEqual(sampler.target, 0.64)
+  }
+
+  func testTimelineLeaveAndReleaseDiscardPendingWorkWithoutCancellingTheNextHover() async throws {
+    let sampler = LibraryVideoTimeline.PreviewSampler()
+    defer { sampler.cancel() }
+    var drawn: [Double] = []
+    func draw(_ fraction: Double) async { drawn.append(fraction) }
+    sampler.request(0.35, dragging: false, sample: draw)
+    sampler.cancel()
+    XCTAssertNil(sampler.target)
+    sampler.request(0.65, dragging: true, sample: draw)
+    sampler.cancel(keepingTarget: true)
+    XCTAssertEqual(sampler.target, 0.65)
+    sampler.request(0.15, dragging: false, sample: draw)
+    let end = ContinuousClock.now.advanced(by: .seconds(2))
+    while drawn.isEmpty && ContinuousClock.now < end {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertEqual(drawn, [0.15])
+    sampler.cancel()
+    XCTAssertNil(sampler.target)
+  }
+
+  func testTimelineOnlyShowsNearbySamplesAndRequiresAnExactPositionWhileTracking() {
+    let shows = LibraryVideoTimeline.Preview.showsSample
+    XCTAssertTrue(shows(0.7, 0.7, 480, true))
+    XCTAssertTrue(shows(0.7, 0.74, 480, false))
+    XCTAssertFalse(shows(0.7, 0.74, 480, true))
+    XCTAssertFalse(shows(0.1, 0.65, 480, false))
+    XCTAssertFalse(shows(0.4, 0.58, 124, false))
+    XCTAssertFalse(shows(0.6, 0.65, 1000, false))
+    XCTAssertFalse(shows(0.3, .nan, 480, false))
+    XCTAssertFalse(shows(0.3, 0.3, 0, false))
   }
 
   func testTimelineThumbnailPreservesFrameShapeAndFitsNarrowTracks() {
@@ -425,6 +497,137 @@ import XCTest
     XCTAssertFalse(edges.boundary(at: CMTime(value: 92, timescale: 100), direction: 1))
     XCTAssertTrue(edges.boundary(at: CMTime(value: 94, timescale: 100), direction: 1))
     XCTAssertFalse(edges.boundary(at: .invalid, direction: 1))
+  }
+
+  func testVideoFrameResaveRetainsTimeAndManualTitlesAcrossReopening() async throws {
+    let root = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = root.appendingPathComponent("海边.mov")
+    try await TestVideo.write(to: original)
+    let library = root.appendingPathComponent("library")
+    let model = WorkbenchModel(root: library)
+    let page = URL(string: "https://example.com/film")
+    let video = try XCTUnwrap(model.saveImportedFile(original, sourceURL: page)?.item)
+    let stored = try XCTUnwrap(model.url(for: video))
+    let version = try XCTUnwrap(ThumbnailFileVersion.read(stored, for: .videos))
+    let frame = try await LibraryVideo.captureFrame(at: CMTime(value: 32, timescale: 30), in: AVURLAsset(url: stored))
+    model.shelfQuery = "海边"
+    let first = try await model.saveVideoFrame(frame, from: video, version: version)
+    XCTAssertFalse(first.wasDuplicate)
+    XCTAssertEqual(first.item.sourceURL, page)
+    XCTAssertEqual(first.item.autoDescribeImage, true)
+    XCTAssertEqual(first.item.imageNamePending, false)
+    XCTAssertEqual(first.item.title, frame.fileName(for: video.title))
+    XCTAssertEqual(first.item.videoFrame?.videoID, video.id)
+    XCTAssertEqual(first.item.videoFrame?.seconds, frame.time.seconds)
+    XCTAssertEqual(model.shelfQuery, "海边")
+    try model.applyImageContentTitles([first.item.id: "手动保留的名称"], replacingExisting: true)
+    try model.applyVideoContentTitle("海边的光线", to: video)
+    let reopened = WorkbenchModel(root: library)
+    let renamed = try XCTUnwrap(reopened.store?.item(withID: video.id))
+    let origin = try XCTUnwrap(first.item.videoFrame)
+    XCTAssertEqual(CMTime(value: origin.value, timescale: origin.timescale), frame.time)
+    XCTAssertFalse(origin.usesMilliseconds)
+    XCTAssertEqual(reopened.sourceVideo(for: origin), renamed)
+    let same = try await reopened.saveVideoFrame(frame, from: renamed, version: version)
+    XCTAssertTrue(same.wasDuplicate)
+    XCTAssertEqual(same.item.id, first.item.id)
+    XCTAssertEqual(same.item.title, "手动保留的名称.png")
+    XCTAssertEqual(reopened.items.count, 2)
+    let file = try XCTUnwrap(reopened.url(for: same.item))
+    XCTAssertEqual(try Data(contentsOf: file), frame.png)
+  }
+
+  func testFrameLinkSurvivesBackupAndRestoreAndNeverOpensAReplacementVideo() async throws {
+    let root = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = root.appendingPathComponent("慢动作.mov")
+    try await TestVideo.write(to: original, frameRate: 240)
+    let library = root.appendingPathComponent("local")
+    let model = WorkbenchModel(root: library)
+    let movie = try XCTUnwrap(model.saveImportedFile(original)?.item)
+    let file = try XCTUnwrap(model.url(for: movie))
+    let version = try XCTUnwrap(ThumbnailFileVersion.read(file, for: .videos))
+    let frame = try await LibraryVideo.captureFrame(at: CMTime(value: 13, timescale: 240), in: AVURLAsset(url: file))
+    let stored = try await model.saveVideoFrame(frame, from: movie, version: version)
+    let origin = try XCTUnwrap(stored.item.videoFrame)
+    XCTAssertTrue(origin.usesMilliseconds)
+    XCTAssertEqual(CMTime(value: origin.value, timescale: origin.timescale), frame.time)
+    let archive = root.appendingPathComponent("参考.designerpack")
+    _ = try LibraryPackage.create(from: library, at: archive)
+    let restored = root.appendingPathComponent("restored")
+    _ = try LibraryPackage.restore(from: archive, at: restored)
+    let reopened = WorkbenchModel(root: restored)
+    let recovered = try XCTUnwrap(reopened.store?.item(withID: stored.item.id)?.videoFrame)
+    XCTAssertEqual(recovered, origin)
+    XCTAssertEqual(reopened.sourceVideo(for: recovered), movie)
+    reopened.remove(movie)
+    XCTAssertNil(reopened.sourceVideo(for: recovered))
+    let deletedID = try XCTUnwrap(reopened.deletedItems.first?.id)
+    XCTAssertTrue(reopened.restoreDeleted(deletedID))
+    XCTAssertEqual(reopened.sourceVideo(for: recovered), movie)
+    let shelf = try XCTUnwrap(reopened.store)
+    _ = try shelf.replaceOwnedCopy(movie, with: original, title: movie.title)
+    XCTAssertNil(reopened.sourceVideo(for: recovered))
+    let saved = try XCTUnwrap(reopened.url(for: stored.item))
+    XCTAssertEqual(try Data(contentsOf: saved), frame.png)
+  }
+
+  func testVideoFramesKeepDifferentMomentsAndSourcesEvenWhenPixelsAreIdentical() async throws {
+    let root = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = root.appendingPathComponent("静止片段.mov")
+    try await TestVideo.write(to: original)
+    let model = WorkbenchModel(root: root.appendingPathComponent("library"))
+    let a = try XCTUnwrap(model.saveImportedFile(original)?.item)
+    let b = try XCTUnwrap(model.saveImportedFile(original)?.item)
+    let file = try XCTUnwrap(model.url(for: a))
+    let version = try XCTUnwrap(ThumbnailFileVersion.read(file, for: .videos))
+    let versionB = try XCTUnwrap(ThumbnailFileVersion.read(XCTUnwrap(model.url(for: b)), for: .videos))
+    let still = try await LibraryVideo.captureFrame(at: .zero, in: AVURLAsset(url: file))
+    let later = LibraryVideo.CapturedFrame(png: still.png, time: CMTime(value: 1, timescale: 2),
+      precision: .centiseconds)
+    let task = Task { try await model.saveVideoFrame(still, from: a, version: version) }
+    let other = try await model.saveVideoFrame(still, from: a, version: version)
+    let first = try await task.value
+    XCTAssertNotEqual(first.wasDuplicate, other.wasDuplicate)
+    XCTAssertEqual(first.item.id, other.item.id)
+    let second = try await model.saveVideoFrame(later, from: a, version: version)
+    let third = try await model.saveVideoFrame(still, from: b, version: versionB)
+    XCTAssertFalse(second.wasDuplicate)
+    XCTAssertFalse(third.wasDuplicate)
+    XCTAssertEqual(Set([first.item.id, second.item.id, third.item.id]).count, 3)
+    XCTAssertEqual(model.items.count, 5)
+    let previous = try XCTUnwrap(model.url(for: first.item))
+    let modified = try await LibraryVideo.captureFrame(at: CMTime(value: 2, timescale: 1), in: AVURLAsset(url: file))
+    XCTAssertNotEqual(still.png, modified.png)
+    try modified.png.write(to: previous, options: .atomic)
+    let resaved = try await model.saveVideoFrame(still, from: a, version: version)
+    XCTAssertFalse(resaved.wasDuplicate)
+    XCTAssertEqual(try Data(contentsOf: previous), modified.png)
+    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: resaved.item))), still.png)
+  }
+
+  func testVideoFrameRejectsChangedSourceAndCancelledSaveWithoutLeavingRecords() async throws {
+    let root = try LibraryVideo.temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = root.appendingPathComponent("原视频.mov")
+    try await TestVideo.write(to: original)
+    let model = WorkbenchModel(root: root.appendingPathComponent("library"))
+    let item = try XCTUnwrap(model.saveImportedFile(original)?.item)
+    let file = try XCTUnwrap(model.url(for: item))
+    let version = try XCTUnwrap(ThumbnailFileVersion.read(file, for: .videos))
+    let still = try await LibraryVideo.captureFrame(at: .zero, in: AVURLAsset(url: file))
+    let task = Task { try await model.saveVideoFrame(still, from: item, version: version) }
+    task.cancel()
+    do { _ = try await task.value; XCTFail("Cancelled frame was saved") } catch is CancellationError {}
+    try Data(contentsOf: file).write(to: file, options: .atomic)
+    do {
+      _ = try await model.saveVideoFrame(still, from: item, version: version)
+      XCTFail("Saved a frame from the superseded file")
+    } catch {}
+    XCTAssertEqual(model.items, [item])
+    XCTAssertEqual(model.store?.items, [item])
   }
 
   func testImportedVideoAndExportedClipAreSeparatePlayableAssets() async throws {

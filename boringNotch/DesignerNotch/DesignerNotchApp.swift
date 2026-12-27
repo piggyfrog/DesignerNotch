@@ -22,16 +22,24 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   private var session: WorkbenchSession?
   private let updates = AppUpdateController()
   private var updatePanel: AppUpdatePanel?
+  private var guidePanel: GuidePanel?
   private var openedAt: TimeInterval?
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
     WorkbenchAppearance.apply(to: NSApp)
     WorkbenchApplicationSupport.installEditingMenu(applicationName: "设计岛")
-    let session = WorkbenchSession(root: WorkbenchSession.dataRoot())
+    let library = WorkbenchSession.initialLibrary()
+    let needsGuide = GuideLaunch.prepare(root: library.root)
+    let session = WorkbenchSession(root: library.root, createIfMissing: library.createIfMissing)
     self.session = session
-    session.onRequestLibrarySwitch = { [weak self] root in self?.switchLibrary(to: root) }
+    configureLibraryActions(in: session)
     NSApp.mainMenu?.items.first?.submenu?.insertItem(
       withTitle: "打开灵感库窗口", action: #selector(openShelf), keyEquivalent: "l", at: 0).target = self
+    if let main = NSApp.mainMenu {
+      let help = GuideLaunch.helpMenu(target: self, action: #selector(showGuide))
+      main.addItem(withTitle: help.title, action: nil, keyEquivalent: "").submenu = help
+      NSApp.helpMenu = help
+    }
     panel = DesignerNotchPanel(session: session)
     session.startClipboardServices()
     session.startChromeCapture()
@@ -59,6 +67,7 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     menu.addItem(withTitle: "取色", action: #selector(pickColor), keyEquivalent: "")
     menu.addItem(withTitle: "显示／隐藏固定图条", action: #selector(toggleStrip), keyEquivalent: "")
     menu.addItem(.separator())
+    menu.addItem(withTitle: "使用指南…", action: #selector(showGuide), keyEquivalent: "")
     menu.addItem(withTitle: "检查更新…", action: #selector(checkUpdates), keyEquivalent: "")
     menu.addItem(withTitle: "自动检查更新", action: #selector(toggleUpdates), keyEquivalent: "")
       .toolTip = "每天从 GitHub 检查设计岛新版本和 Chrome 扩展上架状态"
@@ -81,10 +90,10 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
         Task { @MainActor [weak self] in self?.panel?.restoreAfterLock() }
       })
     panel?.show()
-    do { try WorkbenchSession.validateSelectedLibrary() }
-    catch {
-      session.openLibraryManagement()
-      session.reportLibrarySwitchError("之前选择的资料库无法访问。请连接对应磁盘，或重新选择资料库。当前显示的是默认库。")
+    if library.reconnectPrevious {
+      session.openLibraryManagement(reconnectPrevious: true)
+    } else if needsGuide && session.libraryReady {
+      showGuide()
     }
     updates.onPage = { [weak self] page in self?.showUpdate(page) }
     updates.onCheckFinished = { [weak self] in self?.presentUpdatesIfOpening() }
@@ -97,13 +106,26 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     updates.checkIfDue()
     windowBecameKey(notification)
   }
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    // A visible notch panel doesn't mean a normal window is on screen.
+    // An explicit second launch should bring back the same guide or library.
+    guard let session, panel?.canConceal == true, sender.modalWindow == nil,
+      updatePanel?.isVisible != true, !sender.windows.contains(where: { $0.attachedSheet != nil })
+    else { return true }
+    if guidePanel != nil || (session.libraryReady && GuideLaunch.pending()) {
+      showGuide()
+    } else {
+      openShelf()
+    }
+    return false
+  }
   @objc private func windowBecameKey(_ notification: Notification) {
     openedAt = ProcessInfo.processInfo.systemUptime
     // Let AppKit finish making the new window key and attaching any sheets.
     Task { @MainActor [weak self] in self?.presentUpdatesIfOpening() }
   }
   private func presentUpdatesIfOpening() {
-    guard let openedAt, ProcessInfo.processInfo.systemUptime - openedAt < 3,
+    guard guidePanel == nil, let openedAt, ProcessInfo.processInfo.systemUptime - openedAt < 3,
       NSApp.isActive, NSApp.modalWindow == nil, let key = NSApp.keyWindow,
       key.attachedSheet == nil, !(key.firstResponder is NSTextView),
       let panel, panel.canConceal, let session, session.libraryReady,
@@ -144,17 +166,23 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
     updates.stop()
     updatePanel?.orderOut(nil)
+    guidePanel?.orderOut(nil)
     panel?.prepareForTermination()
     session?.shutdown()
     for observer in observers { DistributedNotificationCenter.default().removeObserver(observer) }
   }
+  private func configureLibraryActions(in session: WorkbenchSession) {
+    session.onRequestLibrarySwitch = { [weak self] root in self?.switchLibrary(to: root) }
+    session.onRequestGuide = { [weak self] in self?.presentGuide($0) }
+  }
+
   private func switchLibrary(to root: URL) {
     guard let current = session, current.canSwitchLibrary else {
       session?.reportLibrarySwitchError("请先完成正在进行的操作，再切换资料库。")
       return
     }
-    if WorkbenchSession.dataRoot().standardizedFileURL == root.standardizedFileURL { return }
-    let replacement = WorkbenchSession(root: root)
+    if current.isUsingLibrary(root) { return }
+    let replacement = WorkbenchSession(root: root, createIfMissing: false)
     guard replacement.libraryReady else {
       replacement.shutdown()
       current.reportLibrarySwitchError("目标资料库不可写、正在使用或记录不完整。")
@@ -167,12 +195,13 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
       current.reportLibrarySwitchError("无法保存资料库位置。\(error.localizedDescription)")
       return
     }
+    replacement.rememberPreviousLibrary(current)
     panel?.prepareForTermination()
     current.shutdown()
     panel?.closeLibraryWindows()
     panel = nil
     session = replacement
-    replacement.onRequestLibrarySwitch = { [weak self] root in self?.switchLibrary(to: root) }
+    configureLibraryActions(in: replacement)
     panel = DesignerNotchPanel(session: replacement)
     replacement.startClipboardServices()
     replacement.startChromeCapture()
@@ -195,6 +224,28 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
   @objc private func openClipboardLibrary() { panel?.restoreVisibility(); panel?.selectFunction(4) }
   @objc private func toggleFold() { _ = panel?.toggleFullyFolded() }
   @objc private func hideIsland() { panel?.temporarilyHide() }
+  @objc private func showGuide() { presentGuide(.overview) }
+  private func presentGuide(_ destination: WorkbenchSession.GuideDestination) {
+    guard canShowGuide else { return }
+    if guidePanel == nil {
+      guidePanel = GuidePanel(
+        onClose: { [weak self] in self?.guidePanel = nil },
+        libraryIssue: { [weak self] in GuideLaunch.handoffIssue(in: self?.session, application: NSApp) },
+        openLibrary: { [weak self] in self?.openShelf() })
+    }
+    if destination == .importHelp { guidePanel?.showImportHelp() }
+    guidePanel?.place(on: GuideLaunch.targetScreen(in: NSApp))
+    NSApp.activate(ignoringOtherApps: true)
+    guidePanel?.makeKeyAndOrderFront(nil)
+    if guidePanel?.isVisible == true { GuideLaunch.didPresent() }
+  }
+  func applicationDidChangeScreenParameters(_ notification: Notification) {
+    guard let guidePanel, guidePanel.isVisible else { return }
+    guidePanel.place(on: guidePanel.screen ?? GuideLaunch.targetScreen(in: NSApp))
+  }
+  private var canShowGuide: Bool {
+    GuideLaunch.canPresent(in: session, application: NSApp)
+  }
   @objc private func checkUpdates() { updates.checkNow() }
   @objc private func toggleUpdates() { updates.setAutomatic(!updates.automatic) }
   @objc private func restoreReferences() {
@@ -205,6 +256,9 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
     if menuItem.action == #selector(toggleUpdates) {
       menuItem.state = updates.automatic ? .on : .off
       return true
+    }
+    if menuItem.action == #selector(showGuide) {
+      return canShowGuide
     }
     if menuItem.action == #selector(checkUpdates) {
       return panel?.canConceal == true && NSApp.modalWindow == nil
@@ -1265,7 +1319,6 @@ final class DesignerNotchDelegate: NSObject, NSApplicationDelegate, NSMenuItemVa
 private struct DesignerNotchRoot: View {
   @ObservedObject var panel: DesignerNotchPanel
   @ObservedObject var session: WorkbenchSession
-  @State private var dropTargeted = false
   var body: some View {
     let silhouette = IslandOutlineSlice(outline: panel.visual.outline, canvas: panel.visual.bodyCanvas)
     ZStack(alignment: .top) {
@@ -1332,16 +1385,6 @@ private struct DesignerNotchRoot: View {
     }
     .foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .clipShape(silhouette)
-    .onChange(of: dropTargeted) { _, targeted in if targeted { panel.revealForDrop() } }
-    .onDrop(
-      of: panel.expanded && session.selectedTab != 3 ? WorkbenchSession.acceptedDropTypes : [],
-      isTargeted: $dropTargeted
-    ) { providers in
-      guard panel.expanded, session.selectedTab != 3 else { return false }
-      let accepted = session.acceptDrop(providers, pinImages: true)
-      if accepted || session.isPresentingDialog { panel.revealForDrop() }
-      return accepted
-    }
     .contentShape(silhouette)
     .onHover { inside in
       panel.hover(inside && panel.visual.bodyContains(NSEvent.mouseLocation))

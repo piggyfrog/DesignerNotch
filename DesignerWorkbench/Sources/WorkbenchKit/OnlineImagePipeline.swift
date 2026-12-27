@@ -170,14 +170,32 @@ actor OnlineImagePipeline {
     ] as CFDictionary)
   }
 
+  private static func isPreview(_ file: URL) -> Bool {
+    let name = file.lastPathComponent
+    return name.utf8.count == 72 && name.hasSuffix(".preview")
+      && name.utf8.prefix(64).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+
+  static func cachedBytes(in root: URL) throws -> Int64 {
+    let directory = root.appendingPathComponent(cacheFolder, isDirectory: true)
+    guard try LocalStateIO.itemExists(directory) else { return 0 }
+    guard LocalStateIO.isPlainDirectoryOrMissing(directory) else { throw OnlineImageFailure.invalid }
+    let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    var total: Int64 = 0
+    for file in files where isPreview(file) {
+      try Task.checkCancellation()
+      if let size = try LocalStateIO.regularFileSize(file) { total += Int64(size) }
+    }
+    return total
+  }
+
   private func trim(reserving: Int) throws {
     guard LocalStateIO.isPlainDirectoryOrMissing(cache) else { throw OnlineImageFailure.invalid }
     let files = try FileManager.default.contentsOfDirectory(at: cache,
       includingPropertiesForKeys: [.contentModificationDateKey])
     var records: [(URL, Date, Int)] = []
     var total = reserving
-    for file in files where file.lastPathComponent.range(
-      of: "^[0-9a-f]{64}\\.preview$", options: .regularExpression) != nil {
+    for file in files where Self.isPreview(file) {
       guard let size = try LocalStateIO.regularFileSize(file),
         let date = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
       else { continue }

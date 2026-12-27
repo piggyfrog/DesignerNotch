@@ -107,6 +107,43 @@ final class PromptModelSafetyTests: XCTestCase {
     XCTAssertThrowsError(try store.checkInstallDestination(id))
   }
 
+  func testFirstInstallAndCleanupWithNewModelDirectory() throws {
+    let library = try temporary()
+    defer { try? FileManager.default.removeItem(at: library) }
+    let id = PromptModelID.qwen352b4bit
+    // A root formed before LocalModels exists may have no directory hint.
+    let models = library.resolvingSymlinksInPath().appendingPathComponent("LocalModels", isDirectory: false)
+    let store = PromptModelStore(root: models, mayWrite: { true }, manifest: fixture)
+    XCTAssertTrue(store.root.hasDirectoryPath)
+    let first = try store.makeStage(id)
+    try bytes.write(to: first.appendingPathComponent("model.safetensors"))
+    store.cleanupStage(first, model: id)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+
+    let stage = try store.makeStage(id)
+    try bytes.write(to: stage.appendingPathComponent("model.safetensors"))
+    try store.install(stage, model: id)
+    XCTAssertTrue(store.isInstalled(id))
+    try store.verify(id)
+  }
+
+  func testModelStageMustBelongToThisRoot() throws {
+    let library = try temporary()
+    defer { try? FileManager.default.removeItem(at: library) }
+    let id = PromptModelID.qwen352b4bit
+    let store = PromptModelStore(root: library.appendingPathComponent("LocalModels"), mayWrite: { true },
+      manifest: fixture)
+    let other = PromptModelStore(root: library.appendingPathComponent("LocalModels Copy"), mayWrite: { true },
+      manifest: fixture)
+    let stage = try other.makeStage(id)
+    let file = stage.appendingPathComponent("model.safetensors")
+    try bytes.write(to: file)
+    XCTAssertThrowsError(try store.install(stage, model: id))
+    store.cleanupStage(stage, model: id)
+    XCTAssertEqual(try Data(contentsOf: file), bytes)
+    XCTAssertFalse(store.isInstalled(id))
+  }
+
   func testCleanupDoesNotRecursivelyDeleteUnexpectedDirectoryOrLoseLease() throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }

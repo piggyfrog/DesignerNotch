@@ -7,6 +7,10 @@ import UniformTypeIdentifiers
     let image: CGImage?
     let duration: Double
     let version: ThumbnailFileVersion
+    var aspectRatio: CGFloat? {
+      guard let image, image.width > 0, image.height > 0 else { return nil }
+      return CGFloat(image.width) / CGFloat(image.height)
+    }
 
     init(image: CGImage?, duration: Double, version: ThumbnailFileVersion) {
       self.image = image
@@ -22,10 +26,12 @@ import UniformTypeIdentifiers
     return cache
   }()
 
-  static func frame(for file: URL, revision: UInt64, originalExtension: String? = nil) async -> Frame? {
+  static func frame(for file: URL, revision _: UInt64, originalExtension: String? = nil) async -> Frame? {
     guard !Task.isCancelled, let version = ThumbnailFileVersion.read(file, for: .videos),
       version.bytes > 0 else { return nil }
-    let key = "\(revision):\(originalExtension ?? ""):\(file.absoluteString)" as NSString
+    // Activation retries failed previews. Keep the decoded frame when the
+    // file identity, timestamps and original media type are still identical.
+    let key = "\(originalExtension ?? ""):\(file.absoluteString)" as NSString
     if let cached = cache.object(forKey: key), cached.version == version { return cached }
 
     // A deleted movie retains its bytes under a .data name. Use its recorded format
@@ -78,12 +84,19 @@ enum VideoPosterBadgeLayout: Equatable {
   case inline
   case centered(diameter: CGFloat, offset: CGFloat)
 
+  private static let durationInset: CGFloat = 26
+
+  static func minimumHeight(captionHeight: CGFloat) -> CGFloat {
+    let caption = ShelfCaptionLayout(height: captionHeight)
+    return durationInset + caption.height + caption.fade
+  }
+
   init(size: CGSize, captionInset: CGFloat) {
     // Reserve the hover title at rest, too, so the play mark doesn't jump on hover.
-    let room = size.height - 2 * max(26, captionInset)
+    let room = size.height - 2 * max(Self.durationInset, captionInset)
     if size.width >= 84 && room >= 16 {
       if captionInset > 0 {
-        let available = size.height - captionInset - 26
+        let available = size.height - captionInset - Self.durationInset
         let diameter = min(available, 32, max(24, (size.height / 4).rounded()))
         let offset = min(0, (size.height - diameter) / 2 - captionInset)
         self = .centered(diameter: diameter, offset: offset)
@@ -103,6 +116,7 @@ struct LibraryVideoPoster: View {
   let revision: UInt64
   var cropsToFill = false
   var originalExtension: String? = nil
+  var measured: ((CGFloat) -> Void)? = nil
   @Environment(\.shelfCaptionInset) private var captionInset
   @State private var response: (request: Request, frame: VideoPosters.Frame?)?
 
@@ -111,13 +125,18 @@ struct LibraryVideoPoster: View {
     let version: ThumbnailFileVersion?
     let revision: UInt64
     let originalExtension: String?
+
+    func sameFile(as other: Self) -> Bool {
+      version != nil && version == other.version && file == other.file
+        && originalExtension == other.originalExtension
+    }
   }
 
   var body: some View {
     GeometryReader { geometry in
       let request = Request(file: file, version: file.flatMap { ThumbnailFileVersion.read($0, for: .videos) },
         revision: revision, originalExtension: originalExtension)
-      let loaded = response?.request == request ? response?.frame : nil
+      let loaded = response?.request.sameFile(as: request) == true ? response?.frame : nil
       ZStack {
         LibraryStyle.well
         if let image = loaded?.image {
@@ -146,10 +165,12 @@ struct LibraryVideoPoster: View {
       }
       .task(id: request) {
         guard let file, let version = request.version else { response = nil; return }
-        if let loaded, loaded.image != nil { return }
+        if let ratio = loaded?.aspectRatio { measured?(ratio); return }
         let frame = await VideoPosters.frame(for: file, revision: revision, originalExtension: originalExtension)
         guard !Task.isCancelled else { return }
-        response = (request, frame?.version == version ? frame : nil)
+        let current = frame?.version == version ? frame : nil
+        response = (request, current)
+        if let ratio = current?.aspectRatio { measured?(ratio) }
       }
     }
     .accessibilityHidden(true)

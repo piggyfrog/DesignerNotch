@@ -5,6 +5,90 @@ import XCTest
 @testable import WorkbenchKit
 
 final class LibraryRecoveryFlowTests: XCTestCase {
+  func testRestoreRequiresCurrentHighlightAndACompletedUpToDateSearch() async throws {
+    let entries = ["纸张", "布料", "金属"].map {
+      ShelfDeletedItem(item: ShelfItem(title: $0, filename: $0 + ".png"), deletedAt: Date())
+    }
+    let second = entries[1]
+    let tags = [entries[0].id: ["红色"], second.id: ["红色"]]
+    let first = DeletedAssetSearch(text: "红色", entries: entries, tags: tags, descriptions: [:])
+    let matches = try await first.results()
+    XCTAssertEqual(first.selection(second.id, within: matches), second)
+    XCTAssertNil(first.selection(entries[2].id, within: matches))
+    XCTAssertNil(first.selection(second.id, within: nil))
+    let other = DeletedAssetSearch(text: "布料", entries: entries, tags: tags, descriptions: [:])
+    XCTAssertNil(other.selection(second.id, within: matches))
+    let removed = DeletedAssetSearch(text: first.text, entries: [entries[0]], tags: tags, descriptions: [:])
+    XCTAssertNil(removed.selection(second.id, within: matches))
+    let cleared = DeletedAssetSearch(text: "", entries: entries, tags: tags, descriptions: [:])
+    XCTAssertEqual(cleared.selection(entries[2].id, within: matches), entries[2])
+  }
+
+  @MainActor func testRecentlyDeletedSearchKeepsTheGalleryTermsAndOriginalFileNames() async throws {
+    let root = try OnlineImagePipeline.workspace()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let book = root.appendingPathComponent("Orbit.png")
+    try TestRaster.writePNG(to: book)
+    let clip = root.appendingPathComponent("Tide.mov")
+    try await TestVideo.write(to: clip)
+    let store = try ShelfStore(root: root.appendingPathComponent("Shelf"), keepsDeletedItems: true)
+    let image = try store.importCopy(from: book, imageOrigin: .file).item
+    let video = try store.importCopy(from: clip).item
+    try store.applyImageContentTitles([image.id: "画册装帧"], replacingExisting: true)
+    try store.applyVideoContentTitle("海岸的清晨", to: video)
+    try store.clear()
+    let entries = store.deletionListing
+    for (term, expected) in [
+      ("Orbit", [image.id]), ("tide 海浪", [video.id]), ("画册", [image.id]), ("橙色，不要书籍", [video.id]),
+      ("封面", [image.id]), ("MOV", [video.id]), ("不要摄影", []), ("找不到这张", []),
+      ("   ", entries.map(\.id)),
+    ] {
+      let results = try await DeletedAssetSearch(text: term, entries: entries,
+        tags: [image.id: ["书籍"], video.id: ["海浪"]],
+        descriptions: [image.id: "橙色封面", video.id: "逆光下的橙色冲浪板"]).results()
+      XCTAssertEqual(results.entries.map(\.id), expected, term)
+    }
+    XCTAssertEqual(store.deletedItems, entries)
+    XCTAssertTrue(store.items.isEmpty)
+  }
+
+  func testDeletedSearchKeepsNoteContentFileTypesAndHiddenWebLinksRecoverable() async throws {
+    let note = ShelfItem(title: "标题", text: "正文里的樱花")
+    let file = ShelfItem(title: "预览稿", filename: "example.PDF")
+    let link = ShelfItem(title: "旧收藏", text: "https://example.invalid/inspiration")
+    let entries = [file, link, note].map { ShelfDeletedItem(item: $0, deletedAt: Date()) }
+    for (term, id) in [("樱花", note.id), ("pdf", file.id), ("inspiration", link.id)] {
+      let results = try await DeletedAssetSearch(text: term, entries: entries, tags: [:], descriptions: [:]).results()
+      XCTAssertEqual(results.entries.map(\.id), [id])
+    }
+    XCTAssertFalse(ShelfGalleryCategory.all.matches(link, query: ""))
+  }
+
+  func testDeletedFormatSearchCanUndoMultipleExclusionsWithoutRestoringAnything() async throws {
+    let cover = ShelfItem(title: "海报", filename: "image-a.PNG")
+    let book = ShelfItem(title: "封面", filename: "image-b.png")
+    let film = ShelfItem(title: "人像", filename: "video.mov")
+    let entries = [cover, book, film].map { ShelfDeletedItem(item: $0, deletedAt: Date()) }
+    func results(_ text: String) async throws -> DeletedAssetSearch.Results {
+      try await DeletedAssetSearch(text: text, entries: entries, tags: [book.id: ["排版"]],
+        descriptions: [cover.id: "人像特写", book.id: "印刷书籍"]).results()
+    }
+    let partial = try await results("PNG，不要人像和海报")
+    XCTAssertEqual(partial.entries.map(\.id), [book.id])
+    XCTAssertEqual(partial.excludedResults?.count, 1)
+    let complete = try await results("png，排除海报和排版")
+    XCTAssertTrue(complete.entries.isEmpty)
+    XCTAssertEqual(complete.excludedResults?.count, 2)
+    let restored = try XCTUnwrap(complete.excludedResults?.restoredQuery(for: "png，排除海报和排版"))
+    let visible = try await results(restored)
+    XCTAssertEqual(visible.entries.map(\.id), [cover.id, book.id])
+    XCTAssertNil(visible.excludedResults)
+    XCTAssertEqual(visible.search.entries, entries)
+    let noSubject = try await results("不要排版和海报")
+    XCTAssertTrue(noSubject.entries.isEmpty)
+    XCTAssertNil(noSubject.excludedResults)
+  }
+
   @MainActor func testRecentlyDeletedSelectionStaysNextToRestoredRow() {
     let ids = (0..<8).map { _ in UUID() }
     let remaining = ids.filter { $0 != ids[5] }

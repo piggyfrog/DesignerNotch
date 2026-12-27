@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import IslandCore
 import XCTest
@@ -36,7 +37,18 @@ final class EagleLibraryImportTests: XCTestCase {
     return (model, prompts, InspirationFolders(model: model))
   }
 
-  @MainActor func testImageImportMapsNameDatesSourceTagsDescriptionAndNestedFolder() throws {
+  @MainActor private func importAsset(_ asset: EagleImportAsset, plan: EagleImportPlan,
+    into model: WorkbenchModel, prompts: ImagePromptCoordinator,
+    folders: InspirationFolders, folderNames: [String: String],
+    previous: [UUID] = []) async throws -> ShelfImportResult {
+    let store = try XCTUnwrap(model.store)
+    let result = try await EagleLibraryImport.transfer(asset, into: store, previous: previous)
+    try EagleLibraryImport.record(result, for: asset, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: folderNames)
+    return result
+  }
+
+  @MainActor func testImageImportMapsNameDatesSourceTagsDescriptionAndNestedFolder() async throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }
     let file = root.appendingPathComponent("original.png")
@@ -47,31 +59,62 @@ final class EagleLibraryImportTests: XCTestCase {
     let (model, prompts, folders) = environment(root: root)
     let names = try EagleLibraryImport.folderNames(for: [source], plan: plan, existing: [])
     XCTAssertEqual(names, ["LEAF": "收藏 / 摄影"])
-    let destinations = try EagleLibraryImport.createFolders(names: names, plan: plan, folders: folders)
 
-    let result = try EagleLibraryImport.importAsset(source, plan: plan, into: model,
-      prompts: prompts, folders: folders, destinations: destinations)
+    let result = try await importAsset(source, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: names)
     XCTAssertFalse(result.wasDuplicate)
     XCTAssertEqual(result.item.title, "雨后的街道.png")
     XCTAssertEqual(result.item.created, source.created)
     XCTAssertEqual(result.item.sourceURL, source.sourceURL)
     XCTAssertEqual(prompts.imageTags[result.item.id], source.tags)
     XCTAssertEqual(prompts.savedImageDescriptions[result.item.id], source.description)
-    XCTAssertEqual(folders.folderID(for: result.item.id), destinations["LEAF"]?.id)
+    XCTAssertEqual(folders.folders.map(\.name), ["收藏 / 摄影"])
+    XCTAssertEqual(folders.folderID(for: result.item.id), folders.folders.first?.id)
     XCTAssertNotEqual(result.item.autoDescribeImage, true)
     XCTAssertFalse(result.item.needsImageContentTitle)
     XCTAssertEqual(try Data(contentsOf: file), original)
 
     let restarted = WorkbenchModel(root: model.root)
     XCTAssertEqual(restarted.items.first, result.item)
-    XCTAssertEqual(InspirationFolders(model: restarted).folderID(for: result.item.id), destinations["LEAF"]?.id)
+    XCTAssertEqual(InspirationFolders(model: restarted).folderID(for: result.item.id), folders.folders.first?.id)
     let metadata = PinnedImageDescriptionStore(root: model.root, writeAccess: { false })
     XCTAssertEqual(metadata.tagsByImage[result.item.id], source.tags)
     XCTAssertEqual(metadata.descriptionsByImage[result.item.id], source.description)
     XCTAssertEqual(try EagleLibraryImport.previousImports(in: model), [source.id: [result.item.id]])
   }
 
-  @MainActor func testRepeatedVideoImportReusesPreviousIdentityAndKeepsExistingEdits() throws {
+  @MainActor func testImportingSameNamedFoldersInReverseKeepsBothDestinationsStable() async throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let a = root.appendingPathComponent("first.png")
+    let b = root.appendingPathComponent("second.png")
+    try TestRaster.writePNG(to: a, variant: 10)
+    try TestRaster.writePNG(to: b, variant: 50)
+    let first = try asset(file: a, id: "1", folderIDs: ["A"])
+    let second = try asset(file: b, id: "2", folderIDs: ["B"])
+    let plan = EagleImportPlan(root: root, assets: [first, second], folders: [
+      EagleImportFolder(id: "A", name: "Night", path: ["Night"], description: "首组"),
+      EagleImportFolder(id: "B", name: "NIGHT", path: ["NIGHT"], description: "次组"),
+    ], skipped: [])
+    let (model, prompts, folders) = environment(root: root)
+    let both = try EagleLibraryImport.folderNames(for: plan.assets, plan: plan, existing: [])
+    let secondOnly = try EagleLibraryImport.folderNames(for: [second], plan: plan, existing: [])
+    XCTAssertEqual(secondOnly, ["B": try XCTUnwrap(both["B"])])
+    XCTAssertNotEqual(both["B"]?.lowercased(), both["A"]?.lowercased())
+    let savedB = try await importAsset(second, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: secondOnly)
+    XCTAssertEqual(folders.folders.map(\.description), ["次组"])
+    let firstOnly = try EagleLibraryImport.folderNames(for: [first], plan: plan, existing: folders.folders)
+    let savedA = try await importAsset(first, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: firstOnly)
+    let reopened = InspirationFolders(model: model)
+    XCTAssertEqual(reopened.folders.map(\.description), ["次组", "首组"])
+    XCTAssertEqual(reopened.folderID(for: savedB.item.id), reopened.folders.first?.id)
+    XCTAssertEqual(reopened.folderID(for: savedA.item.id), reopened.folders.last?.id)
+    XCTAssertEqual(try EagleLibraryImport.folderNames(for: plan.assets, plan: plan, existing: reopened.folders), both)
+  }
+
+  @MainActor func testRepeatedVideoImportReusesPreviousIdentityAndKeepsExistingEdits() async throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }
     let file = root.appendingPathComponent("original.mov")
@@ -80,16 +123,15 @@ final class EagleLibraryImportTests: XCTestCase {
     let plan = plan(asset: first, root: root)
     let (model, prompts, folders) = environment(root: root)
     let names = try EagleLibraryImport.folderNames(for: [first], plan: plan, existing: [])
-    let destinations = try EagleLibraryImport.createFolders(names: names, plan: plan, folders: folders)
-    let initial = try EagleLibraryImport.importAsset(first, plan: plan, into: model,
-      prompts: prompts, folders: folders, destinations: destinations)
+    let initial = try await importAsset(first, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: names)
     let previous = try EagleLibraryImport.previousImports(in: model)
     XCTAssertEqual(previous[first.id], [initial.item.id])
     let updated = try asset(file: file, name: "来自新文件包的名称", kind: .video,
       tags: ["新标签"], description: "新文件包的描述", folderIDs: [])
 
-    let duplicate = try EagleLibraryImport.importAsset(updated, plan: plan, into: model,
-      prompts: prompts, folders: folders, destinations: [:], previous: previous[first.id] ?? [])
+    let duplicate = try await importAsset(updated, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: [:], previous: previous[first.id] ?? [])
     XCTAssertTrue(duplicate.wasDuplicate)
     XCTAssertEqual(model.items.count, 1)
     XCTAssertEqual(duplicate.item, initial.item)
@@ -99,33 +141,43 @@ final class EagleLibraryImportTests: XCTestCase {
     XCTAssertEqual(duplicate.item.videoNamePending, false)
     XCTAssertEqual(prompts.imageTags[initial.item.id], first.tags)
     XCTAssertEqual(prompts.savedImageDescriptions[initial.item.id], first.description)
-    XCTAssertEqual(folders.folderID(for: initial.item.id), destinations["LEAF"]?.id)
+    XCTAssertEqual(folders.folders.map(\.name), ["收藏 / 摄影"])
+    XCTAssertEqual(folders.folderID(for: initial.item.id), folders.folders.first?.id)
   }
 
-  @MainActor func testChangedVideoBytesWithSameEagleIDProduceANewAsset() throws {
+  @MainActor func testChangedVideoBytesWithSameEagleIDProduceANewAsset() async throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }
     let file = root.appendingPathComponent("original.mov")
-    try Data("video version A".utf8).write(to: file)
+    var bytes = Data(repeating: 27, count: 2 * 1_048_576 + 1)
+    let original = bytes
+    try bytes.write(to: file)
     let first = try asset(file: file, kind: .video, folderIDs: [])
     let plan = plan(asset: first, root: root)
     let (model, prompts, folders) = environment(root: root)
-    let initial = try EagleLibraryImport.importAsset(first, plan: plan, into: model,
-      prompts: prompts, folders: folders, destinations: [:])
+    let initial = try await importAsset(first, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: [:])
     let previous = try EagleLibraryImport.previousImports(in: model)
-    // Equal lengths ensure that the duplicate check must compare bytes, not just size.
-    try Data("video version B".utf8).write(to: file)
+    // Same prefix and length. Only the final partial read can distinguish these files.
+    bytes[bytes.count - 1] = 51
+    try bytes.write(to: file)
     let changed = try asset(file: file, kind: .video, folderIDs: [])
-    let next = try EagleLibraryImport.importAsset(changed, plan: plan, into: model,
-      prompts: prompts, folders: folders, destinations: [:], previous: previous[first.id] ?? [])
+    let next = try await importAsset(changed, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: [:], previous: previous[first.id] ?? [])
     XCTAssertFalse(next.wasDuplicate)
     XCTAssertNotEqual(next.item.id, initial.item.id)
     XCTAssertEqual(model.items.count, 2)
-    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: initial.item))), Data("video version A".utf8))
-    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: next.item))), Data("video version B".utf8))
+    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: initial.item))), original)
+    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: next.item))), bytes)
+    let candidates = [initial.item.id, next.item.id]
+    let repeatImport = try await importAsset(changed, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: [:], previous: candidates)
+    XCTAssertTrue(repeatImport.wasDuplicate)
+    XCTAssertEqual(repeatImport.item, next.item)
+    XCTAssertEqual(model.items.count, 2)
   }
 
-  @MainActor func testExistingImageMetadataAndFolderAreKeptWhenBytesAlreadyExist() throws {
+  @MainActor func testExistingImageMetadataAndFolderAreKeptWhenBytesAlreadyExist() async throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }
     let file = root.appendingPathComponent("original.png")
@@ -142,18 +194,68 @@ final class EagleLibraryImportTests: XCTestCase {
     let source = try asset(file: file)
     let plan = plan(asset: source, root: root)
     let names = try EagleLibraryImport.folderNames(for: [source], plan: plan, existing: folders.folders)
-    let destinations = try EagleLibraryImport.createFolders(names: names, plan: plan, folders: folders)
-    let result = try EagleLibraryImport.importAsset(source, plan: plan, into: model,
-      prompts: prompts, folders: folders, destinations: destinations)
+    let result = try await importAsset(source, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: names)
     XCTAssertTrue(result.wasDuplicate)
     XCTAssertEqual(result.item, existing)
     XCTAssertEqual(model.items.count, 1)
     XCTAssertEqual(prompts.imageTags[existing.id], ["原有标签"])
     XCTAssertEqual(prompts.savedImageDescriptions[existing.id], "原有描述")
     XCTAssertEqual(folders.folderID(for: existing.id), existingFolder.id)
+    XCTAssertEqual(folders.folders, [existingFolder])
   }
 
-  @MainActor func testRawReceiptPreservesFieldsBeyondEditorLimitsAndAllFolderMemberships() throws {
+  @MainActor func testRepeatImportPublishesOnlyNewInformationAndKeepsManualTags() async throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("reference.png")
+    try TestRaster.writePNG(to: file)
+    let source = try asset(file: file, folderIDs: [])
+    let plan = plan(asset: source, root: root)
+    let (model, prompts, folders) = environment(root: root)
+    let store = try XCTUnwrap(model.store)
+    let item = try store.importCopy(from: file, imageOrigin: .file, preservingMetadata: true).item
+    model.items = store.items
+    try prompts.importMetadata(tags: ["手动"], description: nil, for: item.id)
+    var tags = 0, descriptions = 0, records = 0
+    let observer = prompts.$imageTags.dropFirst().sink { _ in tags += 1 }
+    let notes = prompts.$savedImageDescriptions.dropFirst().sink { _ in descriptions += 1 }
+    let changes = model.$items.dropFirst().sink { _ in records += 1 }
+    defer { observer.cancel(); notes.cancel(); changes.cancel() }
+    for _ in 0..<2 {
+      let result = try await importAsset(source, plan: plan, into: model,
+        prompts: prompts, folders: folders, folderNames: [:])
+      XCTAssertTrue(result.wasDuplicate)
+      XCTAssertEqual(result.item, item)
+    }
+    XCTAssertEqual(tags, 0)
+    XCTAssertEqual(descriptions, 1)
+    XCTAssertEqual(records, 0)
+    XCTAssertEqual(prompts.imageTags[item.id], ["手动"])
+    XCTAssertEqual(prompts.savedImageDescriptions[item.id], source.description)
+    let disk = PinnedImageDescriptionStore(root: model.root, writeAccess: { false })
+    XCTAssertEqual(disk.tagsByImage, prompts.imageTags)
+    XCTAssertEqual(disk.descriptionsByImage, prompts.savedImageDescriptions)
+  }
+
+  func testLongAnnotationStopsBeforeAnEntireMultiScalarCharacterAndKeepsTheOriginal() throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("note.png")
+    try Data([1]).write(to: file)
+    let prefix = String(repeating: "绿", count: 899)
+    let original = prefix + "👩🏽‍🎨" + String(repeating: "风景", count: 1_000)
+    let source = try asset(file: file, description: original)
+    let metadata = EagleEditableMetadata(asset: source)
+    XCTAssertTrue(metadata.adjusted)
+    XCTAssertEqual(metadata.description, prefix)
+    XCTAssertEqual(source.description, original)
+    let exact = try asset(file: file, description: prefix + "色")
+    XCTAssertEqual(EagleEditableMetadata(asset: exact).description, exact.description)
+    XCTAssertFalse(EagleEditableMetadata(asset: exact).adjusted)
+  }
+
+  @MainActor func testRawReceiptPreservesFieldsBeyondEditorLimitsAndAllFolderMemberships() async throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }
     let file = root.appendingPathComponent("original.png")
@@ -164,8 +266,8 @@ final class EagleLibraryImportTests: XCTestCase {
     source.originalMetadata = Data("{\"unknownEagleField\":\"preserved\",\"width\":2400}".utf8)
     let plan = plan(asset: source, root: root)
     let (model, prompts, folders) = environment(root: root)
-    let result = try EagleLibraryImport.importAsset(source, plan: plan, into: model,
-      prompts: prompts, folders: folders, destinations: [:])
+    let result = try await importAsset(source, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: [:])
     let directory = model.root.appendingPathComponent("EagleImports/\(result.item.id.uuidString)")
     let fileURL = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory,
       includingPropertiesForKeys: nil).first)
@@ -182,7 +284,7 @@ final class EagleLibraryImportTests: XCTestCase {
       PinnedImageDescriptionStore.maximumDescriptionBytes)
   }
 
-  @MainActor func testMetadataFailureReportsSavedVideoAndRetryReusesIt() throws {
+  @MainActor func testMetadataFailureReportsSavedVideoAndRetryReusesIt() async throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }
     let file = root.appendingPathComponent("original.mov")
@@ -194,8 +296,8 @@ final class EagleLibraryImportTests: XCTestCase {
       writeAccess: { false })
     var failure: EagleImportAssetFailure?
     do {
-      _ = try EagleLibraryImport.importAsset(source, plan: plan, into: model,
-        prompts: refusing, folders: folders, destinations: [:])
+      _ = try await importAsset(source, plan: plan, into: model,
+        prompts: refusing, folders: folders, folderNames: [:])
       XCTFail("A denied metadata write should report the saved copy.")
     } catch let error as EagleImportAssetFailure {
       failure = error
@@ -207,8 +309,8 @@ final class EagleLibraryImportTests: XCTestCase {
     let pending = try EagleLibraryImport.previousImports(in: model)
     XCTAssertEqual(pending[source.id], [saved.savedItem.id])
 
-    let retried = try EagleLibraryImport.importAsset(source, plan: plan, into: model,
-      prompts: prompts, folders: folders, destinations: [:], previous: pending[source.id] ?? [])
+    let retried = try await importAsset(source, plan: plan, into: model,
+      prompts: prompts, folders: folders, folderNames: [:], previous: pending[source.id] ?? [])
     XCTAssertTrue(retried.wasDuplicate)
     XCTAssertEqual(retried.item.id, saved.savedItem.id)
     XCTAssertEqual(model.items.count, 1)

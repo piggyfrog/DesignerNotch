@@ -16,7 +16,9 @@ public final class PromptModelStore {
     root: URL, mayWrite: @escaping () -> Bool,
     manifest: @escaping (PromptModelID) -> PromptModelManifest = PromptModelCatalog.manifest
   ) {
-    self.root = root
+    // When LocalModels does not exist yet, Foundation can omit the directory hint.
+    // Preserve URL equality with the stage's parent for both installation and cancellation.
+    self.root = root.isFileURL && !root.hasDirectoryPath ? URL(fileURLWithPath: root.path, isDirectory: true) : root
     self.mayWrite = mayWrite
     self.manifest = manifest
   }

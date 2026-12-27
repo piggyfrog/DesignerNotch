@@ -4,6 +4,17 @@ import XCTest
 @testable import WorkbenchKit
 
 @MainActor final class ChromeCaptureTests: XCTestCase {
+  func testColdStartCollectionMarksBackgroundLaunchAndRetainsOnlyTheIsolatedRoot() {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    let configuration = DesignerNotchChromeHost.launchConfiguration(environment: [
+      "DESIGNER_ISLAND_DATA_ROOT": root, "UNRELATED_TEST_VALUE": "ignored"
+    ])
+    XCTAssertFalse(configuration.activates)
+    XCTAssertEqual(configuration.arguments, [DesignerNotchChromeHost.captureLaunchArgument])
+    XCTAssertEqual(configuration.environment, ["DESIGNER_ISLAND_DATA_ROOT": root])
+    XCTAssertFalse(DesignerNotchChromeHost.launchConfiguration(environment: [:]).activates)
+  }
+
   func testFramingRoundTripAndRejectsOversizePrefix() throws {
     let pipe = Pipe()
     try ChromeNativeFraming.write(.init(ok: true, title: "网页收藏"), to: pipe.fileHandleForWriting)

@@ -49,7 +49,7 @@ enum ChromeListing: String, Codable, Sendable {
   static let id = "dgpabhjfibiflookbppmkecahclbdhbd"
   static let store = URL(string: "https://chromewebstore.google.com/detail/\(id)")!
   static let guide = URL(string: "https://github.com/piggyfrog/DesignerNotch/blob/main/ChromeExtension/README.md")!
-  static let migration = URL(string: guide.absoluteString + "#退出测试或切回商店版")!
+  static let connection = URL(string: guide.absoluteString + "#连接设计岛")!
 }
 
 struct AppUpdateCatalog: Equatable, Codable, Sendable {

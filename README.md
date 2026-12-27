@@ -2,35 +2,35 @@
 
 # <img src="Assets/DesignerNotchIcon.png" width="40" alt="设计岛图标" align="absmiddle"> 设计岛 · Designer Notch
 
-把图片拖到 MacBook 刘海，随手截屏、取色，再把收藏的图片拖到桌面当参考图。需要整理素材时，打开独立的灵感库窗口，按画面描述找图、批量归类、调色或截取视频帧。
+把图片拖到 Mac 顶部的设计岛，随手截屏、取色，再把收藏的图片拖到桌面当参考图。需要整理素材时，打开独立的灵感库窗口，按画面描述找图、批量归类、调色或截取视频帧。
 
-**[下载设计岛 1.15.7 · Mac 安装包（18.5 MB）](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg)**　·　[安装指南](#安装与更新)　·　[版本变化](RELEASE_NOTES.md)　·　[全部功能](#主要功能)　·　[Chrome 测试版](#chrome-网页收藏)
+**[下载设计岛 1.15.9 · Mac 安装包（DMG）](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.9/DesignerNotch-1.15.9-arm64.dmg)**　·　[安装指南](#安装与更新)　·　[版本变化](RELEASE_NOTES.md)　·　[全部功能](#主要功能)　·　[安装 Chrome 正式版](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb)　·　[连接说明](#chrome-网页收藏)
 
-面向配备刘海屏的各代 MacBook Air 和 MacBook Pro。当前安装包需要 **Apple 芯片（M 系列）和 macOS 14 或更高版本**，不支持 Intel Mac。可在  →「关于本机」查看。项目基于 [Boring Notch](https://github.com/TheBoredTeam/boring.notch)，当前为公开过程版，持续更新维护中。
+适配配备刘海屏的各代 MacBook Air 和 MacBook Pro。使用外接扩展屏或无刘海 Mac 时，黑色入口位于屏幕顶部菜单栏正中。当前安装包需要 **Apple 芯片（M 系列）和 macOS 14 或更高版本**，不支持 Intel Mac。可在  →「关于本机」查看。项目基于 [Boring Notch](https://github.com/TheBoredTeam/boring.notch)，当前为公开过程版，持续更新维护中。
 
-> **双击后没弹窗口？** 设计岛默认驻留在屏幕顶部，通常不会在程序坞（Dock）显示图标。点击右上方菜单栏里的设计岛图标（形似刘海，下方有一个小圆点），选择「打开灵感库窗口」。也可以把鼠标移到屏幕顶部正中，双击刘海打开工作台。[仍然没有反应](#打开后没反应怎么办)
+> **从哪里打开灵感库？** 设计岛驻留在屏幕顶部，通常不会在程序坞（Dock）显示图标。点击右上方菜单栏里的设计岛图标（形似刘海，下方有一个小圆点），选择「打开灵感库窗口」。也可以把鼠标移到屏幕顶部正中，双击黑色入口打开工作台。[仍然没有反应](#打开后没反应怎么办)
 
 ![灵感库独立窗口，左侧按项目分类，中间浏览十张创意素材，右侧查看选中人像的标签和描述](Assets/Screenshots/library.jpg)
 
 **灵感库一览**　左侧切换文件夹，中间浏览瀑布流，选中一张图就能在右侧查看标签和描述。[查看各功能截图](#主要功能)
 
-<sub>界面截自设计岛 1.15.7 的原生窗口、界面组件和 Chrome 扩展 0.3.6。独立演示库使用 AI 生成的样图，视频由样图制成，标签和描述为手动填写的示例。点击截图可放大查看。</sub>
+<sub>下方功能截图取自设计岛 1.15.7 的原生窗口、界面组件和 Chrome 扩展 0.3.6。独立演示库使用 AI 生成的样图，视频由样图制成，标签和描述为手动填写的示例。点击截图可放大查看。</sub>
 
 ## 安装与更新
 
 ### 1. 下载 Mac 应用
 
-在 [v1.15.7 发布页](https://github.com/piggyfrog/DesignerNotch/releases/tag/v1.15.7) 的 **Assets** 中选择 [DesignerNotch-1.15.7-arm64.dmg](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg)。安装主应用只需这个文件。以 `.sha256` 结尾的文件用于校验，**Source code (zip)** 用于本地加载 Chrome 扩展或自行构建。
+在 [v1.15.9 发布页](https://github.com/piggyfrog/DesignerNotch/releases/tag/v1.15.9) 的 **Assets** 中选择 [DesignerNotch-1.15.9-arm64.dmg](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.9/DesignerNotch-1.15.9-arm64.dmg)。安装主应用只需这个文件。以 `.sha256` 结尾的文件用于校验，网页收藏请直接[安装 Chrome 正式版](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb)，再按[连接说明](#chrome-网页收藏)完成首次设置。
 
 本版采用临时签名，**尚未通过 Apple 公证**。请从本项目的 GitHub 发布页下载，建议先校验文件。校验只能确认文件与发布版本一致。
 
 <details>
 <summary>如何核对下载的 DMG（SHA-256）</summary>
 
-将 [校验文件](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.7/DesignerNotch-1.15.7-arm64.dmg.sha256) 和 DMG 放在「下载」文件夹，保留原文件名。打开 Mac 自带的「终端」，粘贴下面这一行并回车。
+将 [校验文件](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.9/DesignerNotch-1.15.9-arm64.dmg.sha256) 和 DMG 放在「下载」文件夹，保留原文件名。打开 Mac 自带的「终端」，粘贴下面这一行并回车。
 
 ```sh
-cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
+cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.9-arm64.dmg.sha256
 ```
 
 看到文件名后显示 `OK` 即通过。若显示 `FAILED`，请停止安装并从发布页重新下载。若提示找不到文件，请检查保存位置和文件名。
@@ -45,7 +45,15 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 
 ### 3. 确认启动成功
 
-在屏幕顶部菜单栏点击设计岛图标。菜单第一行应显示 **设计岛 1.15.7**。选择「打开灵感库窗口」→「导入素材…」，任选一张本地图片。看到缩略图后，右键选择「固定到图钉栏」，将鼠标移到刘海，再把图钉拖到桌面，就能得到第一张悬浮参考图。
+首次主动打开设计岛时，会出现四步「使用指南」。可以在示例里找到顶部入口、拖图收藏、摆放桌面参考图，再试试按标签搜图。练习只使用示例素材，可以跳过。
+
+<p align="center">
+  <img src="Assets/Screenshots/first-launch.png" width="532" alt="设计岛使用指南第一步，指向顶部菜单栏中央的刘海入口">
+</p>
+
+升级用户可在菜单栏的设计岛图标下选「使用指南…」。在灵感库窗口也能按 **⌘/** 重看。点「操作速查」可搜索具体功能。
+
+在屏幕顶部菜单栏点击设计岛图标。菜单第一行应显示 **设计岛 1.15.9**。选择「打开灵感库窗口」→「导入素材…」，任选一张本地图片。看到缩略图后，右键选择「固定到图钉栏」，将鼠标移到刘海，再把图钉拖到桌面，就能得到第一张悬浮参考图。
 
 **这一步无需安装 Qwen、Chrome 扩展或 Python。** 需要自动标注时再[安装本地模型](#安装本地模型)，需要从浏览器批量收藏时再[连接 Chrome](#chrome-网页收藏)。
 
@@ -78,7 +86,7 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 
 | 想做什么 | 操作 |
 | --- | --- |
-| 打开工作台 | 悬停在刘海上查看工具和图钉，双击展开或收起。外接屏幕顶部也有黑色入口。菜单栏可展开、完全收起或隐藏设计岛。 |
+| 打开工作台 | 悬停在刘海上查看工具和图钉，双击展开或收起。外接屏和无刘海 Mac 的黑色入口与两侧按钮都位于系统菜单栏内。菜单栏可展开、完全收起或隐藏设计岛。 |
 | 固定和整理图片 | 从灵感库固定图片，也可以拖到图钉栏。点击预览，拖动调整顺序，右键复制、左右移动或取消固定。拖到浮动垃圾桶只解除固定，库中原图保留。 |
 | 对照设计稿 | 把图钉拖到桌面，移动参考图，拖边框等比缩放。悬停显示关闭按钮和最多三个标签。右键可复制、重新载入或关闭。 |
 | 批量管理参考图 | 单击刘海显示图钉栏工具，可关闭全部悬浮参考图或清空图钉栏。也可从菜单栏选择「恢复上次参考窗」。关闭参考窗与删除素材相互独立。 |
@@ -93,11 +101,11 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
   <a href="Assets/Screenshots/review.png"><img src="Assets/Screenshots/review.png" width="54%" alt="走查红色灵感文件夹，核对四张候选图及其所在文件夹"></a>
 </p>
 
-- **导入**　拖入本地文件，或在「导入素材…」旁点下拉箭头，粘贴图片、输入图片或视频直链、添加文本、截取屏幕区域或导入文件包。视频直链支持 MP4、MOV、M4V。普通网页地址可能无法直接返回媒体文件。
+- **导入**　拖入本地文件，或在「导入素材…」旁点下拉箭头，粘贴图片、输入图片或视频直链、添加文本、截取屏幕区域或导入文件包。重复的本地图片和视频可复用库中素材，并从「上次导入的重复项…」找回。视频直链支持 MP4、MOV、M4V。普通网页地址可能无法直接返回媒体文件。
 - **浏览**　可用岛内紧凑图库或独立窗口。瀑布流支持调整缩略图大小、悬停查看素材信息、按名称或添加时间排序、查看已固定素材，以及显示或隐藏详情栏。纯网址记录在图库中隐藏。
-- **搜索**　按名称、原始标题、文字、标签、描述或来源网址查找。在岛内图库还能按标签筛选。可组合标签，也可以输入「蓝色背景的玻璃瓶」等短句。匹配依据是已保存的标签和描述，离线也能搜索。
+- **搜索**　按名称、原始标题、文字、标签、描述或来源网址查找。用搜索框右侧的标签图标筛选，支持在当前文件夹里继续搜索。可以输入「蓝色背景的玻璃瓶」或「海报，不要人像」。匹配依据是已保存的标签和描述，离线也能搜索。
 - **文件夹**　创建、编辑或移除文件夹，手动移入或移出素材。填好文件夹描述后点「走查图库…」，预览并勾选匹配的图片，再确认移入。移除文件夹后素材仍在「全部素材」。
-- **素材详情**　查看尺寸、添加时间、标签、描述与来源，打开或复制来源网址，编辑标签，在访达中显示本地文件，或导出单个副本。
+- **素材详情**　查看尺寸、添加时间、标签、描述与来源，可手动改名、编辑标签和描述，保存后可撤销。改名不改变原文件名，仍能按原名搜索。也可以复制来源网址、定位本地文件或导出副本。
 - **恢复**　在「最近删除」里预览、复制图片或恢复素材。原来固定的图片在条件允许时可恢复图钉。部分入库失败的文件可在「待恢复素材」中重试或另存。
 
 ### 图片工作室与视频编辑
@@ -149,6 +157,8 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 | 使用位置 | 按键 | 操作 |
 | --- | --- | --- |
 | 设计岛处于前台 | ⌘L | 打开灵感库窗口 |
+| 灵感库窗口 | ⌘/ | 打开使用指南 |
+| 灵感库窗口 | 方向键 / 空格 / ⌘C | 在图库中选图、预览或复制图片 |
 | 灵感库窗口 | ⌘O / ⌘F | 导入本地素材 / 聚焦搜索 |
 | 灵感库 | ⇧⌘V | 直接粘贴图片到灵感库，与「粘贴并保存」到剪贴板库分开 |
 | 图钉栏 | ⌥ Option + 拖动 | 拖出文件副本 |
@@ -156,15 +166,26 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 
 ## 安装本地模型
 
-安装包内含推理助手，模型权重按需下载。首次导入图片后，在灵感库点「安装 Qwen」，等待应用下载、校验并安装 **Qwen3.5 2B 4-bit**（约 1.75 GB）。模型从 Hugging Face 下载。安装时可查看来源或取消，失败后可重试。安装完成后会继续处理待分析的素材。
+安装包内含推理助手，模型权重按需下载。在灵感库齿轮菜单打开「本地模型…」，点「安装 Qwen」，等待应用下载、校验并安装 **Qwen3.5 2B 4-bit**（约 1.75 GB）。模型从 Hugging Face 下载。安装时可查看来源或取消，失败后可重试。安装完成后会继续处理待分析的素材。
 
 - **自动标注**　根据图片和视频内容生成名称、短标签和中英描述，随素材保存在本机。可以补全缺少信息的图片，或从图钉栏批量补全固定图片。
-- **重新生成**　选中素材，在详情栏点击「重新生成图片信息」或「重新生成视频信息」。此操作会替换现有名称、标签和描述。
-- **手动调整**　添加、移除或调整标签顺序，在「图片描述」中修改、复制和保存描述。需要释放模型空间时，可从本地模型选项移除模型。
+- **重新生成**　选中素材，在详情栏点击「重新生成图片信息」或「重新生成视频信息」。可点「对比」查看名称、标签和描述的变化，点「撤销生成」恢复。
+- **手动标注**　在「本地模型…」关闭「自动标注」，仍然可以手动改名、整理标签、编辑图片和视频的描述。模型也可从本机安装或移除。
 
 ## Chrome 网页收藏
 
-按项目的[上架公告](Updates/chrome.json)，Chrome 商店版「设计岛 · 网页收藏」仍在审核中。可以先用 **0.3.6 测试版**。仅使用 Mac 应用的读者可以跳过本节。
+**[「设计岛 · 网页收藏」正式版已在 Chrome 网上应用店公开发布，点击安装](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb)**。当前扩展版本为 0.3.6，需要 Google Chrome 120 或更新版本。只使用 Mac 应用可以跳过这一节。
+
+1. 把设计岛放入 Mac 的「应用程序」并打开。在[商店页面](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb)点「添加至 Chrome」。
+2. 首次使用时，在 Mac「终端」运行下面这行命令，连接应用自带的接收端。无需管理员权限或 Python。
+
+   ```sh
+   /bin/zsh '/Applications/设计岛.app/Contents/Resources/register-designer-chrome-store-host.sh'
+   ```
+
+3. 提示已注册后，刷新普通网页。右键图片选「保存到设计岛灵感库」，然后在灵感库里打开图片确认。
+
+[查看连接说明和常见问题](ChromeExtension/README.md#连接设计岛) · [扩展隐私政策](ChromeExtension/PRIVACY.md)
 
 **只收想要的两张图**　点「批量收藏本页素材」，勾选人像和书籍装帧，确认顶部显示「已选 2 / 3」，再点「添加选中素材」。
 
@@ -176,23 +197,6 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 - **单张收藏**　从普通网页拖图片到刘海，右键图片选择「保存到设计岛灵感库」，或在扩展菜单中选择「点选图片或视频」「截取可见图片」。
 - **批量收藏**　选择「批量收藏本页素材」，在预览列表勾选后点「添加选中素材」。Pinterest 支持单独导入当前页面已加载的图片，可以先滚动页面再筛选。
 - **网页视频**　支持部分未加密的 HLS 点播和单时段 MP4 DASH 点播。也可以导入已获授权并持有对应密钥的本地 AES-128 HLS 文件。部分站点、直播及受 DRM 保护的内容无法直接收藏。
-
-<details>
-<summary>在本机安装 Chrome 测试版（需要 Chrome 120 或更高版本及 Python 3）</summary>
-
-1. 确认「设计岛」已放入 Mac 的「应用程序」并能打开。[下载 1.15.7 源码 ZIP](https://github.com/piggyfrog/DesignerNotch/archive/refs/tags/v1.15.7.zip)，解压并保留整个文件夹。
-2. 在 Chrome 地址栏输入 `chrome://extensions/`，开启「开发者模式」，点「加载已解压的扩展程序」，选择 **`DesignerNotch-1.15.7/ChromeExtension`**。确认扩展卡片显示 0.3.6。
-3. 如果解压文件夹位于「下载」，在 Mac「终端」运行下面的命令。它会将设计岛接收端切换为仅允许测试版连接。其他路径或同时保留两个版本的连接，请看[详细教程](ChromeExtension/README.md)。
-
-   ```sh
-   cd "$HOME/Downloads/DesignerNotch-1.15.7" && /bin/zsh scripts/register-designer-chrome-host.sh
-   ```
-
-4. 看到「已注册设计岛 Chrome 接收端」后，刷新普通网页。右键一张图片并选择「保存到设计岛灵感库」，再从菜单栏打开灵感库窗口，确认图片可预览。
-
-</details>
-
-[完整安装教程和连接排查](ChromeExtension/README.md) · [扩展隐私政策](ChromeExtension/PRIVACY.md)
 
 ## 节省网页图片占用的空间
 
@@ -217,7 +221,7 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 | 目的 | 选择 | 结果 |
 | --- | --- | --- |
 | 日常备份 | 创建备份… | 生成 `.designerlibrary` 文件夹。在线收藏保留网址、缩略图和搜索信息。 |
-| 换电脑并带上原图 | 打包导出… | 生成单个 `.designerpack` 文件。会联网取回并校验库中在线原图，取回失败时停止导出。 |
+| 换电脑并带上原图 | 打包导出… | 生成单个 `.designerpack` 文件。默认取回并校验在线原图。取消勾选「包含在线原图」可保留网址、缩略图和标注，之后查看原图仍需联网。 |
 | 恢复或切换 | 从备份恢复… / 导入设计岛文件包… | 校验后恢复为独立资料库，确认后再切换。也可用「打开其他资料库…」选择已有的库。 |
 | 从 Eagle 迁入 | 导入 Eagle 文件包… | 选择 `.eaglepack`，预览并勾选图片和视频后加入当前库。可查看导入规则、跳过项和结果，重复图片可复用，停止后保留已完成项目，失败项可重试。 |
 
@@ -227,7 +231,7 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.7-arm64.dmg.sha256
 
 从 0.14.47 起，设计岛默认每天检查 GitHub 上的公开发行（含过程版）和 Chrome 上架公告。也可在菜单栏选择「检查更新…」，或关闭「自动检查更新」。
 
-有新版本时，可在工作台或灵感库选择「查看更新」「稍后提醒」（24 小时后）或「跳过此版」。查看更新会打开下载页，下载和替换步骤见[安装与更新](#安装与更新)。商店版公开可安装且项目更新公告后，应用会提示一次，并提供[从测试版迁移的说明](ChromeExtension/README.md#退出测试或切回商店版)。
+有新版本时，可在工作台或灵感库选择「查看更新」「稍后提醒」（24 小时后）或「跳过此版」。查看更新会打开下载页，下载和替换步骤见[安装与更新](#安装与更新)。收到 Chrome 正式版上架公告后，应用会提示一次。可点「前往商店」安装扩展，按[连接说明](ChromeExtension/README.md#连接设计岛)注册 Mac 接收端。
 
 ## 数据与权限
 

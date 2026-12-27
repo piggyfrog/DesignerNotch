@@ -83,14 +83,14 @@ struct AppUpdateView: View {
         }
       }
       if listing == .available {
-        Text("已使用测试版？请先停用测试版，再按迁移说明连接商店版。")
+        Text("首次使用时，请在 Chrome 添加扩展，再按连接说明注册 Mac 接收端。")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 18) {
-          link("迁移说明", .guide)
+          link("连接说明", .guide)
           if page.newer != nil { link("前往商店", .store) }
         }
       } else if page.manual {
-        link("查看测试版教程", .guide)
+        link("连接说明", .guide)
       }
     }
   }

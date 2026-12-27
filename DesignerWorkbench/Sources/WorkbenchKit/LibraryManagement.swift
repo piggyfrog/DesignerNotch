@@ -7,25 +7,51 @@ import IslandCore
 import UniformTypeIdentifiers
 
 struct LibrarySummary: Sendable {
+  struct Online: Sendable, Equatable {
+    var count = 0
+    var originalBytes: Int64 = 0
+    var thumbnailBytes: Int64 = 0
+  }
   let root: URL
   let itemCount: Int
+  let hiddenLinkCount: Int
   let assetBytes: Int64
   let deletedBytes: Int64
   let modelBytes: Int64
   let freeBytes: Int64
   var awaitingFirstItem = false
+  var online = Online()
+  var previewCacheBytes: Int64?
+  var indexVersion: LocalFileVersion?
+
+  var countDescription: String {
+    let visible = "\(itemCount.formatted()) 项素材"
+    return hiddenLinkCount == 0 ? visible : visible + " · 另有 \(hiddenLinkCount.formatted()) 条隐藏链接"
+  }
+
+  var stillMatchesPreview: Bool {
+    guard let indexVersion, LocalStateIO.isPlainDirectoryOrMissing(root) else { return false }
+    let shelf = root.appendingPathComponent("Shelf")
+    return LocalStateIO.isPlainDirectoryOrMissing(shelf)
+      && indexVersion.matches(shelf.appendingPathComponent("shelf.json"))
+  }
 }
 
 enum LibraryManagementError: LocalizedError {
-  case invalidLibrary, invalidBackup, unsafePath, destinationExists, changed
+  case invalidLibrary, invalidBackup, unsafePath, destinationExists, changed, disconnected, previewChanged
+  case inUse, cannotWrite
 
   var errorDescription: String? {
     switch self {
     case .invalidLibrary: "请选择包含 Shelf 文件夹的设计岛资料库。"
     case .invalidBackup: "备份不完整或校验失败，请选择其他备份。"
     case .unsafePath: "资料库包含无法安全读取的路径。"
-    case .destinationExists: "目标目录已存在，请选择新的备份名称。"
+    case .destinationExists: "目标名称已被使用，请换一个名称或位置。"
     case .changed: "资料库在备份过程中发生变化，请稍后重试。"
+    case .disconnected: "仍无法连接上次的资料库。请检查磁盘，或手动选择资料库。"
+    case .previewChanged: "目标资料库已断开或发生变化。请重新检查后再打开。"
+    case .inUse: "暂时无法打开这个资料库。如果其他应用正在使用，请先关闭后再试。"
+    case .cannotWrite: "无法写入目标资料库。请检查磁盘是否只读，或选择其他资料库。"
     }
   }
 }
@@ -33,7 +59,7 @@ enum LibraryManagementError: LocalizedError {
 /// Backups retain the original store layout and include a checked list of their contents.
 /// Model weights can be installed again and are excluded along with transient receiver files.
 enum LibraryArchive {
-  private static let receiptName = "designer-library-backup.json"
+  static let receiptName = "designer-library-backup.json"
   private static let excluded = Set([".writer-lock", "ChromeInbox", "ChromeNotchDrags", "LocalModels",
     OnlineImagePipeline.cacheFolder, "web-image-storage.json"])
 
@@ -58,17 +84,54 @@ enum LibraryArchive {
     try readSummary(root, allowNewShelf: false)
   }
 
+  /// Only the explicit New Library command writes a new empty index. A failed
+  /// preview, an unavailable disk or a damaged library must never take this path.
+  static func createEmpty(at destination: URL, outside current: URL) throws -> LibrarySummary {
+    try Task.checkCancellation()
+    try validateDestination(destination, outside: current)
+    var parent = destination.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+    while parent.pathComponents.count > 1 {
+      // A nested library would be swept into the enclosing library's backup.
+      if FileManager.default.fileExists(atPath: parent.appendingPathComponent("Shelf/shelf.json").path)
+        || isBackup(parent) {
+        throw LibraryManagementError.unsafePath
+      }
+      parent.deleteLastPathComponent()
+    }
+    let stage = try makeStage(beside: destination)
+    var committed = false
+    defer { if !committed { try? FileManager.default.removeItem(at: stage) } }
+    let shelf = stage.appendingPathComponent("Shelf", isDirectory: true)
+    try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: false,
+      attributes: [.posixPermissions: 0o700])
+    try LocalStateIO.writeAtomic(JSONEncoder().encode([ShelfItem]()),
+      to: shelf.appendingPathComponent("shelf.json"), maxBytes: 32_000_000)
+    _ = try inspect(stage)
+    try Task.checkCancellation()
+    try validateDestination(destination, outside: current)
+    try FileManager.default.moveItem(at: stage, to: destination)
+    committed = true
+    return try inspect(destination)
+  }
+
   /// Only a known, open store can be empty before its first save. External selections,
   /// backup creation and restoration always require the on-disk index.
   static func currentSummary(_ root: URL, emptyStore: Bool) throws -> LibrarySummary {
-    try readSummary(root, allowNewShelf: emptyStore)
+    var summary = try readSummary(root, allowNewShelf: emptyStore)
+    // Previews are disposable and excluded from backups. A missing or
+    // unreadable cache must never prevent inspection of the actual library.
+    summary.previewCacheBytes = try? OnlineImagePipeline.cachedBytes(in: root)
+    try Task.checkCancellation()
+    return summary
   }
 
   private static func readSummary(_ root: URL, allowNewShelf: Bool) throws -> LibrarySummary {
     try requireDirectory(root)
     let directory = root.appendingPathComponent("Shelf")
     guard LocalStateIO.isPlainDirectoryOrMissing(directory) else { throw LibraryManagementError.unsafePath }
-    let hasIndex = try LocalStateIO.regularFileSize(directory.appendingPathComponent("shelf.json")) != nil
+    let index = directory.appendingPathComponent("shelf.json")
+    let hasIndex = try LocalStateIO.regularFileSize(index) != nil
+    let version = hasIndex ? LocalFileVersion.read(index, byteLimit: .max) : nil
     if !hasIndex {
       guard allowNewShelf, try LocalStateIO.itemExists(directory),
         try FileManager.default.contentsOfDirectory(atPath: directory.path).allSatisfy({ $0 == ".DS_Store" })
@@ -77,19 +140,31 @@ enum LibraryArchive {
     let shelf = try ShelfStore(root: directory, limits: .library,
       createIfMissing: false, keepsDeletedItems: true, writeAccess: { false })
     try validateMetadata(in: root)
-    for item in shelf.items where item.filename != nil {
+    var assetBytes: Int64 = 0
+    var online = LibrarySummary.Online()
+    var count = 0
+    for item in shelf.items {
       try Task.checkCancellation()
-      guard let file = shelf.fileURL(for: item), try LocalStateIO.regularFileSize(file) != nil else {
+      if ShelfGalleryCategory.kind(of: item).isVisible { count += 1 }
+      if let text = item.text { assetBytes += Int64(text.utf8.count); continue }
+      guard let file = shelf.fileURL(for: item), let size = try LocalStateIO.regularFileSize(file) else {
         throw LibraryManagementError.invalidLibrary
+      }
+      assetBytes += Int64(size)
+      if let remote = item.onlineImage {
+        online.count += 1
+        online.originalBytes += Int64(remote.bytes)
+        online.thumbnailBytes += Int64(size)
       }
     }
     let capacity = try root.resourceValues(forKeys: [
       .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey,
     ])
-    return LibrarySummary(root: root, itemCount: shelf.items.filter { ShelfGalleryCategory.kind(of: $0).isVisible }.count, assetBytes: Int64(shelf.usedBytes),
+    return LibrarySummary(root: root, itemCount: count, hiddenLinkCount: shelf.items.count - count, assetBytes: assetBytes,
       deletedBytes: Int64(shelf.deletedBytes), modelBytes: try directoryBytes(root.appendingPathComponent("LocalModels")),
       freeBytes: capacity.volumeAvailableCapacityForImportantUsage
-        ?? capacity.volumeAvailableCapacity.map(Int64.init) ?? 0, awaitingFirstItem: !hasIndex)
+        ?? capacity.volumeAvailableCapacity.map(Int64.init) ?? 0, awaitingFirstItem: !hasIndex, online: online,
+      indexVersion: version)
   }
 
   private struct MetadataDescription: Decodable {
@@ -152,50 +227,150 @@ enum LibraryArchive {
     try Task.checkCancellation()
     try FileManager.default.moveItem(at: stage, to: destination)
     committed = true
-    return LibrarySummary(root: destination, itemCount: summary.itemCount, assetBytes: summary.assetBytes,
-      deletedBytes: summary.deletedBytes, modelBytes: 0, freeBytes: summary.freeBytes)
+    return LibrarySummary(root: destination, itemCount: summary.itemCount, hiddenLinkCount: summary.hiddenLinkCount,
+      assetBytes: summary.assetBytes,
+      deletedBytes: summary.deletedBytes, modelBytes: 0, freeBytes: summary.freeBytes, online: summary.online)
   }
 
-  /// Resolve originals in a disposable snapshot only. Never change the live library to export a package.
-  static func completePackage(from root: URL, at destination: URL, using pipeline: OnlineImagePipeline)
-    async throws -> LibrarySummary
+  /// Reuse the existing backup format. Stream known local files with their
+  /// expected contents, then append each verified online original in turn.
+  private struct PendingPackage {
+    let writer: SafePackageArchive.Writer
+    let root: URL
+    let before: Inventory
+    let originals: [ShelfStore.PackageOriginal]
+    let receipt: Data
+    let summary: LibrarySummary
+
+    func finish() throws -> LibrarySummary {
+      guard try inventory(root, excluding: excluded) == before else { throw LibraryManagementError.changed }
+      try writer.appendData(receipt, path: receiptName)
+      try writer.publish()
+      return summary
+    }
+  }
+
+  static func packageSnapshot(from root: URL, at destination: URL) throws -> LibrarySummary {
+    try preparePackage(from: root, at: destination, resolveOriginals: false).finish()
+  }
+
+  static func completePackage(from root: URL, at destination: URL, using pipeline: OnlineImagePipeline,
+    includeOnlineOriginals: Bool = true,
+    progress: @Sendable (PackageProgress) -> Void = { _ in }) async throws -> LibrarySummary
   {
-    try validateDestination(destination, outside: root)
-    let shelf = try ShelfStore(root: root.appendingPathComponent("Shelf"), limits: .library,
-      createIfMissing: false, writeAccess: { false })
-    guard shelf.items.contains(where: { $0.onlineImage != nil }) else {
-      return try LibraryPackage.create(from: root, at: destination)
-    }
-    let workspace = try OnlineImagePipeline.workspace()
-    defer { try? FileManager.default.removeItem(at: workspace) }
-    let staging = workspace.appendingPathComponent("library")
-    try LocalStateIO.ensureDirectory(staging, create: true)
-    let before = try inventory(root, excluding: excluded)
-    try copy(before, from: root, to: staging)
-    let staged = try ShelfStore(root: staging.appendingPathComponent("Shelf"), limits: .library,
-      createIfMissing: false)
-    for item in staged.items {
-      guard let online = item.onlineImage, let url = item.originalImageURL else { continue }
+    progress(.checking)
+    let package = try preparePackage(from: root, at: destination, resolveOriginals: includeOnlineOriginals,
+      progress: progress)
+    for (index, entry) in package.originals.enumerated() {
       try Task.checkCancellation()
-      let bytes = try await pipeline.originalData(online, at: url)
-      let source = workspace.appendingPathComponent("original." + online.fileExtension)
-      try LocalStateIO.writeAtomic(bytes, to: source, maxBytes: online.bytes)
-      _ = try staged.restoreOriginal(item, from: source)
-      try FileManager.default.removeItem(at: source)
+      progress(.downloading(index: index + 1, total: package.originals.count, title: entry.title))
+      let data: Data
+      do { data = try await pipeline.originalData(entry.original, at: entry.url) }
+      catch let reason as OnlineImageFailure {
+        throw PackageOriginalFailure(id: entry.id, title: entry.title, reason: reason)
+      }
+      try package.writer.appendData(data, path: "Shelf/" + entry.filename)
     }
-    guard try inventory(root, excluding: excluded) == before else { throw LibraryManagementError.changed }
-    return try LibraryPackage.create(from: staging, at: destination)
+    progress(.verifying)
+    return try package.finish()
   }
 
-  static func restore(from backup: URL, at destination: URL) throws -> LibrarySummary {
+  private static func preparePackage(from root: URL, at destination: URL, resolveOriginals: Bool,
+    progress: (PackageProgress) -> Void = { _ in }) throws -> PendingPackage
+  {
+    try Task.checkCancellation()
+    try validateDestination(destination, outside: root)
+    let before = try inventory(root, excluding: excluded)
+    try validate(before)
+    let summary = try inspect(root)
+    let writer = try SafePackageArchive.Writer(from: root, at: destination)
+    for directory in before.directories { try writer.appendDirectory(directory) }
+    var originals: [ShelfStore.PackageOriginal] = []
+    var skipped: Set<String> = []
+    var files: [FileRecord] = []
+    let includeOriginals = resolveOriginals && summary.online.count > 0
+    if includeOriginals {
+      let shelf = try ShelfStore(root: root.appendingPathComponent("Shelf"), limits: .library,
+        createIfMissing: false, writeAccess: { false })
+      let manifest = try shelf.portableManifest()
+      originals = manifest.originals
+      let index = "Shelf/shelf.json"
+      skipped.insert(index)
+      files.append(FileRecord(path: index, bytes: Int64(manifest.data.count), sha256: OnlineImage.digest(manifest.data)))
+      for entry in originals {
+        skipped.insert("Shelf/" + entry.thumbnail)
+        files.append(FileRecord(path: "Shelf/" + entry.filename, bytes: Int64(entry.original.bytes),
+          sha256: entry.original.sha256))
+      }
+      guard summary.online.count == originals.count, skipped.isSubset(of: Set(before.files.map(\.path)))
+      else { throw LibraryManagementError.changed }
+      try writer.appendData(manifest.data, path: index)
+    }
+    let local = before.files.filter { !skipped.contains($0.path) }
+    files.append(contentsOf: local)
+    let contents = Inventory(files: files.sorted { $0.path < $1.path }, directories: before.directories)
+    try validate(contents)
+    let receipt = try JSONEncoder().encode(Receipt(schema: 1, created: Date(), inventory: contents))
+    guard receipt.count <= 32_000_000 else { throw PackageArchiveError.tooLarge }
+    // Check expanded sizes before compressing a large selection or making
+    // network requests. The writer still checks each entry as it is emitted.
+    let limits = SafePackageArchive.Limits.standard
+    guard files.count + contents.directories.count + 1 <= limits.maxEntries else {
+      throw PackageArchiveError.tooLarge
+    }
+    var available = limits.maxTotalBytes - Int64(receipt.count)
+    for file in files {
+      guard file.bytes <= limits.maxFileBytes, file.bytes <= available else { throw PackageArchiveError.tooLarge }
+      available -= file.bytes
+    }
+    let total = local.reduce(Int64(0)) { $0 + $1.bytes }
+    var completed: Int64 = 0
+    var lastUpdate = ContinuousClock.now
+    progress(.writing(bytes: 0, total: total))
+    for file in local {
+      try writer.appendFile(file.path, size: file.bytes, sha256: file.sha256) { bytes in
+        let now = ContinuousClock.now
+        if now - lastUpdate >= .milliseconds(140) {
+          lastUpdate = now
+          progress(.writing(bytes: completed + bytes, total: total))
+        }
+      }
+      completed += file.bytes
+    }
+    progress(.writing(bytes: completed, total: total))
+    let delta = includeOriginals ? summary.online.originalBytes - summary.online.thumbnailBytes : 0
+    let result = LibrarySummary(root: destination, itemCount: summary.itemCount,
+      hiddenLinkCount: summary.hiddenLinkCount, assetBytes: summary.assetBytes + delta, deletedBytes: summary.deletedBytes,
+      modelBytes: 0, freeBytes: summary.freeBytes, online: includeOriginals ? .init() : summary.online)
+    return PendingPackage(writer: writer, root: root, before: before, originals: originals,
+      receipt: receipt, summary: result)
+  }
+
+  private static func verifiedInventory(of backup: URL) throws -> Inventory {
     try requireDirectory(backup)
-    try validateDestination(destination, outside: backup)
     guard let data = try LocalStateIO.readIfPresent(backup.appendingPathComponent(receiptName), maxBytes: 32_000_000),
       let receipt = try? JSONDecoder().decode(Receipt.self, from: data), receipt.schema == 1
     else { throw LibraryManagementError.invalidBackup }
     try validate(receipt.inventory)
     let before = try inventory(backup, excluding: [receiptName])
     guard before == receipt.inventory else { throw LibraryManagementError.invalidBackup }
+    return before
+  }
+
+  /// Only a private, freshly extracted package can be adopted by rename. If
+  /// Finder added anything outside the receipt, retain the filtered copy path.
+  static func inspectExtraction(_ backup: URL) throws -> (summary: LibrarySummary, needsCopy: Bool) {
+    let expected = try verifiedInventory(of: backup)
+    let summary = try inspect(backup)
+    var ignored = false
+    let current = try inventory(backup, excluding: [receiptName], ignoredFinderFile: { ignored = true })
+    guard current == expected else { throw LibraryManagementError.changed }
+    return (summary, ignored)
+  }
+
+  static func restore(from backup: URL, at destination: URL) throws -> LibrarySummary {
+    try validateDestination(destination, outside: backup)
+    let before = try verifiedInventory(of: backup)
     let stage = try makeStage(beside: destination)
     var committed = false
     defer { if !committed { try? FileManager.default.removeItem(at: stage) } }
@@ -216,7 +391,7 @@ enum LibraryArchive {
     else { throw LibraryManagementError.unsafePath }
   }
 
-  private static func validateDestination(_ destination: URL, outside source: URL) throws {
+  static func validateDestination(_ destination: URL, outside source: URL) throws {
     guard destination.isFileURL, !destination.lastPathComponent.isEmpty,
       !destination.path.utf8.contains(0) else { throw LibraryManagementError.unsafePath }
     try requireDirectory(destination.deletingLastPathComponent())
@@ -251,14 +426,17 @@ enum LibraryArchive {
     else { throw LibraryManagementError.invalidBackup }
   }
 
-  private static func inventory(_ root: URL, excluding omitted: Set<String>) throws -> Inventory {
+  private static func inventory(_ root: URL, excluding omitted: Set<String>, ignoredFinderFile: () -> Void = {}) throws
+    -> Inventory
+  {
     var files: [FileRecord] = []
     var directories: [String] = []
     func scan(_ directory: URL, prefix: String) throws {
       try requireDirectory(directory)
       for child in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
         try Task.checkCancellation()
-        if child.lastPathComponent == ".DS_Store" || (prefix.isEmpty && omitted.contains(child.lastPathComponent)) { continue }
+        if child.lastPathComponent == ".DS_Store" { ignoredFinderFile(); continue }
+        if prefix.isEmpty && omitted.contains(child.lastPathComponent) { continue }
         let relative = prefix + child.lastPathComponent
         guard validRelativePath(relative) else { throw LibraryManagementError.unsafePath }
         if LocalStateIO.isPlainDirectoryOrMissing(child) {
@@ -337,20 +515,20 @@ enum LibraryArchive {
 }
 
 enum EagleImportOutcome: Equatable {
-  case added, reused, incomplete(wasNew: Bool, reason: String), failed(String)
+  case added, reused, incomplete(wasNew: Bool, reason: String), libraryFull, failed(String)
 
   var addedThisSession: Bool {
     switch self {
     case .added: true
     case .incomplete(let wasNew, _): wasNew
-    case .reused, .failed: false
+    case .reused, .libraryFull, .failed: false
     }
   }
 
   var completed: Bool {
     switch self {
     case .added, .reused: true
-    case .incomplete, .failed: false
+    case .incomplete, .libraryFull, .failed: false
     }
   }
 
@@ -359,6 +537,7 @@ enum EagleImportOutcome: Equatable {
     case .added: "已添加"
     case .reused: "已复用"
     case .incomplete: "待补全"
+    case .libraryFull: "未添加"
     case .failed: "可重试"
     }
   }
@@ -368,21 +547,82 @@ enum EagleImportOutcome: Equatable {
     case .added: "已添加到灵感库，无需重复导入"
     case .reused: "已关联灵感库中的现有素材"
     case .incomplete(_, let reason): "素材已保存，重试可补全信息。\(reason)"
+    case .libraryFull: "新增素材已达上限。可在结束导入后切换资料库，再选择这项素材。"
     case .failed(let reason): reason
     }
   }
 }
 
+struct EagleImportIssues: Identifiable {
+  let id = UUID()
+  let rows: [LibraryImportIssue]
+  let guidance: String?
+  var list: String { rows.map(\.line).joined(separator: "\n") }
+
+  init?(plan: EagleImportPlan, outcomes: [String: EagleImportOutcome]) {
+    // Report only attempted rows. Unchecked and not-yet-processed items have
+    // no outcome, and preflight skips already have a separate report.
+    var entries: [(index: Int, name: String, reason: String)] = []
+    var seen = Set<String>(), repeated = Set<String>()
+    var full = true
+    for (index, asset) in plan.assets.enumerated() {
+      guard let status = outcomes[asset.id], !status.completed else { continue }
+      let name = asset.displayName
+      if !seen.insert(name).inserted { repeated.insert(name) }
+      let reason: String
+      switch status {
+      case .libraryFull: reason = "资料库已满，未添加"
+      case .failed(let message):
+        full = false
+        reason = "未添加 · " + Self.summary(message)
+      case .incomplete(_, let message):
+        full = false
+        reason = "文件已保存，信息待补全 · " + Self.summary(message)
+      case .added, .reused: continue
+      }
+      entries.append((index + 1, name, reason))
+    }
+    guard !entries.isEmpty else { return nil }
+    rows = entries.map { entry in
+      let title = repeated.contains(entry.name) ? "第 \(entry.index) 项 · \(entry.name)" : entry.name
+      return LibraryImportIssue(name: title, reason: entry.reason)
+    }
+    guidance = full ? "资料库已满。可复制下列未添加的文件名，结束导入后换一个资料库再选取。" : nil
+  }
+
+  private static func summary(_ message: String) -> String {
+    let text = message.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+      .joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    guard !text.isEmpty, !text.contains("/") else { return "请检查原文件和资料库" }
+    return text
+  }
+}
+
 @MainActor final class LibraryManagement: ObservableObject {
   @Published var showing = false {
-    didSet { if !showing && !busy { clearPresentation() } }
+    didSet {
+      guard showing != oldValue else { return }
+      if showing {
+        observeStorage()
+      } else {
+        storageObservation = nil
+        storageRefresh?.cancel()
+        storageRefresh = nil
+        if !busy { clearPresentation() }
+      }
+    }
   }
   @Published private(set) var summary: LibrarySummary?
   @Published private(set) var summaryError: String?
   @Published private(set) var candidate: LibrarySummary?
+  @Published private var reconnectionConfiguration: URL?
+  @Published var previousLibrary: URL?
   @Published private(set) var busy = false
   @Published private(set) var cancelling = false
   @Published private(set) var operation: String?
+  @Published private(set) var packageProgress: PackageProgress?
+  @Published private(set) var failedOriginalID: UUID?
+  @Published private(set) var exportedPackage: URL?
   @Published private(set) var error: String?
   @Published private(set) var notice: String?
   @Published private(set) var eaglePreview: EagleImportPlan?
@@ -405,6 +645,8 @@ enum EagleImportOutcome: Equatable {
   private var task: Task<Void, Never>?
   private var availabilityObservation: AnyCancellable?
   private var terminalObservation: AnyCancellable?
+  private var storageObservation: AnyCancellable?
+  private var storageRefresh: Task<Void, Never>?
   private var summaryRevision = 0
   private var eagleWorkspace: URL?
   private var eaglePartialImports: [String: [UUID]] = [:]
@@ -421,7 +663,8 @@ enum EagleImportOutcome: Equatable {
     let interaction = model.$capturing.combineLatest(model.$sampling, model.$presentingDialog,
       model.$previewingImage.map { $0 != nil }.removeDuplicates())
     availabilityObservation = interaction.combineLatest(
-      model.$pendingImports.map { $0 > 0 }.removeDuplicates(), prompts.$job.removeDuplicates()
+      model.$pendingImports.map { $0 > 0 }.removeDuplicates(), prompts.$job.removeDuplicates(),
+      model.$downloadingOriginals.map { !$0.isEmpty }.removeDuplicates()
     ).dropFirst().sink { [weak self] _ in
       guard let self, self.showing else { return }
       self.objectWillChange.send()
@@ -432,7 +675,31 @@ enum EagleImportOutcome: Equatable {
     }
   }
 
+  // Online conversions can finish after the sheet opens without touching
+  // pendingImports. Coalesce changes, and never scan on model progress ticks.
+  private func observeStorage() {
+    storageObservation = Publishers.Merge3(
+      model.$items.dropFirst().map { _ in () },
+      model.$deletedItems.dropFirst().map { _ in () },
+      prompts.$installed.removeDuplicates().dropFirst().map { _ in () }
+    ).sink { [weak self] _ in
+      guard let self, self.showing, self.canRefreshSummary else { return }
+      self.storageRefresh?.cancel()
+      self.storageRefresh = Task { @MainActor [weak self] in
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        guard let self, self.showing, self.canRefreshSummary else { return }
+        await self.refresh()
+      }
+    }
+  }
+
   var root: URL { model.root }
+  var remainingLibraryItems: Int? { model.remainingLibraryItems }
+  var eagleCapacityWarning: String? {
+    guard let remaining = remainingLibraryItems, eagleSelection.count > remaining else { return nil }
+    return remaining == 0 ? "资料库已满，仅能复用已有素材" : "最多新增 \(remaining.formatted()) 项，已有素材可复用"
+  }
+  var labellingInstalled: Bool { prompts.installed }
   var imageStorageMode: ImageStorageMode {
     get { model.imageStorageMode }
     set {
@@ -457,6 +724,7 @@ enum EagleImportOutcome: Equatable {
     if model.pendingImports > 0 || !model.webImageImports.isEmpty || !model.webVideoImports.isEmpty {
       return "正在导入素材"
     }
+    if !model.downloadingOriginals.isEmpty { return "正在取回在线原图" }
     if let job = prompts.job { return job == .download ? "正在安装本地模型" : "正在生成素材信息" }
     if model.capturing { return "正在截屏" }
     if model.sampling { return "正在取色" }
@@ -505,7 +773,34 @@ enum EagleImportOutcome: Equatable {
 
   func reportSwitchFailure(_ message: String) { error = message; showing = true }
 
+  var offersReconnection: Bool { reconnectionConfiguration != nil }
+  func offerReconnection(configuration: URL = LibraryLocation.configuration) {
+    // Keep the action available after closing the sheet. Only an explicit
+    // click resolves the saved location, and a separate confirmation opens it.
+    reconnectionConfiguration = configuration
+  }
+
+  func reconnectPreviousLibrary() {
+    guard let configuration = reconnectionConfiguration else { return }
+    previewLibrary {
+      guard let selection = try? LibraryLocation.selected(in: configuration) else {
+        throw LibraryManagementError.disconnected
+      }
+      return selection
+    }
+  }
+
   func revealCurrentLibrary() { NSWorkspace.shared.activateFileViewerSelecting([root]) }
+  func revealExport() {
+    guard let exportedPackage else { return }
+    guard (try? LocalStateIO.regularFileSize(exportedPackage)) != nil else {
+      self.exportedPackage = nil
+      notice = nil
+      error = "找不到刚导出的文件包，可能已被移动。"
+      return
+    }
+    NSWorkspace.shared.activateFileViewerSelecting([exportedPackage])
+  }
   func cancel() {
     guard busy else { discardEaglePreview(); return }
     guard !cancelling else { return }
@@ -524,6 +819,8 @@ enum EagleImportOutcome: Equatable {
     candidate = nil
     error = nil
     notice = nil
+    failedOriginalID = nil
+    exportedPackage = nil
   }
 
   func discardEaglePreview() {
@@ -538,6 +835,13 @@ enum EagleImportOutcome: Equatable {
 
   var eagleRemainingCount: Int {
     (eaglePreview?.assets.count ?? 0) - eagleOutcomes.values.lazy.filter(\.completed).count
+  }
+
+  var hasEagleIssues: Bool { eagleOutcomes.values.contains { !$0.completed } }
+
+  func eagleIssueReport() -> EagleImportIssues? {
+    guard let eaglePreview, !busy else { return nil }
+    return EagleImportIssues(plan: eaglePreview, outcomes: eagleOutcomes)
   }
 
   func selectRemainingEagleAssets() {
@@ -564,7 +868,7 @@ enum EagleImportOutcome: Equatable {
     var failed = 0
     for result in eagleOutcomes.values {
       switch result {
-      case .failed: failed += 1; continue
+      case .libraryFull, .failed: failed += 1; continue
       case .incomplete: incomplete += 1
       case .added, .reused: break
       }
@@ -586,9 +890,27 @@ enum EagleImportOutcome: Equatable {
     return true
   }
 
-  private static let snapshotNotice = "可能包含剪贴板库副本、最近删除的素材和来源网址。分享前请检查。"
+  private static let snapshotNotice = "可能包含剪贴板副本、最近删除的素材、隐藏链接和来源网址。分享前请检查。"
   static let packageHelp = "将整个资料库导出为 .\(LibraryPackage.pathExtension) 文件，不含本地模型。\n" + snapshotNotice
   static let backupHelp = "将整个资料库备份为 .designerlibrary 文件夹，不含本地模型。\n" + snapshotNotice
+  var packageDescription: String {
+    var message = Self.packageHelp
+    let count = onlineCount
+    if count > 0 {
+      message += "\n当前资料库有 \(count) 张在线原图。"
+    }
+    if model.deletedItems.contains(where: { $0.item.onlineImage != nil }) {
+      message += "\n最近删除的在线图片仍保留缩略图和网址。如需原图，请先恢复素材。"
+    }
+    return message
+  }
+
+  // This is a per-export choice. Never persist a previous opt-out or silently
+  // switch an unsuccessful full export to one that depends on the source site.
+  func packageOriginalsChoice() -> PackageOriginalsChoice? {
+    let bytes = model.items.reduce(Int64(0)) { $0 + Int64($1.onlineImage?.bytes ?? 0) }
+    return bytes > 0 ? PackageOriginalsChoice(bytes: bytes) : nil
+  }
 
   // The native panel runs a nested event loop. Release the interaction guard before
   // validating the choice, so work started while the picker was open is rechecked.
@@ -609,17 +931,42 @@ enum EagleImportOutcome: Equatable {
     let panel = NSSavePanel()
     panel.title = "打包导出灵感库"
     panel.prompt = "导出"
-    panel.message = Self.packageHelp + (onlineCount > 0
-      ? "\n将联网获取并校验 \(onlineCount) 张在线原图。任何一张不可用时都不会导出残缺文件。" : "")
+    panel.message = packageDescription
     panel.nameFieldStringValue = "设计岛灵感库-" + Self.timestamp + "." + LibraryPackage.pathExtension
     panel.canCreateDirectories = true
+    let choice = packageOriginalsChoice()
+    panel.accessoryView = choice?.accessoryView()
     guard let destination = selectedURL(in: panel) else { return }
+    exportPackage(to: destination, includeOnlineOriginals: choice?.included ?? true)
+  }
+
+  func exportPackage(to destination: URL, includeOnlineOriginals: Bool = true) {
+    guard readyToExport() else { return }
     showing = true
     let root = root
     run("正在打包并校验灵感库") { management in
+      let (updates, channel) = AsyncStream.makeStream(of: PackageProgress.self, bufferingPolicy: .bufferingNewest(1))
+      management.packageProgress = .checking
+      let observer = Task { @MainActor in
+        for await phase in updates {
+          guard !Task.isCancelled else { return }
+          management.packageProgress = phase
+        }
+      }
+      defer {
+        observer.cancel()
+        channel.finish()
+        management.packageProgress = nil
+      }
       let result = try await LibraryArchive.completePackage(from: root, at: destination,
-        using: management.model.onlineImages)
-      management.notice = "已导出 \(result.itemCount) 项素材到 \(destination.lastPathComponent)。"
+        using: management.model.onlineImages, includeOnlineOriginals: includeOnlineOriginals,
+        progress: { channel.yield($0) })
+      management.exportedPackage = result.root
+      if result.online.count > 0 {
+        management.notice = "已导出 \(result.itemCount) 项素材。其中 \(result.online.count) 张在线图片保留缩略图和网址，查看原图仍需联网。"
+      } else {
+        management.notice = "已导出 \(result.itemCount) 项素材到 \(destination.lastPathComponent)。"
+      }
     }
   }
 
@@ -646,16 +993,21 @@ enum EagleImportOutcome: Equatable {
     run("正在读取 Eagle 文件包") { management in
       var retained = false
       defer { if !retained { try? FileManager.default.removeItem(at: workspace) } }
-      let plan = try await management.offMain {
+      let (plan, adjusted) = try await management.offMain {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false,
           attributes: [.posixPermissions: 0o700])
         let extracted = workspace.appendingPathComponent("contents", isDirectory: true)
         try SafePackageArchive.extract(package, to: extracted)
-        return try EaglePackageImport.inspect(extractedAt: extracted)
+        let plan = try EaglePackageImport.inspect(extractedAt: extracted)
+        let adjusted = try plan.assets.contains { asset in
+          try Task.checkCancellation()
+          return EagleEditableMetadata(asset: asset).adjusted
+        }
+        return (plan, adjusted)
       }
       try Task.checkCancellation()
       management.eagleWorkspace = workspace
-      management.eagleMetadataAdjusted = plan.assets.contains { EagleEditableMetadata(asset: $0).adjusted }
+      management.eagleMetadataAdjusted = adjusted
       management.eaglePreview = plan
       management.eagleChoice = EagleImportSelection(plan) { _ in true }
       retained = true
@@ -667,27 +1019,31 @@ enum EagleImportOutcome: Equatable {
     let selected = plan.assets.filter { eagleSelection.contains($0.id) && eagleOutcomes[$0.id]?.completed != true }
     guard !selected.isEmpty else { return }
     run("正在导入 Eagle 素材") { management in
-      let names = try EagleLibraryImport.folderNames(for: selected, plan: plan, existing: management.folders.folders)
-      let destinations = try management.withLibraryWrites {
-        try EagleLibraryImport.createFolders(names: names, plan: plan, folders: management.folders)
+      guard let store = management.model.store else { throw CocoaError(.fileWriteNoPermission) }
+      let root = management.model.root, items = management.model.items
+      let existing = management.folders.folders
+      let (names, receipts) = try await management.offMain {
+        let names = try EagleLibraryImport.folderNames(for: selected, plan: plan, existing: existing)
+        return (names, try EagleLibraryImport.previousImports(root: root, items: items))
       }
-      var previous = try EagleLibraryImport.previousImports(in: management.model)
-      previous.merge(management.eaglePartialImports) { $0 + $1 }
+      try Task.checkCancellation()
+      var previous = receipts.merging(management.eaglePartialImports) { $0 + $1 }
       var processed = 0
-      var firstError: String?
       for (index, asset) in selected.enumerated() {
         if Task.isCancelled { break }
         let wasAdded = management.eagleOutcomes[asset.id]?.addedThisSession == true
         management.operation = "正在导入 \(index + 1)/\(selected.count) · \(asset.name)"
         do {
-          let result = try management.withLibraryWrites {
-            try EagleLibraryImport.importAsset(asset, plan: plan, into: management.model,
-              prompts: management.prompts, folders: management.folders, destinations: destinations,
-              previous: previous[asset.id] ?? [])
+          let result = try await EagleLibraryImport.transfer(asset, into: store, previous: previous[asset.id] ?? [])
+          try management.withLibraryWrites {
+            try EagleLibraryImport.record(result, for: asset, plan: plan, into: management.model,
+              prompts: management.prompts, folders: management.folders, folderNames: names)
           }
           previous[asset.id, default: []].append(result.item.id)
           management.eagleOutcomes[asset.id] = wasAdded || !result.wasDuplicate ? .added : .reused
           management.eagleChoice.set(asset, selected: false)
+        } catch is CancellationError {
+          break
         } catch {
           if let partial = error as? EagleImportAssetFailure {
             previous[asset.id, default: []].append(partial.savedItem.id)
@@ -695,9 +1051,12 @@ enum EagleImportOutcome: Equatable {
             management.eagleOutcomes[asset.id] = .incomplete(wasNew: wasAdded || partial.wasNew,
               reason: partial.underlying.localizedDescription)
           } else if management.eaglePartialImports[asset.id] == nil {
-            management.eagleOutcomes[asset.id] = .failed(error.localizedDescription)
+            if case ShelfError.tooManyItems = error {
+              management.eagleOutcomes[asset.id] = .libraryFull
+            } else {
+              management.eagleOutcomes[asset.id] = .failed(error.localizedDescription)
+            }
           }
-          if firstError == nil { firstError = "\(asset.name)：\(error.localizedDescription)" }
         }
         processed += 1
         await Task.yield()
@@ -706,8 +1065,7 @@ enum EagleImportOutcome: Equatable {
       var message = management.eagleResultText
       if remaining > 0 { message += "已停止，剩余 \(remaining) 项可继续导入。" }
       management.notice = message
-      if let firstError { management.error = firstError }
-      if management.eagleSelection.isEmpty { management.discardEaglePreview() }
+      if management.eagleSelection.isEmpty && !management.hasEagleIssues { management.discardEaglePreview() }
     }
   }
 
@@ -717,6 +1075,36 @@ enum EagleImportOutcome: Equatable {
     model.libraryOperationActive = false
     defer { model.libraryOperationActive = true }
     return try action()
+  }
+
+  func chooseNewLibrary() {
+    guard readyToBegin() else { return }
+    let panel = NSSavePanel()
+    panel.title = "新建空白资料库"
+    panel.prompt = "新建"
+    panel.message = "选择新资料库的名称和位置。原有素材和本地模型留在原处，创建后再决定是否切换。"
+    panel.nameFieldStringValue = "设计岛资料库"
+    panel.canCreateDirectories = true
+    panel.showsTagField = false
+    guard let destination = selectedURL(in: panel) else { return }
+    createLibrary(at: destination)
+  }
+
+  func createLibrary(at destination: URL) {
+    guard !busy, candidate == nil, eaglePreview == nil else { return }
+    showing = true
+    let current = root
+    run("正在新建资料库") { management in
+      do {
+        let summary = try await management.offMain {
+          try LibraryArchive.createEmpty(at: destination, outside: current)
+        }
+        management.candidate = summary
+        management.notice = "已新建空白资料库。取消切换会保留这个空库。"
+      } catch LibraryManagementError.unsafePath {
+        management.error = "请选择已有资料库和备份以外的可用位置。"
+      }
+    }
   }
 
   func chooseLibrary() {
@@ -732,17 +1120,24 @@ enum EagleImportOutcome: Equatable {
   }
 
   func previewLibrary(_ selection: URL) {
+    previewLibrary { selection }
+  }
+
+  private func previewLibrary(resolve: @escaping @Sendable () throws -> URL) {
     guard !busy else { return }
     showing = true
     run("正在检查资料库") { management in
-      guard !LibraryArchive.isBackup(selection) else { throw LibraryManagementError.invalidLibrary }
-      let info = try await management.offMain { try LibraryArchive.inspect(selection) }
+      let info = try await management.offMain {
+        let selection = try resolve()
+        guard !LibraryArchive.isBackup(selection) else { throw LibraryManagementError.invalidLibrary }
+        return try LibraryArchive.inspect(selection)
+      }
       try Task.checkCancellation()
-      guard info.root.standardizedFileURL != management.root.standardizedFileURL else {
+      guard info.root.standardizedFileURL.path != management.root.standardizedFileURL.path else {
         management.notice = "已在使用这个资料库。"
         return
       }
-      try management.checkAvailable(selection)
+      try management.checkAvailable(info)
       management.candidate = info
     }
   }
@@ -750,16 +1145,31 @@ enum EagleImportOutcome: Equatable {
   func confirmSwitch() {
     guard let candidate, switchUnavailableReason == nil, readyToBegin() else { return }
     do {
-      try checkAvailable(candidate.root)
+      try checkAvailable(candidate)
       self.candidate = nil
       showing = false
       requestSwitch(candidate.root)
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      if case LibraryManagementError.previewChanged = error {
+        self.candidate = nil
+        notice = nil
+      }
+      self.error = error.localizedDescription
+    }
   }
 
-  private func checkAvailable(_ root: URL) throws {
-    let lease = try DirectoryLease(root: root)
-    guard lease.isValid else { throw CocoaError(.fileLocking) }
+  private func checkAvailable(_ info: LibrarySummary) throws {
+    guard info.stillMatchesPreview else { throw LibraryManagementError.previewChanged }
+    let lease: DirectoryLease
+    do {
+      lease = try DirectoryLease(root: info.root, createIfMissing: false)
+    } catch CocoaError.fileLocking {
+      throw LibraryManagementError.inUse
+    } catch CocoaError.fileWriteNoPermission {
+      throw LibraryManagementError.cannotWrite
+    }
+    guard lease.isValid else { throw LibraryManagementError.previewChanged }
+    guard info.stillMatchesPreview else { throw LibraryManagementError.previewChanged }
   }
 
   func chooseBackupDestination() {
@@ -828,6 +1238,8 @@ enum EagleImportOutcome: Equatable {
     self.operation = operation
     error = nil
     notice = nil
+    failedOriginalID = nil
+    exportedPackage = nil
     task = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
@@ -844,6 +1256,10 @@ enum EagleImportOutcome: Equatable {
         try Task.checkCancellation()
       } catch is CancellationError {
         if self.notice == nil { self.notice = "操作已取消。" }
+      }
+      catch let failure as PackageOriginalFailure {
+        self.failedOriginalID = failure.id
+        self.error = failure.localizedDescription
       }
       catch { self.error = error.localizedDescription }
     }

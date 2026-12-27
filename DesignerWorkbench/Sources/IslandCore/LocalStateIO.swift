@@ -1,6 +1,34 @@
 import Darwin
 import Foundation
 
+/// Shared by thumbnail requests and staged image writes. A replacement at the
+/// same path, or a same-size edit, must invalidate an outstanding operation.
+package struct LocalFileVersion: Hashable, Sendable {
+  private let device: UInt64
+  private let inode: UInt64
+  package let bytes: Int64
+  private let seconds: Int
+  private let nanoseconds: Int
+  private let changedSeconds: Int
+  private let changedNanoseconds: Int
+
+  package func matches(_ file: URL) -> Bool {
+    Self.read(file, byteLimit: bytes) == self
+  }
+
+  package static func read(_ file: URL, byteLimit: Int64) -> Self? {
+    guard file.isFileURL, !file.path.utf8.contains(0) else { return nil }
+    var info = stat()
+    guard lstat(file.path, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+      info.st_size >= 0, info.st_size <= byteLimit
+    else { return nil }
+    return Self(
+      device: UInt64(truncatingIfNeeded: info.st_dev), inode: info.st_ino, bytes: info.st_size,
+      seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec,
+      changedSeconds: info.st_ctimespec.tv_sec, changedNanoseconds: info.st_ctimespec.tv_nsec)
+  }
+}
+
 /// Bounded reads for this application's own metadata. Refuses links and special files;
 /// unlike Data(contentsOf:), a mistaken FIFO path cannot block the app indefinitely.
 public enum LocalStateIO {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -144,42 +145,90 @@ enum SafePackageArchive {
   }
 
   static func create(from root: URL, at destination: URL, limits: Limits = .standard) throws {
-    try Task.checkCancellation()
-    try validate(limits)
-    try requireDirectory(root)
-    try validateDestination(destination)
-    let source = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-    let target = destination.deletingLastPathComponent().resolvingSymlinksInPath()
-      .appendingPathComponent(destination.lastPathComponent).standardizedFileURL.pathComponents
-    guard !target.starts(with: source) else { throw PackageArchiveError.unsafePath }
-    let stage = try stagingDirectory(beside: destination)
-    defer { try? FileManager.default.removeItem(at: stage) }
-    let output = stage.appendingPathComponent("archive.zip")
-    let fd = Darwin.open(output.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-    guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-    defer { Darwin.close(fd) }
-    let api = try ArchiveAPI.get()
-    guard let writer = api.writeNew() else { throw PackageArchiveError.unavailable }
-    defer { _ = api.writeFree(writer) }
-    guard api.writeZIP(writer) == 0, api.writeOpen(writer, fd) == 0 else {
-      throw PackageArchiveError.invalidArchive
-    }
-    var paths = Paths()
-    var count = 0
-    var total: Int64 = 0
-    var buffer = [UInt8](repeating: 0, count: 65_536)
-    func append(_ url: URL, path: String) throws {
+    let archive = try Writer(from: root, at: destination, limits: limits)
+    try archive.appendContents(of: root, prefix: "")
+    try archive.publish()
+  }
+
+  /// One serial writer owns the private partial ZIP until publish succeeds.
+  /// A failed download, changed source or cancellation discards the partial file.
+  final class Writer {
+    private let api: ArchiveAPI
+    private let writer: OpaquePointer
+    private let fd: Int32
+    private let stage: URL
+    private let output: URL
+    private let destination: URL
+    private let root: URL
+    private let limits: Limits
+    private var paths = Paths()
+    private var count = 0
+    private var total: Int64 = 0
+    private var buffer = [UInt8](repeating: 0, count: 65_536)
+    private var closed = false
+
+    init(from root: URL, at destination: URL, limits: Limits = .standard) throws {
       try Task.checkCancellation()
-      var before = stat()
-      guard lstat(url.path, &before) == 0 else { throw CocoaError(.fileReadUnknown) }
-      let directory = before.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
-      guard directory || before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
-        throw PackageArchiveError.unsupportedEntry
+      try validate(limits)
+      try requireDirectory(root)
+      try validateDestination(destination)
+      let source = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+      let target = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+        .appendingPathComponent(destination.lastPathComponent).standardizedFileURL.pathComponents
+      guard !target.starts(with: source) else { throw PackageArchiveError.unsafePath }
+      self.root = root
+      self.limits = limits
+      self.destination = destination
+      api = try ArchiveAPI.get()
+      stage = try stagingDirectory(beside: destination)
+      output = stage.appendingPathComponent("archive.zip")
+      fd = Darwin.open(output.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+      guard fd >= 0 else {
+        try? FileManager.default.removeItem(at: stage)
+        throw CocoaError(.fileWriteNoPermission)
       }
+      guard let handle = api.writeNew() else {
+        Darwin.close(fd)
+        try? FileManager.default.removeItem(at: stage)
+        throw PackageArchiveError.unavailable
+      }
+      writer = handle
+      guard api.writeZIP(writer) == 0, api.writeOpen(writer, fd) == 0 else {
+        throw PackageArchiveError.invalidArchive
+      }
+    }
+
+    deinit {
+      _ = api.writeFree(writer)
+      Darwin.close(fd)
+      try? FileManager.default.removeItem(at: stage)
+    }
+
+    fileprivate func appendContents(of folder: URL, prefix: String) throws {
+      try requireDirectory(folder)
+      let children = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+      for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        try Task.checkCancellation()
+        let path = prefix + child.lastPathComponent
+        var info = stat()
+        guard lstat(child.path, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+        switch info.st_mode & mode_t(S_IFMT) {
+        case mode_t(S_IFDIR):
+          try appendDirectory(path)
+          try appendContents(of: child, prefix: path + "/")
+        case mode_t(S_IFREG):
+          try appendFile(path, size: info.st_size)
+        default: throw PackageArchiveError.unsupportedEntry
+        }
+      }
+    }
+
+    private func header(_ path: String, directory: Bool, size: Int64) throws {
+      try Task.checkCancellation()
+      guard !closed else { throw PackageArchiveError.invalidArchive }
       count += 1
       guard count <= limits.maxEntries else { throw PackageArchiveError.tooLarge }
       _ = try paths.add(path, directory: directory)
-      let size = directory ? 0 : before.st_size
       guard size >= 0, size <= limits.maxFileBytes, size <= limits.maxTotalBytes - total else {
         throw PackageArchiveError.tooLarge
       }
@@ -191,47 +240,77 @@ enum SafePackageArchive {
       api.setPermissions(entry, directory ? 0o700 : 0o600)
       api.setSize(entry, size)
       guard api.writeHeader(writer, entry) == 0 else { throw PackageArchiveError.invalidArchive }
-      if !directory {
-        let input = try openRegular(url)
-        defer { Darwin.close(input) }
-        var actual = stat()
-        guard fstat(input, &actual) == 0, sameFile(before, actual) else { throw PackageArchiveError.changed }
-        var remaining = size
-        while remaining > 0 {
-          try Task.checkCancellation()
-          let requested = min(buffer.count, Int(min(remaining, Int64(buffer.count))))
-          let bytes = Darwin.read(input, &buffer, requested)
-          if bytes < 0 && errno == EINTR { continue }
-          guard bytes > 0 else { throw PackageArchiveError.changed }
-          try buffer.withUnsafeBytes { raw in
-            var offset = 0
-            while offset < bytes {
-              try Task.checkCancellation()
-              let written = api.writeData(writer, raw.baseAddress!.advanced(by: offset), bytes - offset)
-              guard written > 0 else { throw PackageArchiveError.invalidArchive }
-              offset += written
-            }
-          }
-          remaining -= Int64(bytes)
-        }
-        guard fstat(input, &actual) == 0, sameFile(before, actual) else { throw PackageArchiveError.changed }
+    }
+
+    private func write(_ bytes: UnsafeRawBufferPointer) throws {
+      var offset = 0
+      while offset < bytes.count {
+        try Task.checkCancellation()
+        let length = min(bytes.count - offset, 65_536)
+        let written = api.writeData(writer, bytes.baseAddress!.advanced(by: offset), length)
+        guard written > 0, written <= length else { throw PackageArchiveError.invalidArchive }
+        offset += written
       }
+    }
+
+    private func finishEntry() throws {
       guard api.writeFinish(writer) == 0 else { throw PackageArchiveError.invalidArchive }
-      if directory {
-        for child in try FileManager.default.contentsOfDirectory(at: url,
-          includingPropertiesForKeys: nil).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-          try append(child, path: path + "/" + child.lastPathComponent)
+    }
+
+    func appendDirectory(_ path: String) throws {
+      try header(path, directory: true, size: 0)
+      try requireDirectory(root.appendingPathComponent(path))
+      try finishEntry()
+    }
+
+    func appendData(_ data: Data, path: String) throws {
+      try header(path, directory: false, size: Int64(data.count))
+      try data.withUnsafeBytes(write)
+      try finishEntry()
+    }
+
+    func appendFile(_ path: String, size: Int64, sha256: String? = nil, progress: (Int64) -> Void = { _ in }) throws {
+      try header(path, directory: false, size: size)
+      let url = root.appendingPathComponent(path)
+      var before = stat()
+      guard lstat(url.path, &before) == 0, before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+        before.st_size == size else { throw PackageArchiveError.changed }
+      let input = try openRegular(url)
+      defer { Darwin.close(input) }
+      var actual = stat()
+      guard fstat(input, &actual) == 0, sameFile(before, actual) else { throw PackageArchiveError.changed }
+      var hash = SHA256()
+      var remaining = size
+      while remaining > 0 {
+        try Task.checkCancellation()
+        let requested = Int(min(remaining, Int64(buffer.count)))
+        let bytes = Darwin.read(input, &buffer, requested)
+        if bytes < 0 && errno == EINTR { continue }
+        guard bytes > 0 else { throw PackageArchiveError.changed }
+        try buffer.withUnsafeBytes { raw in
+          let chunk = UnsafeRawBufferPointer(rebasing: raw[..<bytes])
+          if sha256 != nil { hash.update(bufferPointer: chunk) }
+          try write(chunk)
         }
+        remaining -= Int64(bytes)
+        progress(size - remaining)
       }
+      guard fstat(input, &actual) == 0, sameFile(before, actual) else { throw PackageArchiveError.changed }
+      if let sha256, hash.finalize().map({ String(format: "%02x", $0) }).joined() != sha256 {
+        throw PackageArchiveError.changed
+      }
+      try finishEntry()
     }
-    for child in try FileManager.default.contentsOfDirectory(at: root,
-      includingPropertiesForKeys: nil).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-      try append(child, path: child.lastPathComponent)
+
+    func publish() throws {
+      try Task.checkCancellation()
+      guard !closed, count > 0 else { throw PackageArchiveError.invalidArchive }
+      closed = true
+      guard api.writeClose(writer) == 0 else { throw PackageArchiveError.invalidArchive }
+      try Task.checkCancellation()
+      try validateDestination(destination)
+      try FileManager.default.moveItem(at: output, to: destination)
     }
-    guard count > 0, api.writeClose(writer) == 0 else { throw PackageArchiveError.invalidArchive }
-    try Task.checkCancellation()
-    try validateDestination(destination)
-    try FileManager.default.moveItem(at: output, to: destination)
   }
 
   private static func sameFile(_ before: stat, _ after: stat) -> Bool {

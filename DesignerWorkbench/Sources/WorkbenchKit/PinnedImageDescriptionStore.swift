@@ -4,12 +4,19 @@ import PromptInferenceProtocol
 
 /// Stores descriptions separately from image files, shelf names and pin order.
 @MainActor final class PinnedImageDescriptionStore {
-  private struct Entry: Codable, Equatable {
+  fileprivate struct Entry: Codable, Equatable {
     let text: String?
     let updated: Date
     var tags: [String]? = nil
     var description: String? = nil
     var title: String? = nil
+  }
+
+  struct Replacement {
+    fileprivate let id: UUID
+    fileprivate let previous: Entry?
+    fileprivate let generated: Entry
+    var changed: Bool { previous != generated }
   }
 
   // Tags live as long as their assets, including images no longer pinned.
@@ -20,8 +27,8 @@ import PromptInferenceProtocol
   private var entries: [UUID: Entry] = [:]
   private var lastData: Data?
   private(set) var readable = true
-  static let maximumTags = 24
-  static let maximumDescriptionBytes = 2_700
+  nonisolated static let maximumTags = 24
+  nonisolated static let maximumDescriptionBytes = 2_700
   var legacyDescriptions: [UUID: String] {
     entries.compactMapValues { entry in
       guard let text = entry.text, Self.legacyTags(text) == nil else { return nil }
@@ -34,8 +41,20 @@ import PromptInferenceProtocol
   }
 
   var tagsByImage: [UUID: [String]] { entries.compactMapValues(Self.tags) }
+  func tags(for id: UUID) -> [String]? { entries[id].flatMap(Self.tags) }
+  func description(for id: UUID) -> String? { entries[id].flatMap(Self.description) }
   var descriptionsByImage: [UUID: String] { entries.compactMapValues(Self.description) }
   var titlesByImage: [UUID: String] { entries.compactMapValues(\.title) }
+
+  func savedImageTitle(for id: UUID) -> String? {
+    guard let entry = entries[id] else { return nil }
+    return entry.title ?? ImageContentTitle.fallback(description: Self.description(entry), tags: Self.tags(entry))
+  }
+
+  func savedVideoTitle(for id: UUID) -> String? {
+    guard let entry = entries[id], Self.description(entry) != nil, Self.tags(entry) != nil else { return nil }
+    return entry.title
+  }
 
   init(root: URL, writeAccess: @escaping () -> Bool) {
     file = root.appendingPathComponent("pinned-image-descriptions.json")
@@ -77,7 +96,7 @@ import PromptInferenceProtocol
   }
 
   static let labelSeparator = " · "
-  private static let labelCharacters = CharacterSet.alphanumerics.union(.nonBaseCharacters)
+  nonisolated private static let labelCharacters = CharacterSet.alphanumerics.union(.nonBaseCharacters)
     .union(CharacterSet(charactersIn: " -–_+/&#"))
   private static let legacySentencePrefixes = [
     "这张图", "这幅图", "这是一", "这个图", "此图", "该图", "图中", "画面中", "画面里",
@@ -98,26 +117,30 @@ import PromptInferenceProtocol
     return isLegacyLabel(label) ? label : nil
   }
 
-  static func importedTag(_ input: String) -> String? {
+  nonisolated static func importedTag(_ input: String) -> String? {
     let label = input.trimmingCharacters(in: .whitespacesAndNewlines)
     return isCompactLabel(label) ? label : nil
   }
 
   /// External libraries keep their original metadata in the import receipt. Only values
   /// supported by the current editor are mapped into its editable fields.
-  func mergeImported(tags: [String], description: String?, for id: UUID) throws {
+  @discardableResult func mergeImported(tags: [String], description: String?, for id: UUID) throws
+    -> (tags: [String]?, description: String?) {
     try checkWritable()
     guard Self.validTags(tags), description.map({ Self.cleanDescription($0) == $0 }) ?? true
     else { throw CocoaError(.coderInvalidValue) }
-    var updated = entries
-    var entry = updated[id] ?? Entry(text: nil, updated: Date())
+    var entry = entries[id] ?? Entry(text: nil, updated: Date())
     if Self.tags(entry) == nil { entry.tags = tags }
     if Self.description(entry) == nil { entry.description = description }
-    updated[id] = entry
-    try persist(updated)
+    if entries[id] != entry {
+      var updated = entries
+      updated[id] = entry
+      try persist(updated)
+    }
+    return (Self.tags(entry), Self.description(entry))
   }
 
-  private static func isCompactLabel(_ label: String) -> Bool {
+  nonisolated private static func isCompactLabel(_ label: String) -> Bool {
     let wordCount = label.split(separator: " ").count
     let lengthLimit = wordCount > 1 || label.unicodeScalars.allSatisfy(\.isASCII) ? 24 : 12
     return label == label.trimmingCharacters(in: .whitespaces) && (1...3).contains(wordCount)
@@ -139,13 +162,21 @@ import PromptInferenceProtocol
     entry.description ?? entry.text.flatMap { legacyTags($0) == nil ? $0 : nil }
   }
 
-  static func cleanDescription(_ raw: String) -> String? {
+  enum DescriptionError: Error { case empty, tooLong, controlCharacter }
+
+  nonisolated static func validateDescription(_ raw: String) -> Result<String, DescriptionError> {
     let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty, text.utf8.count <= maximumDescriptionBytes,
-      text.unicodeScalars.allSatisfy({ $0 == "\n" || $0 == "\t" || $0.properties.generalCategory != .control })
-    else { return nil }
-    return text
+    guard !text.isEmpty else { return .failure(.empty) }
+    guard text.utf8.count <= maximumDescriptionBytes else { return .failure(.tooLong) }
+    guard text.unicodeScalars.allSatisfy({
+      $0 == "\n" || $0 == "\t" || $0.properties.generalCategory != .control
+    }) else { return .failure(.controlCharacter) }
+    return .success(text)
+  }
+
+  nonisolated static func cleanDescription(_ raw: String) -> String? {
+    try? validateDescription(raw).get()
   }
 
   private static func legacyTags(_ text: String) -> [String]? {
@@ -189,7 +220,9 @@ import PromptInferenceProtocol
     return saved
   }
 
-  func replaceDescription(_ text: String, for id: UUID, expected: String?, suggestedTags: [String]? = nil) throws {
+  @discardableResult func replaceDescription(
+    _ text: String, for id: UUID, expected: String?, suggestedTags: [String]? = nil
+  ) throws -> Replacement {
     try checkWritable()
     guard entries[id].flatMap(Self.description) == expected else { throw CocoaError(.fileWriteFileExists) }
     guard let text = Self.cleanDescription(text) else { throw CocoaError(.coderInvalidValue) }
@@ -200,10 +233,12 @@ import PromptInferenceProtocol
       entry.tags = suggestedTags
     }
     updated[id] = entry
+    let change = Replacement(id: id, previous: entries[id], generated: entry)
     try persist(updated)
+    return change
   }
 
-  func replaceTags(_ tags: [String], for id: UUID, expected: [String]?) throws {
+  @discardableResult func replaceTags(_ tags: [String], for id: UUID, expected: [String]?) throws -> Replacement {
     try checkWritable()
     guard entries[id].flatMap(Self.tags) == expected else { throw CocoaError(.fileWriteFileExists) }
     guard Self.validTags(tags) else { throw CocoaError(.coderInvalidValue) }
@@ -211,13 +246,15 @@ import PromptInferenceProtocol
     var entry = updated[id] ?? Entry(text: nil, updated: Date())
     entry.tags = tags
     updated[id] = entry
+    let change = Replacement(id: id, previous: entries[id], generated: entry)
     try persist(updated)
+    return change
   }
 
-  func replaceGeneratedMetadata(
+  @discardableResult func replaceGeneratedMetadata(
     tags: [String], description: String, title: String, for id: UUID,
     expectedTags: [String]?, expectedDescription: String?, applyTitle: () throws -> Void
-  ) throws {
+  ) throws -> Replacement {
     try checkWritable()
     guard entries[id].flatMap(Self.tags) == expectedTags,
       entries[id].flatMap(Self.description) == expectedDescription
@@ -225,12 +262,28 @@ import PromptInferenceProtocol
     guard tags.count <= 6, Self.validTags(tags),
       let description = Self.cleanDescription(description), let title = ImageContentTitle.clean(title)
     else { throw CocoaError(.coderInvalidValue) }
-    let previous = entries
-    var updated = entries
-    var entry = updated[id] ?? Entry(text: nil, updated: Date())
+    var entry = entries[id] ?? Entry(text: nil, updated: Date())
     entry.tags = tags
     entry.description = description
     entry.title = title
+    let change = Replacement(id: id, previous: entries[id], generated: entry)
+    try apply(entry, to: id, applyTitle: applyTitle)
+    return change
+  }
+
+  func matches(_ change: Replacement) -> Bool {
+    entries[change.id] == change.generated
+  }
+
+  func undo(_ change: Replacement, restoreTitle: () throws -> Void) throws {
+    try checkWritable()
+    guard matches(change) else { throw CocoaError(.fileWriteFileExists) }
+    try apply(change.previous, to: change.id, applyTitle: restoreTitle)
+  }
+
+  private func apply(_ entry: Entry?, to id: UUID, applyTitle: () throws -> Void) throws {
+    let previous = entries
+    var updated = entries
     updated[id] = entry
     try persist(updated)
     do {

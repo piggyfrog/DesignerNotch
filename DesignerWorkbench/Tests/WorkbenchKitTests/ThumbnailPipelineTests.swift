@@ -156,15 +156,19 @@ final class ThumbnailPipelineTests: XCTestCase {
     XCTAssertTrue(loaded.canSatisfy(request(512)))
     XCTAssertFalse(loaded.canSatisfy(request(720)))
     XCTAssertFalse(loaded.canSatisfy(request(96, revision: 1)))
+    XCTAssertTrue(loaded.canDisplay(whileLoading: request(720, revision: 1)))
 
     let replacement = try fixture(root, name: "replacement.png")
     try TestRaster.writePNG(to: replacement, variant: 75, width: 6, height: 12)
     try Data(contentsOf: replacement).write(to: file, options: .atomic)
     XCTAssertNotEqual(loaded.source, request(512).source)
     XCTAssertFalse(loaded.canSatisfy(request(96)))
+    XCTAssertFalse(loaded.canDisplay(whileLoading: request(96, revision: 1)))
     try FileManager.default.removeItem(at: file)
     XCTAssertFalse(loaded.canSatisfy(request(240)))
     XCTAssertFalse(request(512).canSatisfy(request(96)))
+    XCTAssertFalse(loaded.canDisplay(whileLoading: request(96)))
+    XCTAssertFalse(request(512).canDisplay(whileLoading: request(96)))
   }
 
   func testFileChangesInvalidateCacheAndLinksAreRejected() async throws {

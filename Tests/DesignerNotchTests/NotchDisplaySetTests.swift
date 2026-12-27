@@ -4,7 +4,7 @@ import XCTest
 @testable import DesignerNotch
 
 final class NotchDisplaySetTests: XCTestCase {
-  func testExtendedDisplayUsesThePhysicalNotchSizeAndCanBeRetainedAsTheActiveDisplay() throws {
+  func testExtendedDisplayKeepsHardwareWidthButUsesItsOwnMenuBarHeight() throws {
     let builtIn = display(id: 1, x: 0, safeTop: 38, notchWidth: 196)
     let external = display(id: 2, x: -1600)
     let configuration = NotchDisplaySet(connected: [external, builtIn])
@@ -13,9 +13,11 @@ final class NotchDisplaySetTests: XCTestCase {
     let selected = try XCTUnwrap(configuration.preferredDisplay(retaining: external.id))
     XCTAssertEqual(selected.id, external.id)
     XCTAssertTrue(selected.showsBlackNotch)
-    XCTAssertEqual(selected.layout.toggleHandleFrame.size, builtIn.layout.toggleHandleFrame.size)
+    XCTAssertEqual(configuration.notchSize, CGSize(width: 196, height: 38))
+    XCTAssertEqual(selected.layout.toggleHandleFrame.size, CGSize(width: 196, height: 34))
     XCTAssertEqual(selected.layout.toggleHandleFrame.midX, external.layout.screen.midX)
-    XCTAssertEqual(selected.layout.toggleHandleFrame.maxY, external.layout.visible.maxY)
+    XCTAssertEqual(selected.layout.toggleHandleFrame.maxY, external.layout.screen.maxY)
+    XCTAssertEqual(selected.layout.toggleHandleFrame.minY, external.layout.visible.maxY)
 
     let disconnected = NotchDisplaySet(connected: [builtIn], rememberedSize: configuration.notchSize)
     XCTAssertEqual(disconnected.preferredDisplay(retaining: external.id)?.id, builtIn.id)
@@ -33,13 +35,17 @@ final class NotchDisplaySetTests: XCTestCase {
     XCTAssertTrue(try XCTUnwrap(configuration.preferredDisplay(retaining: nil)).showsBlackNotch)
   }
 
-  func testExternalOnlyRetainsKnownSizeAndHasAUsableFirstLaunchFallback() throws {
+  func testNotchlessMacUsesItsMenuBarWithDefaultOrRememberedWidth() throws {
     let external = display(id: 7, x: 0)
     let rememberedSize = CGSize(width: 196, height: 38)
     let remembered = NotchDisplaySet(connected: [external], rememberedSize: rememberedSize)
     let new = NotchDisplaySet(connected: [external])
-    XCTAssertEqual(try XCTUnwrap(remembered.displays.first).layout.toggleHandleFrame.size, rememberedSize)
-    XCTAssertEqual(try XCTUnwrap(new.displays.first).layout.toggleHandleFrame.size, NotchDisplaySet.defaultNotchSize)
+    XCTAssertEqual(try XCTUnwrap(remembered.displays.first).layout.toggleHandleFrame.size,
+      CGSize(width: rememberedSize.width, height: 34))
+    let handle = try XCTUnwrap(new.displays.first).layout.toggleHandleFrame
+    XCTAssertEqual(handle.size, CGSize(width: NotchDisplaySet.defaultNotchSize.width, height: 34))
+    XCTAssertEqual(handle.maxY, external.layout.screen.maxY)
+    XCTAssertEqual(handle.minY, external.layout.visible.maxY)
   }
 
   @MainActor func testExternalEntryRendersOpaqueBlackWhileIdle() throws {

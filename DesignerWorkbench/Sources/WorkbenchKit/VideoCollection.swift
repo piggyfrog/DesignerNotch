@@ -194,7 +194,8 @@ enum LibraryVideo {
   struct CapturedFrame: Sendable {
     let png: Data
     let time: CMTime
-    let timestamp: String
+    let precision: TimePrecision
+    var timestamp: String { precision.label(time.seconds) }
 
     func fileName(for videoTitle: String) -> String {
       let title = (videoTitle as NSString).deletingPathExtension
@@ -223,7 +224,7 @@ enum LibraryVideo {
     CGImageDestinationAddImage(output, frame, nil)
     guard CGImageDestinationFinalize(output) else { throw LibraryVideoError.cannotCaptureFrame }
     let precision = await framePrecision(in: asset)
-    return CapturedFrame(png: data as Data, time: actualTime, timestamp: precision.label(actualTime.seconds))
+    return CapturedFrame(png: data as Data, time: actualTime, precision: precision)
   }
 
   static func timelinePreview(at time: CMTime, in asset: AVURLAsset) async throws

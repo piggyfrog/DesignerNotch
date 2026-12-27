@@ -97,7 +97,7 @@ struct AppUpdateHistory: Codable {
 
 @MainActor final class AppUpdateController {
   typealias Fetch = @Sendable (AppUpdateCatalog?) async -> AppUpdateCatalog
-  private static let key = "DesignerNotch.UpdateHistory.v1"
+  static let historyKey = "DesignerNotch.UpdateHistory.v1"
   private let current: AppReleaseVersion?
   private let defaults: UserDefaults
   private let now: () -> Date
@@ -121,7 +121,7 @@ struct AppUpdateHistory: Codable {
     self.now = now
     self.fetch = fetch
     self.open = open
-    history = defaults.data(forKey: Self.key).flatMap {
+    history = defaults.data(forKey: Self.historyKey).flatMap {
       try? JSONDecoder().decode(AppUpdateHistory.self, from: $0)
     } ?? AppUpdateHistory()
   }
@@ -215,7 +215,7 @@ struct AppUpdateHistory: Codable {
       guard displayed.catalog?.chrome == .available else { return }
       destination = ChromeListing.store
     case .guide:
-      destination = displayed.catalog?.chrome == .available ? ChromeListing.migration : ChromeListing.guide
+      destination = displayed.catalog?.chrome == .available ? ChromeListing.connection : ChromeListing.guide
     case .skip, .later, .close:
       destination = nil
     }
@@ -235,6 +235,6 @@ struct AppUpdateHistory: Codable {
   }
 
   private func save() {
-    if let data = try? JSONEncoder().encode(history) { defaults.set(data, forKey: Self.key) }
+    if let data = try? JSONEncoder().encode(history) { defaults.set(data, forKey: Self.historyKey) }
   }
 }

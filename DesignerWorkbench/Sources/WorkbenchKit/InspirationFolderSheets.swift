@@ -59,92 +59,141 @@ import SwiftUI
   @ObservedObject var folders: InspirationFolders
   let didMove: () -> Void
   let cancel: () -> Void
-  @State private var excluded = Set<UUID>()
+  @State private var review: FolderReviewResults?
+  @State private var chosen: Set<UUID>?
   @State private var previewing: ShelfItem?
   @State private var failure: String?
   @State private var requestedDescriptions = false
 
+  private var request: FolderReviewRequest {
+    FolderReviewRequest(folder: folder, items: model.items, assignments: folders.assignments,
+      tags: prompts.imageTags, descriptions: prompts.savedImageDescriptions, revision: model.assetRevision,
+      canDescribe: prompts.installed && prompts.available)
+  }
+
   var body: some View {
-    let images = model.items.filter { folders.folderID(for: $0.id) != folder.id && (model.canPin($0) || $0.onlineImage != nil) }
-    let missing = images.filter { prompts.savedImageDescriptions[$0.id] == nil }.map(\.id)
-    let candidates = InspirationFolderMatcher(description: folder.description)
-      .candidates(for: images, tags: prompts.imageTags, descriptions: prompts.savedImageDescriptions)
-    let candidateIDs = Set(candidates.map(\.id))
-    let selected = candidateIDs.subtracting(excluded)
+    let input = request
+    let pending = review?.request != input
+    let selected = chosen ?? review?.unfiled ?? []
+    let generating = requestedDescriptions && prompts.job == .gallery
 
     VStack(alignment: .leading, spacing: 12) {
       WorkbenchFittingText("走查 \(folder.name)").font(.title3.weight(.semibold))
       WorkbenchFittingText(folder.description, lines: 4, truncation: .tail)
         .font(.callout).foregroundStyle(LibraryStyle.muted).textSelection(.enabled)
       LibraryStyle.divider
-      if candidates.isEmpty {
-        LibraryEmptyState(title: "未找到匹配图片", symbol: "magnifyingglass")
-          .frame(maxWidth: .infinity, minHeight: 160)
-      } else {
-        HStack {
-          Text("\(candidates.count) 张候选").font(.subheadline.weight(.medium))
-          Spacer()
-          Button(selected.isEmpty ? "全选" : "取消全选") {
-            excluded = selected.isEmpty ? [] : candidateIDs
-          }.buttonStyle(.link)
-        }
-        ScrollView {
-          LazyVStack(spacing: 6) {
-            ForEach(candidates) { candidate in
-              row(candidate)
+      if let review {
+        results(review, selected: selected)
+          .disabled(pending)
+        if !review.missing.isEmpty || generating {
+          HStack(spacing: 8) {
+            if generating {
+              ProgressView().controlSize(.small)
+              Button("停止生成") {
+                if prompts.job == .gallery { prompts.cancelMetadataGeneration() }
+              }
+              .buttonStyle(.link)
+            } else {
+              Button("补全 \(review.missing.count) 张图片描述") {
+                guard review.request == request else { return }
+                requestedDescriptions = true
+                prompts.describeGalleryImages(review.missing)
+              }
+              .buttonStyle(.link)
+              .disabled(pending || prompts.isBusy || !prompts.mayEditTags)
             }
           }
         }
-        .frame(minHeight: 120, idealHeight: min(328, CGFloat(candidates.count) * 70), maxHeight: 328)
+      } else {
+        ProgressView("正在匹配图片").controlSize(.small).font(.caption)
+          .frame(maxWidth: .infinity, minHeight: 160)
       }
-      if !missing.isEmpty, prompts.installed && prompts.available {
-        HStack(spacing: 8) {
-          Button("补全 \(missing.count) 张图片描述") {
-            requestedDescriptions = true
-            prompts.describeGalleryImages(missing)
-          }
-          .buttonStyle(.link).disabled(prompts.isBusy || !prompts.mayEditTags)
-          if requestedDescriptions && prompts.isBusy { ProgressView().controlSize(.small) }
-        }
-      }
-      if requestedDescriptions, let status = prompts.pinnedDescriptionStatus {
-        Text(status).font(.caption).foregroundStyle(.secondary)
+      if requestedDescriptions, let status = prompts.metadataActivity ?? prompts.pinnedDescriptionStatus {
+        Text(status).font(.caption).monospacedDigit().foregroundStyle(.secondary)
       }
       if let failure { Text(failure).font(.caption).foregroundStyle(.orange) }
       LibraryStyle.divider
-      HStack {
-        if !selected.isEmpty { Text("已选 \(selected.count) 张").font(.caption).foregroundStyle(.secondary) }
+      HStack(spacing: 10) {
+        if let review, !review.ids.isEmpty {
+          let filed = selected.subtracting(review.unfiled).count
+          Text("已选 \(selected.count) 张").font(.caption).foregroundStyle(LibraryStyle.muted)
+          if filed > 0 {
+            Text("\(filed) 张将移出原文件夹").font(.caption).foregroundStyle(LibraryStyle.accent)
+          }
+          if pending { ProgressView().controlSize(.small) }
+        }
         Spacer()
         Button("取消", action: cancel).keyboardShortcut(.cancelAction)
+          .buttonStyle(LibraryButtonStyle())
         Button("移入文件夹") {
+          guard let review, review.request == request, !selected.isEmpty,
+            selected.isSubset(of: review.ids) else { return }
           do {
             try folders.move(selected, into: folder)
             didMove()
           } catch { failure = error.localizedDescription }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(selected.isEmpty || !folders.canEdit || requestedDescriptions && prompts.isBusy)
+        .buttonStyle(LibraryButtonStyle(emphasis: .primary))
+        .disabled(pending || selected.isEmpty || !folders.canEdit || generating)
       }
     }
     .padding(22).frame(width: 620)
     .background(LibraryStyle.chrome)
+    .task(id: input) {
+      guard review?.request != input else { return }
+      if review != nil {
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+      }
+      guard let latest = await input.resolve(in: model), !Task.isCancelled, input == request else { return }
+      if chosen != nil { chosen = latest.selection(retaining: chosen, from: review) }
+      review = latest
+    }
     .sheet(item: $previewing) { item in
       PinnedImagePreview(model: model, prompts: prompts, item: item,
         dismissPreview: { previewing = nil }, size: CGSize(width: 580, height: 410))
     }
   }
 
-  private func row(_ candidate: InspirationFolderMatcher.Candidate) -> some View {
-    let item = candidate.item
-    let current = folders.folderID(for: item.id).flatMap { folders.folder($0)?.name }
-    return HStack(spacing: 10) {
-      Toggle(isOn: Binding(
-        get: { !excluded.contains(item.id) },
-        set: { if $0 { excluded.remove(item.id) } else { excluded.insert(item.id) } })
-      ) {
-        Text(item.title)
+  @ViewBuilder private func results(_ review: FolderReviewResults, selected: Set<UUID>) -> some View {
+    if review.candidates.isEmpty {
+      LibraryEmptyState(title: "未找到匹配图片", symbol: "magnifyingglass")
+        .frame(maxWidth: .infinity, minHeight: 160)
+    } else {
+      HStack(spacing: 6) {
+        Text("\(review.candidates.count) 张候选").font(.subheadline.weight(.medium))
+        Spacer()
+        if !review.unfiled.isEmpty && review.unfiled != review.ids {
+          Button("仅选未归类") { chosen = review.unfiled }
+            .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24))
+            .disabled(selected == review.unfiled)
+        }
+        Button(selected == review.ids ? "取消全选" : "全选") {
+          chosen = selected == review.ids ? [] : review.ids
+        }.buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24))
       }
-      .toggleStyle(.checkbox).labelsHidden().accessibilityLabel(item.title)
+      ScrollView {
+        LazyVStack(spacing: 6) {
+          ForEach(review.candidates) { candidate in
+            row(candidate, review: review, selected: selected.contains(candidate.id))
+          }
+        }
+      }
+      .frame(minHeight: 120, idealHeight: min(328, CGFloat(review.candidates.count) * 70), maxHeight: 328)
+    }
+  }
+
+  private func row(_ candidate: InspirationFolderMatcher.Candidate,
+    review: FolderReviewResults, selected: Bool) -> some View {
+    let item = candidate.item
+    let current = review.request.assignments[item.id].flatMap { folders.folder($0)?.name }
+    let selection = Binding(get: { selected }, set: { value in
+      if chosen == nil { chosen = review.unfiled }
+      if value { chosen?.insert(item.id) } else { chosen?.remove(item.id) }
+    })
+    return HStack(spacing: 10) {
+      Toggle(item.title, isOn: selection)
+        .toggleStyle(.checkbox).labelsHidden().accessibilityLabel(item.title)
       Button { previewing = item } label: {
         GalleryThumbnail(file: model.displayURL(for: item), revision: model.assetRevision)
           .frame(width: 56, height: 48)
@@ -153,18 +202,28 @@ import SwiftUI
           .contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel("预览 \(item.title)").help("预览图片")
         .imageCopyMenu(item: item, model: model, enabled: model.displayURL(for: item) != nil)
-      VStack(alignment: .leading, spacing: 4) {
-        WorkbenchFittingText(item.title).font(.subheadline.weight(.medium))
-        WorkbenchFittingText(candidate.terms.joined(separator: " · "), truncation: .tail)
-          .font(.caption).foregroundStyle(LibraryStyle.accent)
+      Button { selection.wrappedValue.toggle() } label: {
+        HStack {
+          VStack(alignment: .leading, spacing: 4) {
+            WorkbenchFittingText(item.title).font(.subheadline.weight(.medium))
+            Text(verbatim: candidate.summary).lineLimit(1).truncationMode(.tail)
+              .font(.caption).foregroundStyle(LibraryStyle.accent)
+              .help(review.evidence(for: candidate))
+          }
+          Spacer(minLength: 4)
+          if let current {
+            Label { WorkbenchFittingText(current) } icon: { Image(systemName: "folder") }
+              .font(.caption).foregroundStyle(.secondary).frame(maxWidth: 115)
+          }
+        }
+        .frame(minHeight: 48).contentShape(Rectangle())
       }
-      Spacer(minLength: 4)
-      if let current {
-        Label { WorkbenchFittingText(current) } icon: { Image(systemName: "folder") }
-          .font(.caption).foregroundStyle(.secondary).frame(maxWidth: 115)
-      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("\(selected ? "取消选择" : "选择") \(item.title)")
+      .accessibilityHint(review.evidence(for: candidate))
     }
     .padding(8)
-    .background(LibraryStyle.card, in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
+    .background(selected ? LibraryStyle.selection : LibraryStyle.card,
+      in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
   }
 }

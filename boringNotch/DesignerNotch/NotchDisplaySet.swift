@@ -11,6 +11,7 @@ struct NotchDisplay {
 }
 
 struct NotchDisplaySet {
+  static let hardwareSizeKey = "HardwareNotchSize"
   static let defaultNotchSize = CGSize(width: 185, height: 32)
   let displays: [NotchDisplay]
   let notchSize: CGSize
@@ -56,15 +57,14 @@ struct NotchDisplaySet {
           hardwareMidX: midpoint, backingScale: screen.backingScaleFactor))
     }
     let preferences = UserDefaults.standard
-    let key = "HardwareNotchSize"
-    let stored = preferences.array(forKey: key) as? [Double]
+    let stored = preferences.array(forKey: hardwareSizeKey) as? [Double]
     let rememberedSize: CGSize? = if let stored, stored.count == 2,
       (1...500).contains(stored[0]), (1...100).contains(stored[1]) {
       CGSize(width: stored[0], height: stored[1])
     } else { nil }
     let configuration = Self(connected: connected, rememberedSize: rememberedSize)
     if connected.contains(where: { $0.layout.hasNotch }), configuration.notchSize != rememberedSize {
-      preferences.set([Double(configuration.notchSize.width), Double(configuration.notchSize.height)], forKey: key)
+      preferences.set([Double(configuration.notchSize.width), Double(configuration.notchSize.height)], forKey: hardwareSizeKey)
     }
     return configuration
   }

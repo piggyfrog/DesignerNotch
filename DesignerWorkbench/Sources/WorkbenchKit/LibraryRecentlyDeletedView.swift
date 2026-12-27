@@ -1,86 +1,250 @@
 import IslandCore
 import SwiftUI
 
+struct DeletedAssetSearch: Equatable, Sendable {
+  let text: String
+  let entries: [ShelfDeletedItem]
+  let tags: [UUID: [String]]
+  let descriptions: [UUID: String]
+
+  struct Results: Sendable {
+    let search: DeletedAssetSearch
+    let query: ShelfGalleryQuery
+    let entries: [ShelfDeletedItem]
+    let excludedResults: LibraryGalleryListing.ExcludedResults?
+  }
+
+  func selection(_ id: UUID?, within matches: Results?) -> ShelfDeletedItem? {
+    guard let id else { return nil }
+    if text.isEmpty { return entries.first { $0.id == id } }
+    guard let matches, matches.search == self else { return nil }
+    return matches.entries.first { $0.id == id }
+  }
+
+  func results() async throws -> Results {
+    try Task.checkCancellation()
+    let query = ShelfGalleryQuery(text)
+    if query.isEmpty { return Results(search: self, query: query, entries: entries, excludedResults: nil) }
+    var matches: [ShelfDeletedItem] = []
+    var excluded = 0
+    for entry in entries {
+      try Task.checkCancellation()
+      let item = entry.item
+      let kind = ShelfGalleryCategory.kind(of: item)
+      // Older web links are recoverable in this sheet, even though the
+      // gallery hides them. Only search their literal title and text.
+      switch ShelfGalleryCategory.all.match(item, query: query, imageTags: tags[item.id] ?? [],
+        imageDescription: descriptions[item.id], requiredTag: nil, kind: kind == .links ? .notes : kind,
+        includeFileExtension: true)
+      {
+      case .visible: matches.append(entry)
+      case .excluded: excluded += 1
+      case .unrelated: break
+      }
+    }
+    return Results(search: self, query: query, entries: matches,
+      excludedResults: .init(search: text, query: query, count: excluded))
+  }
+}
+
 @MainActor struct LibraryRecentlyDeletedView: View {
   @ObservedObject var model: WorkbenchModel
+  @ObservedObject var prompts: ImagePromptCoordinator
   let dismiss: () -> Void
+  let reveal: (UUID) -> Void
   @State private var selectedID: UUID?
-  @State private var restored: String?
+  @State private var restored: (id: UUID, pinMissing: Bool)?
   @State private var failure: String?
   @State private var storage = ""
+  @State private var query = ""
+  @State private var matches: DeletedAssetSearch.Results?
+  @FocusState private var focused: Bool
+  @FocusState private var resultsFocused: Bool
+
+  private var currentSearch: DeletedAssetSearch {
+    DeletedAssetSearch(text: query.trimmingCharacters(in: .whitespacesAndNewlines), entries: model.deletedItems,
+      tags: prompts.imageTags, descriptions: prompts.savedImageDescriptions)
+  }
 
   var body: some View {
-    let entries = model.deletedItems
+    let search = currentSearch
+    let all = search.entries
+    let filtering = !search.text.isEmpty && !all.isEmpty
+    let pending = filtering && matches?.search != search
+    let entries = filtering ? matches?.entries ?? all : all
+    let excluded = filtering && !pending ? matches?.excludedResults : nil
     let selected = entries.first { $0.id == selectedID }
-    let reason = unavailableReason(selected)
-    VStack(alignment: .leading, spacing: 14) {
-      HStack(alignment: .firstTextBaseline) {
-        Text("最近删除").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-        Spacer()
-        Text(storage).font(.caption.monospacedDigit()).foregroundStyle(LibraryStyle.muted)
-      }
-      LibraryStyle.divider
-      if entries.isEmpty {
-        LibraryEmptyState(title: "没有已删除的素材", symbol: "trash")
-          .frame(minHeight: 220)
-      } else {
-        ScrollViewReader { proxy in
-          ScrollView {
-            LazyVStack(spacing: 5) {
-              ForEach(entries) { entry in
-                row(entry, selected: entry.id == selectedID)
-              }
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 10) {
+        Text("最近删除").font(.title3.weight(.semibold)).fixedSize().accessibilityAddTraits(.isHeader)
+        if !all.isEmpty {
+          WorkbenchSearchField(query: $query, focused: $focused, location: .deleted, pending: pending)
+            .frame(minWidth: 150, maxWidth: 280)
+            .onSubmit {
+              focused = false
+              resultsFocused = !entries.isEmpty
             }
-            .padding(2)
-          }
-          .frame(height: CGFloat(min(5, entries.count)) * 63 - 1)
-          .onChange(of: selectedID) { _, id in
-            if let id { proxy.scrollTo(id) }
+          if let excluded, !entries.isEmpty {
+            LibraryExcludedResults(results: excluded, remaining: entries.count, query: $query, compact: true)
           }
         }
-      }
-      if let restored {
-        Label {
-          WorkbenchFittingText(restored, lines: 2)
-        } icon: {
-          Image(systemName: "checkmark.circle")
-        }
-        .font(.caption).foregroundStyle(LibraryStyle.accent)
-      }
-      if let failure {
-        WorkbenchFittingText(failure, lines: 2, truncation: .tail)
-          .font(.callout).foregroundStyle(.orange)
+        Spacer(minLength: 0)
+        let count = filtering && !pending ? "\(entries.count) / \(all.count)" : "\(all.count)"
+        Text(count + " 项" + storage).font(.caption.monospacedDigit()).foregroundStyle(LibraryStyle.muted)
+          .fixedSize()
+          .help("最近删除的全部素材占用空间")
       }
       LibraryStyle.divider
-      HStack(spacing: 8) {
-        if let selected {
-          if let reason {
-            Text(reason).font(.caption).foregroundStyle(.orange)
-          } else if selected.wasPinned {
-            Text(pinHint).font(.caption).foregroundStyle(LibraryStyle.muted)
-          }
-        }
-        Spacer(minLength: 8)
-        Button("关闭", action: dismiss)
-          .buttonStyle(LibraryButtonStyle()).keyboardShortcut(.cancelAction)
-        if let selected {
-          Button("恢复") { restore(selected) }
-            .buttonStyle(LibraryButtonStyle(emphasis: .primary))
-            .keyboardShortcut(.defaultAction)
-            .disabled(reason != nil)
-            .help(reason ?? "恢复「\(selected.item.title)」到灵感库")
-            .accessibilityLabel("恢复「\(selected.item.title)」")
-        }
+      if entries.isEmpty, !pending, let restoredItem {
+        restoredPreview(restoredItem, showAll: filtering)
+          .frame(maxWidth: .infinity)
+          .frame(height: all.isEmpty ? 220 : listHeight)
+      } else if all.isEmpty {
+        LibraryEmptyState(title: "没有已删除的素材", symbol: "trash")
+          .frame(height: 220)
+      } else if entries.isEmpty, let excluded {
+        LibraryExcludedResults(results: excluded, remaining: 0, query: $query)
+          .frame(height: listHeight)
+      } else {
+        rows(entries, search: filtering ? matches?.query : nil, pending: pending)
+          .frame(height: listHeight)
       }
+      LibraryStyle.divider
+      actions(selected, pending: pending)
     }
     .padding(20).frame(width: 570)
     .background(LibraryStyle.chrome)
     .preferredColorScheme(.dark)
+    .task(id: search) {
+      guard filtering else { matches = nil; return }
+      do {
+        if all.count > 400 { try await Task.sleep(for: .milliseconds(75)) }
+        let result = try await search.results()
+        if !Task.isCancelled { matches = result }
+      } catch { return }
+    }
+    .onChange(of: query) { _, _ in
+      failure = nil
+      restored = nil
+    }
     .onChange(of: entries.map(\.id), initial: true) { previous, ids in
       selectedID = Self.selection(after: previous, current: ids, selected: selectedID)
-      let bytes = model.deletedBytes
+    }
+    .task(id: all) {
+      storage = ""
+      guard let root = model.store?.root,
+        let bytes = try? await ShelfStore.deletedBytes(for: all, in: root), !Task.isCancelled else { return }
       let size = bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-      storage = "\(ids.count) 项 · \(size)"
+      storage = " · " + size
+    }
+  }
+
+  private var listHeight: CGFloat { CGFloat(min(5, max(3, model.deletedItems.count))) * 63 - 1 }
+
+  // A restored import may finish naming while the sheet is still open.
+  private var restoredItem: ShelfItem? {
+    restored.flatMap { model.store?.item(withID: $0.id) }
+  }
+
+  private func restoredPreview(_ item: ShelfItem, showAll: Bool) -> some View {
+    let kind = ShelfGalleryCategory.kind(of: item)
+    return VStack(spacing: 10) {
+      if kind.supportsTags {
+        Group {
+          if kind == .videos {
+            LibraryVideoPoster(file: model.url(for: item), revision: model.assetRevision, cropsToFill: true)
+          } else {
+            GalleryThumbnail(file: model.displayURL(for: item), revision: model.assetRevision)
+          }
+        }
+        .frame(width: 72, height: 72)
+        .clipShape(RoundedRectangle(cornerRadius: LibraryStyle.corner))
+        .accessibilityHidden(true)
+      }
+      Label(restored?.pinMissing == true ? "已恢复素材，未恢复图钉" : "已恢复到灵感库",
+        systemImage: "checkmark.circle.fill")
+        .font(.headline).foregroundStyle(LibraryStyle.accent)
+      WorkbenchFittingText(item.title).font(.callout).foregroundStyle(LibraryStyle.text)
+      HStack(spacing: 8) {
+        if showAll {
+          Button("清除搜索") { query = ""; focused = true }
+            .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28))
+        }
+        if kind.isVisible {
+          Button("在灵感库中查看") { reveal(item.id) }
+            .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 28))
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func rows(_ entries: [ShelfDeletedItem], search: ShelfGalleryQuery?, pending: Bool) -> some View {
+    if entries.isEmpty {
+      LibraryEmptyState(title: search?.needsSubject == true ? "再加一个要找的关键词" : "没有匹配的素材",
+        symbol: "magnifyingglass", action: .init("清除搜索") { query = ""; focused = true })
+    } else {
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(spacing: 5) {
+            ForEach(entries) { entry in
+              row(entry, selected: entry.id == selectedID, search: search)
+            }
+          }
+          .padding(2)
+        }
+        .disabled(pending)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($resultsFocused)
+        .onChange(of: selectedID, initial: true) { _, id in
+          if let id { proxy.scrollTo(id) }
+        }
+        .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+          guard !focused, !pending, let index = entries.firstIndex(where: { $0.id == selectedID }) else {
+            return .ignored
+          }
+          let next = index + (press.key == .upArrow ? -1 : 1)
+          if entries.indices.contains(next) { select(entries[next]) }
+          return .handled
+        }
+      }
+    }
+  }
+
+  private func actions(_ selected: ShelfDeletedItem?, pending: Bool) -> some View {
+    let reason = pending ? nil : unavailableReason(selected)
+    return HStack(spacing: 8) {
+      if let failure {
+        WorkbenchFittingText(failure, lines: 2, truncation: .tail)
+          .font(.callout).foregroundStyle(.orange)
+      } else if selected != nil, let restoredItem {
+        Label {
+          WorkbenchFittingText("已恢复「\(restoredItem.title)」" + (restored?.pinMissing == true ? "，未恢复图钉" : ""))
+        } icon: {
+          Image(systemName: "checkmark.circle")
+        }
+        .font(.caption).foregroundStyle(LibraryStyle.accent)
+        if ShelfGalleryCategory.kind(of: restoredItem).isVisible {
+          Button("查看") { reveal(restoredItem.id) }
+            .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 26, padding: 9)).fixedSize()
+            .help("在灵感库中查看「\(restoredItem.title)」")
+        }
+      } else if let reason {
+        Text(reason).font(.caption).foregroundStyle(.orange)
+      } else if selected?.wasPinned == true && !pending {
+        Text(pinHint).font(.caption).foregroundStyle(LibraryStyle.muted)
+      }
+      Spacer(minLength: 8)
+      Button("关闭", action: dismiss)
+        .buttonStyle(LibraryButtonStyle()).keyboardShortcut(focused ? nil : .cancelAction)
+      if let selected {
+        Button("恢复", action: restoreSelection)
+          .buttonStyle(LibraryButtonStyle(emphasis: .primary))
+          .keyboardShortcut(focused || restored != nil ? nil : .defaultAction)
+          .disabled(reason != nil || pending)
+          .help(reason ?? "恢复「\(selected.item.title)」到灵感库")
+          .accessibilityLabel("恢复「\(selected.item.title)」")
+      }
     }
   }
 
@@ -106,24 +270,32 @@ import SwiftUI
     return nil
   }
 
-  private func restore(_ entry: ShelfDeletedItem) {
+  private func restoreSelection() {
+    // A default key equivalent can retain an older Button action across
+    // arrow-key navigation. Resolve the highlighted row at invocation time.
+    guard let entry = currentSearch.selection(selectedID, within: matches),
+      unavailableReason(entry) == nil else { return }
+    focused = false
     restored = nil
     failure = nil
     if model.restoreDeleted(entry.id) {
-      let suffix = entry.wasPinned && !model.isPinned(entry.id) ? "，未恢复图钉" : ""
-      restored = "已恢复「\(entry.item.title)」" + suffix
+      restored = (entry.id, entry.wasPinned && !model.isPinned(entry.id))
     } else {
       failure = model.error ?? "无法恢复这项素材，请重试。"
       model.error = nil
     }
   }
 
-  private func row(_ entry: ShelfDeletedItem, selected: Bool) -> some View {
-    Button {
-      selectedID = entry.id
-      restored = nil
-      failure = nil
-    } label: {
+  private func select(_ entry: ShelfDeletedItem) {
+    focused = false
+    resultsFocused = true
+    selectedID = entry.id
+    restored = nil
+    failure = nil
+  }
+
+  private func row(_ entry: ShelfDeletedItem, selected: Bool, search: ShelfGalleryQuery?) -> some View {
+    Button { select(entry) } label: {
       HStack(spacing: 10) {
         DeletedAssetThumbnail(entry: entry, store: model.store)
         VStack(alignment: .leading, spacing: 4) {
@@ -136,6 +308,11 @@ import SwiftUI
             }
             Text(entry.deletedAt.formatted(date: .abbreviated, time: .shortened))
               .help("删除时间 \(entry.deletedAt.formatted(date: .complete, time: .standard))")
+            if let original = search?.matchingOriginalName(entry.item, tags: prompts.imageTags[entry.id] ?? [],
+              description: prompts.savedImageDescriptions[entry.id]) {
+              Text("·")
+              WorkbenchFittingText("原名 " + original)
+            }
           }
           .font(.caption).foregroundStyle(LibraryStyle.muted)
         }

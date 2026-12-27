@@ -19,12 +19,16 @@ import SwiftUI
     self.usesOwnBackground = usesOwnBackground
     self.openLibraryWindow = openLibraryWindow ?? session.openInspirationLibrary
   }
+  private func openLibraryManagement() {
+    openLibraryWindow()
+    session.libraryManagement.showing = true
+  }
   public var body: some View {
     if acceptsDrops {
       WorkbenchContent(
-        model: session.model, prompts: session.imagePrompts,
+        model: session.model, prompts: session.imagePrompts, folders: session.inspirationFolders,
         showsNavigation: showsNavigation, usesOwnBackground: usesOwnBackground,
-        openLibraryWindow: openLibraryWindow
+        openLibraryWindow: openLibraryWindow, openLibraryManagement: openLibraryManagement
       )
       .onDrop(
         of: WorkbenchSession.acceptedDropTypes, isTargeted: $targeted, perform: session.acceptDrop
@@ -33,9 +37,9 @@ import SwiftUI
         RoundedRectangle(cornerRadius: 16).stroke(targeted ? Color.purple : .clear, lineWidth: 1))
     } else {
       WorkbenchContent(
-        model: session.model, prompts: session.imagePrompts,
+        model: session.model, prompts: session.imagePrompts, folders: session.inspirationFolders,
         showsNavigation: showsNavigation, usesOwnBackground: usesOwnBackground,
-        openLibraryWindow: openLibraryWindow)
+        openLibraryWindow: openLibraryWindow, openLibraryManagement: openLibraryManagement)
     }
   }
 }
@@ -43,9 +47,11 @@ import SwiftUI
 @MainActor private struct WorkbenchContent: View {
   @ObservedObject var model: WorkbenchModel
   @ObservedObject var prompts: ImagePromptCoordinator
+  let folders: InspirationFolders
   let showsNavigation: Bool
   let usesOwnBackground: Bool
   let openLibraryWindow: () -> Void
+  let openLibraryManagement: @MainActor () -> Void
   @State private var addingInspiration = false
   @State private var addingImageURL = false
   @State private var imageAddress = ""
@@ -71,8 +77,8 @@ import SwiftUI
         if model.selectedTab == 4 {
           ClipboardLibraryView(model: model, inIsland: !usesOwnBackground)
         } else {
-          InspirationGallery(model: model, prompts: prompts, inIsland: !usesOwnBackground,
-            inspectNote: { inspectingNote = $0 }) {
+          InspirationGallery(model: model, prompts: prompts, folders: folders, inIsland: !usesOwnBackground,
+            inspectNote: { inspectingNote = $0 }, openLibraryManagement: openLibraryManagement) {
             shelfStatus
           }
         }
@@ -95,15 +101,7 @@ import SwiftUI
       }
     }
     .preferredColorScheme(.dark)
-    .alert(
-      "无法完成操作",
-      isPresented: Binding(
-        get: { model.error != nil && !addingInspiration && !addingImageURL }, set: { if !$0 { model.error = nil } })
-    ) {
-      Button("关闭") { model.error = nil }
-    } message: {
-      Text(model.error ?? "")
-    }
+    .modifier(WorkbenchErrorAlert(model: model, enabled: !addingInspiration && !addingImageURL))
     .confirmationDialog("清空灵感库和图钉栏？", isPresented: $model.confirmingClear) {
       Button("清空", role: .destructive) { model.clear() }
     }
@@ -114,7 +112,7 @@ import SwiftUI
       }
     }
     .sheet(isPresented: prompts.descriptionPresentation(inLibraryWindow: false)) {
-      ImageDescriptionView(coordinator: prompts)
+      MediaDescriptionView(coordinator: prompts)
     }
     .sheet(isPresented: $addingImageURL) {
       WebMediaImportSheet(model: model, draft: $imageAddress, video: false) { _ in
@@ -160,11 +158,11 @@ import SwiftUI
             maxWidth: .infinity, alignment: .leading)
         }
         HStack {
-          Button("复制文字") {
+          LibraryCopyButton(title: "复制文字") {
             ClipboardWriter.write(item.text ?? "")
           }
           Spacer()
-          Button("关闭") { inspectingNote = nil }
+          Button("关闭") { inspectingNote = nil }.keyboardShortcut(.cancelAction)
         }
       }.padding(20).frame(width: 420, height: 280).preferredColorScheme(.dark)
     }
@@ -490,6 +488,149 @@ struct WebMediaImportSheet: View {
     }
     .padding(20).frame(width: 400).background(LibraryStyle.chrome)
     .preferredColorScheme(.dark)
+  }
+}
+
+struct WorkbenchErrorAlert: ViewModifier {
+  @ObservedObject var model: WorkbenchModel
+  let enabled: Bool
+  @State private var report: SelectedFileImports.Receipt?
+
+  func body(content: Content) -> some View {
+    let receipt = model.error.flatMap { model.selectedFiles.receipt(forError: $0) }
+    let title = receipt.map { $0.failed == $0.total ? "未能导入素材" : "部分素材未导入" }
+    content
+      .alert(title ?? "无法完成操作", isPresented: Binding(
+        get: { enabled && model.error != nil && report == nil },
+        set: { if !$0 { model.error = nil } })
+      ) {
+        if let receipt, receipt.failed > 0 {
+          Button("查看失败项…") { report = receipt }
+        }
+        Button("关闭", role: .cancel) { model.error = nil }
+      } message: {
+        Text(model.error ?? "")
+      }
+      .sheet(item: $report) { receipt in
+        LibraryImportFailures(receipt: receipt) { ClipboardWriter.write($0) }
+      }
+  }
+}
+
+struct LibraryImportFailures: View {
+  let receipt: SelectedFileImports.Receipt
+  let copy: (String) -> Bool
+
+  var body: some View {
+    LibraryImportIssueList(title: "未导入的素材", copyTitle: "复制失败清单",
+      guidance: receipt.failureGuidance,
+      rows: receipt.failureRows.map(\.issue), copy: copy)
+  }
+}
+
+struct LibraryImportIssueList: View {
+  let title: String
+  let copyTitle: String
+  /// When all rows share one cause, describe it once above the file names.
+  var guidance: String? = nil
+  let rows: [LibraryImportIssue]
+  let copy: (String) -> Bool
+  @Environment(\.dismiss) private var dismiss
+  @State private var copyResult: Bool?
+  @State private var query = ""
+  @State private var filtered: (term: String, rows: [LibraryImportIssue])?
+  @FocusState private var focused: Bool
+  private var rowHeight: CGFloat { guidance == nil ? 55 : 38 }
+  private var maxVisible: Int { guidance == nil ? 5 : 7 }
+  private var searchable: Bool { rows.count > maxVisible }
+
+  var body: some View {
+    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let pending = !term.isEmpty && term != filtered?.term
+    let visible = term.isEmpty ? rows : filtered?.rows ?? rows
+    let total = rows.count.formatted()
+    let count = term.isEmpty || pending ? total : "\(visible.count.formatted()) / \(total)"
+    let filteredAction = pending || visible.isEmpty ? "复制结果" : "复制 \(visible.count.formatted()) 项"
+    let action = term.isEmpty ? copyTitle : filteredAction
+    VStack(spacing: 14) {
+      HStack(spacing: 12) {
+        Text(title).font(.title3.weight(.semibold)).fixedSize().accessibilityAddTraits(.isHeader)
+        if searchable {
+          WorkbenchSearchField(query: $query, focused: $focused, location: .importIssues, pending: pending)
+            .frame(maxWidth: 215)
+        }
+        Spacer(minLength: 0)
+        Text(count + " 项").font(.caption.monospacedDigit()).foregroundStyle(LibraryStyle.muted).fixedSize()
+      }
+      if let guidance {
+        Text(guidance)
+          .font(.callout).foregroundStyle(LibraryStyle.muted)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          ForEach(visible.indices, id: \.self) { index in
+            let failure = visible[index]
+            HStack(spacing: 12) {
+              Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
+              VStack(alignment: .leading, spacing: 4) {
+                WorkbenchFittingText(failure.name).fontWeight(.medium)
+                if guidance == nil {
+                  WorkbenchFittingText(failure.reason).font(.caption).foregroundStyle(LibraryStyle.muted)
+                }
+              }
+              .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+            .padding(.horizontal, 12).frame(height: rowHeight)
+            if index < visible.count - 1 { LibraryStyle.divider.padding(.leading, 38) }
+          }
+        }
+      }
+      .id(term.isEmpty ? "" : filtered?.term ?? "")
+      .frame(height: CGFloat(max(1, min(maxVisible, rows.count))) * (rowHeight + 1) - 1)
+      .overlay {
+        if visible.isEmpty && !pending {
+          LibraryEmptyState(title: "没有匹配的文件", symbol: "magnifyingglass",
+            action: .init("清除搜索") { query = ""; focused = true })
+        }
+      }
+      .background(LibraryStyle.well, in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
+      HStack(spacing: 8) {
+        Button {
+          guard !pending, !visible.isEmpty else { return }
+          copyResult = copy(visible.map(\.line).joined(separator: "\n"))
+        } label: {
+          Label(copyResult == true ? "已复制" : action, systemImage: copyResult == true ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(LibraryButtonStyle())
+        .disabled(pending || visible.isEmpty)
+        .help(term.isEmpty ? "复制清单中的文件名和原因" : "仅复制匹配的文件名和原因")
+        if copyResult == false {
+          Text("无法复制，请重试").font(.caption).foregroundStyle(.orange)
+        }
+        Spacer()
+        Button("关闭") { dismiss() }
+          .buttonStyle(LibraryButtonStyle(emphasis: .primary, padding: 16))
+          .keyboardShortcut(focused ? nil : .cancelAction)
+      }
+    }
+    .padding(20).frame(width: searchable ? 520 : 452)
+    .background(LibraryStyle.chrome)
+    .preferredColorScheme(.dark)
+    .onChange(of: term) { _, _ in copyResult = nil }
+    .task(id: term) {
+      guard !term.isEmpty else { filtered = nil; return }
+      if rows.count > 400 {
+        do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
+      }
+      let task = Task.detached(priority: .userInitiated) { [rows] in
+        try LibraryImportIssue.filtered(rows, by: term)
+      }
+      let result = await withTaskCancellationHandler { try? await task.value } onCancel: { task.cancel() }
+      if let result, !Task.isCancelled { filtered = (term, result) }
+    }
   }
 }
 

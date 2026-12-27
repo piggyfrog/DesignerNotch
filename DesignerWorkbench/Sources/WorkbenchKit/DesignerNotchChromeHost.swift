@@ -35,6 +35,20 @@ struct ChromeNativeFraming {
 }
 
 @MainActor public enum DesignerNotchChromeHost {
+  /// A cold launch for a browser save must stay in the background, even if
+  /// the user has never opened the app's first-run guide.
+  public static let captureLaunchArgument = "--designer-notch-chrome-capture"
+
+  static func launchConfiguration(environment: [String: String]) -> NSWorkspace.OpenConfiguration {
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = false
+    configuration.arguments = [captureLaunchArgument]
+    if let dataRoot = environment["DESIGNER_ISLAND_DATA_ROOT"] {
+      configuration.environment = ["DESIGNER_ISLAND_DATA_ROOT": dataRoot]
+    }
+    return configuration
+  }
+
   private struct Message: Decodable {
     enum Operation: String, Decodable { case begin, beginTracks, chunk, finish, url, folders, awaitDrop }
     let op: Operation
@@ -80,15 +94,13 @@ struct ChromeNativeFraming {
       let executable = URL(fileURLWithPath: arguments[0]).resolvingSymlinksInPath()
       let appURL = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       guard appURL.pathExtension == "app", let app = Bundle(url: appURL) else { throw ChromeCaptureError.appMissing }
-      try WorkbenchSession.validateSelectedLibrary(bundle: app)
-      let root = WorkbenchSession.dataRoot(bundle: app)
+      let root = try WorkbenchSession.configuredLibrary(bundle: app).root
       let inbox = ChromeCaptureInbox(root: root)
       let notchDrag = ChromeNotchDrag(root: root)
 
       while let bytes = try ChromeNativeFraming.read(from: input) {
         do {
-          try WorkbenchSession.validateSelectedLibrary(bundle: app)
-          guard WorkbenchSession.dataRoot(bundle: app).standardizedFileURL == root.standardizedFileURL else {
+          guard try WorkbenchSession.configuredLibrary(bundle: app).root.standardizedFileURL == root.standardizedFileURL else {
             throw ChromeCaptureError.libraryChanged
           }
           let message = try JSONDecoder().decode(Message.self, from: bytes)
@@ -174,11 +186,7 @@ struct ChromeNativeFraming {
   private static func save(_ job: ChromeCaptureJob, appURL: URL) async throws -> ChromeCaptureReply {
     let workspace = NSWorkspace.shared
     if !workspace.runningApplications.contains(where: { $0.bundleURL?.resolvingSymlinksInPath().path == appURL.path }) {
-      let configuration = NSWorkspace.OpenConfiguration()
-      configuration.activates = false
-      if let dataRoot = ProcessInfo.processInfo.environment["DESIGNER_ISLAND_DATA_ROOT"] {
-        configuration.environment = ["DESIGNER_ISLAND_DATA_ROOT": dataRoot]
-      }
+      let configuration = launchConfiguration(environment: ProcessInfo.processInfo.environment)
       do { _ = try await workspace.openApplication(at: appURL, configuration: configuration) }
       catch {
         try? FileManager.default.removeItem(at: job.directory)

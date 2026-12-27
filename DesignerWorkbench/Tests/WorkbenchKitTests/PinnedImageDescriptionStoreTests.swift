@@ -11,6 +11,26 @@ final class PinnedImageDescriptionStoreTests: XCTestCase {
     var tags: [String]? = nil
   }
 
+  @MainActor func testSavedNamesReadOnlyCurrentEntryAndKeepVideoCompletenessRequirement() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let image = UUID(), movie = UUID(), empty = UUID()
+    let store = PinnedImageDescriptionStore(root: root, writeAccess: { true })
+    XCTAssertNil(store.savedImageTitle(for: empty))
+    XCTAssertNil(store.savedVideoTitle(for: empty))
+    try store.merge([image: ["蓝色", "楼梯"]], descriptions: [image: "晴天下的蓝色楼梯。"],
+      titles: [movie: "海岸慢镜头"], eligibleIDs: [image, movie], existingFiles: nil)
+    XCTAssertEqual(store.savedImageTitle(for: image), "晴天下的蓝色楼梯")
+    XCTAssertNil(store.savedVideoTitle(for: movie))
+    try store.merge([movie: ["海浪"]], eligibleIDs: [movie], existingFiles: nil)
+    XCTAssertNil(store.savedVideoTitle(for: movie))
+    try store.merge([:], descriptions: [movie: "海浪拍打岸边。"], titles: [image: "蓝色台阶"],
+      eligibleIDs: [image, movie], existingFiles: nil)
+    XCTAssertEqual(store.savedImageTitle(for: image), "蓝色台阶")
+    XCTAssertEqual(store.savedVideoTitle(for: movie), "海岸慢镜头")
+  }
+
   @MainActor func testTagsRemainAvailableWhenUnpinnedAcrossTwentyFourAndRepinned() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

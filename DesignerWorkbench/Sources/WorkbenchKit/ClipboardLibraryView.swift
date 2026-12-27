@@ -13,11 +13,13 @@ import SwiftUI
       toolbar
       status(visible: items)
       if items.isEmpty {
-        let emptyLibrary = model.clipboardItems.isEmpty
-        (emptyLibrary ? WorkbenchSymbol.clipboard : .search).label(emptyLibrary ? "剪贴板库为空" : "没有匹配的记录")
-          .font(.callout).foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(14)
+        if model.clipboardItems.isEmpty {
+          LibraryEmptyState(title: "剪贴板库为空", symbol: WorkbenchSymbol.clipboard.rawValue,
+            detail: "仅保留你主动粘贴并保存的内容")
+        } else {
+          LibraryEmptyState(title: "没有匹配的记录", symbol: "magnifyingglass",
+            action: .init("清除搜索") { model.clipboardQuery = ""; searchFocused = true })
+        }
       } else {
         WorkbenchScrollView(surface: .black, inset: 0, reach: inIsland ? 9 : 0) {
           LazyVStack(spacing: 0) {
@@ -41,30 +43,8 @@ import SwiftUI
 
   private var toolbar: some View {
     HStack(spacing: 8) {
-      HStack(spacing: 7) {
-        WorkbenchGlyph(.search)
-          .foregroundStyle(LibraryStyle.muted)
-          .accessibilityHidden(true)
-        TextField("搜索剪贴板", text: $model.clipboardQuery)
-          .textFieldStyle(.plain)
-          .focused($searchFocused)
-          .accessibilityLabel("搜索剪贴板")
-        if !model.clipboardQuery.isEmpty {
-          Button {
-            model.clipboardQuery = ""
-          } label: {
-            WorkbenchGlyph(.closeCircle).foregroundStyle(LibraryStyle.muted)
-          }
-          .buttonStyle(.plain)
-          .help("清除搜索")
-          .accessibilityLabel("清除搜索")
-        }
-      }
-      .font(.callout)
-      .padding(.horizontal, 9)
-      .frame(height: 30)
-      .libraryField(focused: searchFocused, fill: .white.opacity(0.055))
-
+      WorkbenchSearchField(query: $model.clipboardQuery, focused: $searchFocused, location: .clipboard,
+        searchesTags: false)
       Button {
         _ = model.importClipboard()
       } label: {

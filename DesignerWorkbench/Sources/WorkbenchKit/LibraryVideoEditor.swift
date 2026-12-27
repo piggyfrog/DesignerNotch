@@ -119,6 +119,7 @@ struct VideoTrimSelection {
   let file: URL
   @ObservedObject var model: WorkbenchModel
   let startsEditing: Bool
+  var initialFrame: ShelfItem.VideoFrame?
   let dismiss: () -> Void
   let didSave: (ShelfItem) -> Void
 
@@ -141,9 +142,8 @@ struct VideoTrimSelection {
   @State private var frameEdges: LibraryVideo.FrameEdges?
   @State private var pendingFrameSteps: [Int] = []
   @State private var frameNotice: String?
-  @State private var hoverFraction: Double?
   @State private var timelinePreview: (time: CMTime, display: LibraryVideoTimeline.Preview)?
-  @State private var timelinePreviewTask: Task<Void, Never>?
+  @State private var previewSampler = LibraryVideoTimeline.PreviewSampler()
   @State private var timelineSeekID: UUID?
   @State private var timelineSeekTask: Task<Void, Never>?
   @State private var isScrubbingTimeline = false
@@ -208,7 +208,7 @@ struct VideoTrimSelection {
       exportTask?.cancel()
       frameTask?.cancel()
       frameStepTask?.cancel()
-      timelinePreviewTask?.cancel()
+      previewSampler.cancel()
       cancelTimelineSeek()
       if let timeObserver { player.removeTimeObserver(timeObserver) }
       timeObserver = nil
@@ -279,8 +279,9 @@ struct VideoTrimSelection {
     return HStack(spacing: 10) {
       Button(action.title, systemImage: action.symbol, action: togglePlayback)
         .labelStyle(.iconOnly).buttonStyle(LibraryButtonStyle(emphasis: .quiet, padding: 0))
+        .keyboardShortcut(.space, modifiers: [])
         .disabled(locating)
-        .help(locating ? "正在定位画面" : action.title)
+        .help(locating ? "正在定位画面" : "\(action.title) · 空格")
       LibraryVideoTimeline(playbackFraction: playbackTime.seconds / duration.seconds,
         duration: duration.seconds, preview: timelinePreview?.display, precision: precision, isEnabled: canScrubTimeline,
         onHover: previewTimeline, onScrub: scrubTimeline, onScrubCancel: cancelTimelineScrub,
@@ -345,27 +346,26 @@ struct VideoTrimSelection {
   }
 
   private func previewTimeline(_ fraction: Double?) {
-    guard hoverFraction != fraction else { return }
-    hoverFraction = fraction
-    timelinePreviewTask?.cancel()
-    timelinePreviewTask = nil
-    timelinePreview = nil
-    guard let fraction, let source, canScrubTimeline else { return }
-    let requestedTime = timelineTime(at: fraction)
-    timelinePreviewTask = Task { @MainActor in
-      // Decode the frame under the pointer once it settles, rather than decoding along its entire path.
+    guard let fraction, let source, canScrubTimeline else {
+      previewSampler.cancel()
+      timelinePreview = nil
+      return
+    }
+    previewSampler.request(fraction, dragging: isScrubbingTimeline) { position in
       do {
-        try await Task.sleep(for: .milliseconds(65))
-        let frame = try await LibraryVideo.timelinePreview(at: requestedTime, in: source)
+        let frame = try await LibraryVideo.timelinePreview(at: timelineTime(at: position), in: source)
         try Task.checkCancellation()
-        guard hoverFraction == fraction else { return }
-        let display = LibraryVideoTimeline.Preview(fraction: fraction, image: frame.image,
-          timeLabel: precision.label(frame.time.seconds))
-        timelinePreview = (frame.time, display)
+        displayPreview(frame, at: position)
       } catch {
-        // Leave the timestamp visible when a thumbnail isn't available at this point.
+        if !Task.isCancelled { timelinePreview = nil }
       }
     }
+  }
+
+  private func displayPreview(_ frame: (image: CGImage, time: CMTime), at fraction: Double) {
+    let display = LibraryVideoTimeline.Preview(fraction: fraction, image: frame.image,
+      timeLabel: precision.label(frame.time.seconds))
+    timelinePreview = (frame.time, display)
   }
 
   private func scrubTimeline(_ fraction: Double) {
@@ -405,6 +405,11 @@ struct VideoTrimSelection {
     guard canScrubTimeline, let source, let playerItem = player.currentItem else { return }
     let requestedTime = timelineTime(at: fraction)
     let previewTime = timelinePreview.flatMap { $0.display.fraction == fraction ? $0.time : nil }
+    // A release resolves its own exact frame. Don't decode it again in the hover worker.
+    if previewSampler.target == fraction {
+      previewSampler.cancel(keepingTarget: true)
+      if previewTime == nil { timelinePreview = nil }
+    }
     let unfinishedScrub = isScrubbingTimeline ? timelineSeekTask : nil
     if isScrubbingTimeline {
       pendingScrubTime = nil
@@ -421,12 +426,22 @@ struct VideoTrimSelection {
       do {
         try Task.checkCancellation()
         let time: CMTime
-        if let previewTime { time = previewTime }
-        else { time = try await LibraryVideo.timelinePreview(at: requestedTime, in: source).time }
+        if let previewTime {
+          time = previewTime
+        } else if let frame = try? await LibraryVideo.timelinePreview(at: requestedTime, in: source) {
+          try Task.checkCancellation()
+          if previewSampler.target == fraction { displayPreview(frame, at: fraction) }
+          time = frame.time
+        } else {
+          // A playable track can still fail to provide a still image. Use the
+          // player's seek and avoid landing in an audio-only tail if possible.
+          time = min(requestedTime, frameEdges?.lastFrame ?? duration)
+        }
         try Task.checkCancellation()
         guard player.currentItem === playerItem else { return }
-        _ = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        let completed = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         try Task.checkCancellation()
+        guard completed, player.currentItem === playerItem else { throw LibraryVideoError.unplayable }
         playbackTime = player.currentTime()
       } catch {
         if !Task.isCancelled {
@@ -672,17 +687,7 @@ struct VideoTrimSelection {
           guard ClipboardWriter.write(frame.png, for: .png) else { throw CocoaError(.fileWriteUnknown) }
           frameNotice = "已拷贝当前帧 · \(frame.timestamp)"
         case .library:
-          let folder = try LibraryVideo.temporaryFolder()
-          defer { try? FileManager.default.removeItem(at: folder) }
-          let output = folder.appendingPathComponent("Frame.png")
-          try frame.png.write(to: output, options: .atomic)
-          guard let result = model.saveImportedFile(output, title: frame.fileName(for: current.title),
-            revealShelf: false, sourceURL: current.sourceURL, editedCopy: true)
-          else {
-            actionError = model.error ?? "无法保存当前帧。"
-            model.error = nil
-            return
-          }
+          let result = try await model.saveVideoFrame(frame, from: current, version: version)
           let message = result.wasDuplicate ? "当前帧已在灵感库中" : "当前帧已保存到灵感库"
           frameNotice = message + " · " + frame.timestamp
         case .file:
@@ -718,6 +723,16 @@ struct VideoTrimSelection {
       precision = loadedPrecision
       trim = VideoTrimSelection(duration: loadedDuration)
       player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+      if let initialFrame, !startsEditing {
+        let target = CMTime(value: initialFrame.value, timescale: initialFrame.timescale)
+        if initialFrame.belongs(to: item), target.isNumeric, target >= .zero, target < loadedDuration,
+          await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) {
+          playbackTime = player.currentTime()
+        } else {
+          actionError = "已打开视频，无法定位到保存的帧。"
+        }
+        try Task.checkCancellation()
+      }
       timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10),
         queue: .main) { time in
         MainActor.assumeIsolated {

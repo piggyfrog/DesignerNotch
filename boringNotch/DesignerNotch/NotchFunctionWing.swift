@@ -34,7 +34,6 @@ struct NotchFunctionWing: View {
   @ObservedObject var music: AppleMusicMonitor
   @ObservedObject var terminal: EmbeddedTerminalSession
   let left: Bool
-  @State private var dropTargeted = false
 
   private var fitsMusicAndEyedropper: Bool { left && panel.toolbarReservesMusicSlot }
   private var unavailableReason: String? {
@@ -80,12 +79,6 @@ struct NotchFunctionWing: View {
     .foregroundStyle(.white)
     .disabled(unavailableReason != nil)
     .onHover { panel.hover($0) }
-    .onChange(of: dropTargeted) { _, targeted in if targeted { panel.revealForDrop() } }
-    .onDrop(of: WorkbenchSession.acceptedDropTypes, isTargeted: $dropTargeted) { providers in
-      let accepted = session.acceptDrop(providers, pinImages: true)
-      if accepted || session.isPresentingDialog { panel.revealForDrop() }
-      return accepted
-    }
   }
 
   private func toolButtons(_ actions: [NotchToolbarAction]) -> some View {

@@ -3,15 +3,9 @@ import Foundation
 import ImageIO
 import IslandCore
 
-struct ThumbnailFileVersion: Hashable, Sendable {
-  let device: UInt64
-  let inode: UInt64
-  let bytes: Int64
-  let seconds: Int
-  let nanoseconds: Int
-  let changedSeconds: Int
-  let changedNanoseconds: Int
+typealias ThumbnailFileVersion = LocalFileVersion
 
+extension LocalFileVersion {
   static func read(_ file: URL) -> Self? {
     read(file, for: .images)
   }
@@ -25,32 +19,20 @@ struct ThumbnailFileVersion: Hashable, Sendable {
   static func byteLimit(for kind: ShelfGalleryCategory) -> Int {
     kind == .videos ? ShelfLimits.library.maxFileBytes : ShelfLimits().maxFileBytes
   }
-
-  func matches(_ file: URL) -> Bool {
-    Self.read(file, byteLimit: bytes) == self
-  }
-
-  private static func read(_ file: URL, byteLimit: Int64) -> Self? {
-    guard file.isFileURL, !file.path.utf8.contains(0) else { return nil }
-    var info = stat()
-    guard lstat(file.path, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-      info.st_size >= 0, info.st_size <= byteLimit
-    else { return nil }
-    return Self(
-      device: UInt64(truncatingIfNeeded: info.st_dev), inode: info.st_ino, bytes: info.st_size,
-      seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec,
-      changedSeconds: info.st_ctimespec.tv_sec, changedNanoseconds: info.st_ctimespec.tv_nsec)
-  }
 }
 
 struct ThumbnailRequest: Hashable, Sendable {
   let file: URL?
   let version: ThumbnailFileVersion?
   let revision: UInt64
-  init(file: URL?, revision: UInt64 = 0) {
+  init(file: URL?, revision: UInt64 = 0, kind: ShelfGalleryCategory = .images) {
     self.file = file
-    version = file.flatMap(ThumbnailFileVersion.read)
+    version = file.flatMap { ThumbnailFileVersion.read($0, for: kind) }
     self.revision = revision
+  }
+
+  func sameFile(as other: Self) -> Bool {
+    version != nil && version == other.version && file == other.file
   }
 }
 

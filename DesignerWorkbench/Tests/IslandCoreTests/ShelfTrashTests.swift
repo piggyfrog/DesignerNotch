@@ -10,6 +10,75 @@ final class ShelfTrashTests: XCTestCase {
     return directory
   }
 
+  func testLiveDeletionListingTracksCommittedChangesAndPreparedSnapshots() throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try ShelfStore(root: root, keepsDeletedItems: true)
+    XCTAssertTrue(store.deletionListing.isEmpty)
+    try store.add(text: "原先的文本")
+    let first = try XCTUnwrap(store.items.first)
+    let trash = ShelfTrashStore(root: root.appendingPathComponent("RecentlyDeleted"), writeAccess: { true })
+    try trash.prepare(first, source: nil)
+    XCTAssertTrue(store.deletionListing.isEmpty)
+    try store.add(text: "另一则记录")
+    let second = try XCTUnwrap(store.items.first)
+    try store.remove(second)
+    try store.remove(first)
+    XCTAssertEqual(store.deletionListing, store.deletedItems)
+    XCTAssertEqual(store.deletionListing.map(\.id), [second.id, first.id])
+    try store.restoreDeleted(first.id)
+    XCTAssertEqual(store.deletionListing.map(\.id), [second.id])
+    try store.remove(first)
+    XCTAssertEqual(store.deletionListing.map(\.id), [first.id, second.id])
+    try store.add(text: "一并移除")
+    try store.clear()
+    XCTAssertEqual(store.deletionListing, store.deletedItems)
+    XCTAssertEqual(store.deletionListing.count, 3)
+  }
+
+  func testRestoreRejectsARecordChangedSinceItWasShown() throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try ShelfStore(root: root, keepsDeletedItems: true)
+    try store.add(text: "原内容")
+    let item = try XCTUnwrap(store.items.first)
+    try store.remove(item)
+    let before = try XCTUnwrap(store.deletionListing.first)
+    let changed = ShelfItem(id: item.id, title: "内容已改变", text: "重新核对")
+    let trash = ShelfTrashStore(root: root.appendingPathComponent("RecentlyDeleted"), writeAccess: { true })
+    try trash.prepare(changed, source: nil)
+    XCTAssertEqual(store.deletionListing, [before])
+    XCTAssertEqual(store.deletedItems.first?.item, changed)
+    XCTAssertThrowsError(try store.restoreDeleted(item.id)) {
+      guard case ShelfError.staleItem = $0 else { return XCTFail("Incorrect error \($0)") }
+    }
+    XCTAssertTrue(store.items.isEmpty)
+    XCTAssertEqual(store.deletionListing.first?.item, changed)
+    XCTAssertEqual(try store.restoreDeleted(item.id), changed)
+    XCTAssertTrue(store.deletionListing.isEmpty)
+  }
+
+  func testDeletedSizeUsesVerifiedFilesAndCurrentListingWithoutChangingIt() async throws {
+    let root = try temporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try ShelfStore(root: root.appendingPathComponent("Shelf"), keepsDeletedItems: true)
+    let source = root.appendingPathComponent("sample.png")
+    try Data(repeating: 7, count: 890).write(to: source)
+    let image = try store.importCopy(from: source).item
+    let note = "第一段测试"
+    try store.add(text: note)
+    try store.clear()
+    let entries = store.deletionListing
+    let before = try await ShelfStore.deletedBytes(for: entries, in: store.root)
+    XCTAssertEqual(before, 890 + note.utf8.count)
+    XCTAssertEqual(before, store.deletedBytes)
+    try store.restoreDeleted(image.id)
+    let after = try await ShelfStore.deletedBytes(for: entries, in: store.root)
+    XCTAssertEqual(after, note.utf8.count)
+    XCTAssertEqual(after, store.deletedBytes)
+    XCTAssertEqual(store.deletionListing.count, 1)
+  }
+
   func testDeletedFileAndMetadataRestoreAfterRestartWithTheSameIdentity() throws {
     let root = try temporary()
     defer { try? FileManager.default.removeItem(at: root) }

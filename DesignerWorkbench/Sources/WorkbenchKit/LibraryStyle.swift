@@ -24,6 +24,7 @@ public struct WorkbenchFittingText: View {
   let text: String
   let lines: Int
   let truncation: Text.TruncationMode
+  private var highlighted: AttributedString?
 
   public init(_ text: String, lines: Int = 1, truncation: Text.TruncationMode = .middle) {
     self.text = text
@@ -31,8 +32,13 @@ public struct WorkbenchFittingText: View {
     self.truncation = truncation
   }
 
+  init(_ text: String, matching query: ShelfGalleryQuery, lines: Int) {
+    self.init(text, lines: lines)
+    highlighted = query.highlighted(text)
+  }
+
   public var body: some View {
-    let label = Text(verbatim: text)
+    let label = highlighted.map { Text($0) } ?? Text(verbatim: text)
     let clipped = label.lineLimit(lines).truncationMode(truncation)
     if lines == 1 {
       ViewThatFits(in: .horizontal) {
@@ -50,6 +56,40 @@ public struct WorkbenchFittingText: View {
         }
       }
     }
+  }
+}
+
+extension ShelfGalleryQuery {
+  /// Only the inspector and a revealed card render emphasis. Attributed
+  /// text is never persisted or generated for the whole search result.
+  func highlights(_ value: String) -> Bool {
+    guard !text.isEmpty else { return false }
+    return value.localizedStandardContains(text) || searchTerms.contains(where: value.localizedStandardContains)
+  }
+
+  func highlighted(_ value: String) -> AttributedString? {
+    guard !text.isEmpty, !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
+    let terms = value.localizedStandardContains(text) ? [text] : searchTerms
+    var content = AttributedString(value)
+    var marked = 0
+    for term in terms where !term.isEmpty {
+      var start = value.startIndex
+      while marked < 32, start < value.endIndex, let match = value.range(of: term,
+        options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+        range: start..<value.endIndex, locale: .current), !match.isEmpty
+      {
+        start = match.upperBound
+        guard let span = Range(match, in: content) else { continue }
+        content[span].foregroundColor = Color.white
+        content[span].backgroundColor = LibraryStyle.accent.opacity(0.28)
+        marked += 1
+      }
+    }
+    return marked == 0 ? nil : content
+  }
+
+  func label(_ value: String) -> Text {
+    highlighted(value).map { Text($0) } ?? Text(verbatim: value)
   }
 }
 
@@ -233,6 +273,13 @@ private struct LibraryButtonFace: View {
 }
 
 extension View {
+  /// Track the entire button, including the padding around the symbol.
+  func libraryMenuButton(height: CGFloat, padding: CGFloat = 0) -> some View {
+    menuStyle(.button).menuIndicator(.hidden)
+      .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: height, padding: padding))
+      .fixedSize()
+  }
+
   func libraryField(focused: Bool, fill: Color = LibraryStyle.well) -> some View {
     let shape = RoundedRectangle(cornerRadius: LibraryStyle.corner)
     return self
@@ -243,9 +290,44 @@ extension View {
 }
 
 struct LibraryEmptyState: View {
+  struct Action {
+    let title: String
+    let perform: @MainActor () -> Void
+
+    init(_ title: String, perform: @escaping @MainActor () -> Void) {
+      self.title = title
+      self.perform = perform
+    }
+  }
+
   let title: String
   let symbol: String
   var detail: String? = nil
+  var action: Action?
+  var secondaryAction: Action?
+
+  /// Only for an unfiltered, empty "All" listing. Legacy links still take
+  /// up slots, and a library with deleted items can offer recovery first.
+  @MainActor static func emptyLibrary(
+    model: WorkbenchModel, inWindow: Bool, manage: (@MainActor () -> Void)?,
+    recentlyDeleted: (@MainActor () -> Void)? = nil, guide: (@MainActor () -> Void)? = nil
+  ) -> Self {
+    let icon = inWindow ? "photo.on.rectangle" : WorkbenchSymbol.library.rawValue
+    guard model.mayWrite else { return Self(title: "暂无可显示的素材", symbol: icon) }
+    if model.remainingLibraryItems == 0, model.pendingImports == 0 {
+      return Self(title: "本资料库已满", symbol: "externaldrive",
+        detail: "\(model.items.count.formatted()) 条隐藏链接已占用全部名额",
+        action: manage.map { Action("资料库管理…", perform: $0) })
+    }
+    let restore = model.deletedItems.isEmpty ? nil : recentlyDeleted.map {
+      Action("最近删除 · \(model.deletedItems.count.formatted())", perform: $0)
+    }
+    let hidden = model.items.isEmpty || model.pendingImports > 0 ? nil : "\(model.items.count.formatted()) 条旧链接已隐藏"
+    return Self(title: inWindow ? "把图片或视频拖到这里" : (hidden == nil ? "灵感库为空" : "暂无可显示的素材"),
+      symbol: icon, detail: hidden,
+      action: Action("导入素材…") { model.chooseFiles(revealShelf: !inWindow) },
+      secondaryAction: restore ?? guide.map { Action("导入指南", perform: $0) })
+  }
 
   var body: some View {
     VStack(spacing: 9) {
@@ -258,6 +340,17 @@ struct LibraryEmptyState: View {
       Text(title).font(.headline).foregroundStyle(LibraryStyle.text)
       if let detail {
         Text(detail).font(.callout).foregroundStyle(LibraryStyle.muted)
+      }
+      if let action {
+        HStack(spacing: 6) {
+          Button(action.title, action: action.perform)
+            .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 28))
+          if let secondaryAction {
+            Button(secondaryAction.title, action: secondaryAction.perform)
+              .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28))
+          }
+        }
+        .padding(.top, 3)
       }
     }
     .multilineTextAlignment(.center)

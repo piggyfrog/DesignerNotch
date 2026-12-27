@@ -23,7 +23,7 @@ import SwiftUI
     window.backgroundColor = NSColor(LibraryStyle.chrome)
     let host = PromiseAwareHostingView(rootView: InspirationLibraryView(
       model: session.model, prompts: session.imagePrompts, folders: session.inspirationFolders,
-      management: session.libraryManagement))
+      management: session.libraryManagement, openGuide: session.onRequestGuide))
     host.workbenchSession = session
     host.sizingOptions = []
     window.contentView = host

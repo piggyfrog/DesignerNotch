@@ -304,7 +304,7 @@ final class NotchLayoutTests: XCTestCase {
       XCTAssertGreaterThan(frame.minY, 24)
     }
   }
-  func testExternalMonitorUsesMenuBarBottomAndNegativeOrigin() {
+  func testRecoveryWithoutAnEntryUsesVisibleAreaAndNegativeOrigin() {
     let layout = NotchLayout(
       screen: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
       visible: CGRect(x: -1920, y: 32, width: 1920, height: 1024), safeTop: 0, hardwareWidth: 0)
@@ -313,7 +313,7 @@ final class NotchLayoutTests: XCTestCase {
     XCTAssertEqual(layout.frame(expanded: true).midX, -960)
     XCTAssertEqual(layout.frame(expanded: true).maxY, 1024)
   }
-  func testVirtualNotchMatchesHardwareBelowTheExternalMenuBar() {
+  func testVirtualNotchMatchesHardwareWidthAndFitsInsideTheExternalMenuBar() {
     let hardwareDisplay = NotchLayout(
       screen: CGRect(x: 0, y: 0, width: 1512, height: 982),
       visible: CGRect(x: 0, y: 25, width: 1512, height: 919),
@@ -326,14 +326,15 @@ final class NotchLayoutTests: XCTestCase {
     let toolbar = external.toolbarContainerFrame
     XCTAssertFalse(external.hasNotch)
     XCTAssertTrue(external.hasNotchRegion)
-    XCTAssertEqual(handle, CGRect(x: -1054, y: 1198, width: 188, height: 38))
+    XCTAssertEqual(handle, CGRect(x: -1054, y: 1236, width: 188, height: 24))
     XCTAssertEqual(external.notchWidth, hardwareDisplay.hardwareWidth)
-    XCTAssertEqual(external.notchHeight, hardwareDisplay.safeTop)
+    XCTAssertEqual(external.notchHeight, 24)
     XCTAssertEqual(external.topInset, 0)
     XCTAssertEqual(external.recoveryBandHeight, 0)
-    XCTAssertEqual(toolbar.maxY, external.visible.maxY)
+    XCTAssertEqual(toolbar.maxY, external.screen.maxY)
+    XCTAssertEqual(toolbar.minY, external.visible.maxY)
     XCTAssertEqual(toolbar.minY, handle.minY)
-    XCTAssertEqual(external.outlinePaintFrame.maxY, external.visible.maxY)
+    XCTAssertEqual(external.outlinePaintFrame.maxY, external.screen.maxY)
     XCTAssertFalse(external.toolbarContainsControl(at: CGPoint(x: handle.midX, y: handle.midY)))
     XCTAssertEqual(external.primaryActionFrame(left: true).maxX, handle.minX)
     XCTAssertEqual(external.primaryActionFrame(left: false).minX, handle.maxX)
@@ -350,6 +351,60 @@ final class NotchLayoutTests: XCTestCase {
     XCTAssertTrue(path.contains(CGPoint(x: open.bodyCanvas.minX + 20, y: handle.minY - 0.25)))
   }
 
+  func testEachScreenUsesItsOwnMenuBarAcrossResolutionsAndOrigins() {
+    let desktop = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    for (origin, bar, scale) in [
+      (CGPoint(x: 0, y: 0), 22.0, 1.0), (CGPoint(x: -1920, y: 180), 24.0, 1.0),
+      (CGPoint(x: 1512, y: -340), 25.0, 2.0), (CGPoint(x: -320, y: 982), 28.0, 2.0),
+      (CGPoint(x: 0, y: -1080), 34.0, 2.0), (CGPoint(x: 0, y: 0), 37.5, 2.0)
+    ] {
+      let screen = desktop.offsetBy(dx: origin.x, dy: origin.y)
+      // A Dock along the side must not change the top edge or the horizontal center.
+      let visible = CGRect(x: screen.minX + 80, y: screen.minY, width: screen.width - 80,
+        height: screen.height - bar)
+      let menu = CGRect(x: screen.minX, y: visible.maxY, width: screen.width, height: bar)
+      var layout = NotchLayout(screen: screen, visible: visible, safeTop: 0, hardwareWidth: 0,
+        backingScale: scale, virtualNotchSize: CGSize(width: 196, height: 38))
+      let entry = layout.toggleHandleFrame
+      XCTAssertEqual(entry.midX, screen.midX)
+      XCTAssertEqual(entry.maxY, screen.maxY)
+      XCTAssertEqual(entry.minY, visible.maxY)
+      XCTAssertEqual(entry.width, 196)
+      XCTAssertFalse(layout.musicToolsHoverRegion.contains(CGPoint(x: entry.midX, y: visible.maxY - 1)))
+      for mode: NotchPresentation in [.compact, .pinnedStrip, .musicCompact, .musicCard, .expanded] {
+        layout.alignsWithMenuBar = mode.usesMenuBarSeam
+        layout.toolbarExpanded = mode == .expanded
+        layout.showsMusicActivity = mode.isMusic
+        XCTAssertEqual(layout.toggleHandleFrame, entry)
+        XCTAssertTrue(menu.contains(layout.toolbarContainerFrame))
+        XCTAssertEqual(layout.toolbarContainerFrame.minY, visible.maxY)
+        for left in [true, false] {
+          let action = layout.primaryActionFrame(left: left)
+          XCTAssertTrue(menu.contains(action))
+          XCTAssertEqual(action.size, CGSize(width: bar, height: bar))
+          XCTAssertFalse(action.intersects(entry))
+        }
+        if mode != .compact {
+          XCTAssertEqual(layout.frame(presentation: mode, pinnedCount: 5).maxY, visible.maxY)
+        }
+      }
+    }
+  }
+
+  func testHiddenMenuBarKeepsAUsableEntryAtTheScreenEdge() {
+    let screen = CGRect(x: -1780, y: -1080, width: 1920, height: 1080)
+    for inset: CGFloat in [0, 0.5, 1] {
+      let visible = CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: screen.height - inset)
+      let size = CGSize(width: 185, height: 32)
+      let layout = NotchLayout(screen: screen, visible: visible, safeTop: 0, hardwareWidth: 0,
+        virtualNotchSize: size)
+      XCTAssertEqual(layout.toggleHandleFrame.maxY, screen.maxY)
+      XCTAssertEqual(layout.toggleHandleFrame.size, size)
+      XCTAssertEqual(layout.toolbarContainerFrame.maxY, screen.maxY)
+      XCTAssertEqual(layout.frame(presentation: .pinnedStrip).maxY, screen.maxY - size.height)
+    }
+  }
+
   func testVirtualNotchLeavesRoomForWingsOnNarrowDisplays() {
     for width: CGFloat in [12, 140] {
       let screen = CGRect(x: -260, y: -380, width: width, height: 260)
@@ -357,13 +412,15 @@ final class NotchLayoutTests: XCTestCase {
       var layout = NotchLayout(screen: screen, visible: visible, safeTop: 0, hardwareWidth: 0,
         virtualNotchSize: CGSize(width: 188, height: 38))
       let handle = layout.toggleHandleFrame
-      XCTAssertTrue(visible.contains(handle))
+      XCTAssertTrue(screen.contains(handle))
+      XCTAssertEqual(handle.minY, visible.maxY)
       XCTAssertEqual(handle.midX, screen.midX)
       XCTAssertLessThan(handle.width, screen.width)
       for left in [true, false] {
         let wing = layout.primaryActionFrame(left: left)
         XCTAssertGreaterThan(wing.width, 0)
-        XCTAssertTrue(visible.contains(wing))
+        XCTAssertTrue(screen.contains(wing))
+        XCTAssertEqual(wing.minY, visible.maxY)
         XCTAssertEqual(left ? wing.maxX : wing.minX, left ? handle.minX : handle.maxX)
       }
 

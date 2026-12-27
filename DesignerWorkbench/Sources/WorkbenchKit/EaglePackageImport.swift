@@ -3,6 +3,19 @@ import Foundation
 import IslandCore
 import UniformTypeIdentifiers
 
+// Eagle names may already include an extension. Keep copied reports on
+// one line per asset and never substitute the temporary extraction path.
+private func reportName(_ name: String, suffix: String) -> String {
+  let text = name.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+    .joined(separator: " ").trimmingCharacters(in: .whitespaces)
+  let title = text.isEmpty ? "未命名素材" : text
+  guard !suffix.isEmpty, suffix.utf8.count <= 16,
+    suffix.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }),
+    !title.lowercased().hasSuffix("." + suffix)
+  else { return title }
+  return title + "." + suffix
+}
+
 struct EagleImportAsset: Sendable {
   enum Kind: Sendable { case image, video }
 
@@ -19,6 +32,7 @@ struct EagleImportAsset: Sendable {
   let byteCount: Int64
   /// Retain unknown Eagle fields, including dimensions, colors, and non-web URLs.
   var originalMetadata: Data? = nil
+  var displayName: String { reportName(name, suffix: fileURL.pathExtension.lowercased()) }
 
   var previewDetail: String {
     let format = fileURL.pathExtension.uppercased()
@@ -42,10 +56,24 @@ struct EagleImportFolder: Sendable {
 }
 
 struct EagleImportSkippedItem: Sendable {
-  enum Reason: Sendable { case unsupported, missing, deleted, tooLarge }
+  enum Reason: Sendable {
+    case unsupported, missing, deleted, tooLarge
+
+    var explanation: String {
+      switch self {
+      case .unsupported: "暂不支持此格式"
+      case .missing: "文件包中缺少原文件，或原文件为空"
+      case .deleted: "已在 Eagle 中删除"
+      case .tooLarge: "单个文件超过 2 GB"
+      }
+    }
+  }
   let id: String
   let name: String
   let reason: Reason
+  var suffix: String = ""
+
+  var displayName: String { reportName(name, suffix: suffix) }
 }
 
 struct EagleImportPlan: Sendable {
@@ -62,6 +90,24 @@ struct EagleImportPlan: Sendable {
   let deletedCount: Int
   let tooLargeCount: Int
   let totalBytes: Int64
+
+  var mediaSummary: String {
+    var parts: [String] = []
+    if imageCount > 0 { parts.append("\(imageCount) 张图片") }
+    if videoCount > 0 { parts.append("\(videoCount) 个视频") }
+    return parts.joined(separator: " · ")
+  }
+
+  var skippedSummary: String {
+    [(unsupportedCount, "格式不支持"), (missingCount, "缺少原文件"),
+      (deletedCount, "已删除"), (tooLargeCount, "超过 2 GB")]
+      .compactMap { count, reason in count > 0 ? "\(reason) \(count) 项" : nil }
+      .joined(separator: " · ")
+  }
+
+  var skippedList: String {
+    skipped.map { "\($0.displayName) · \($0.reason.explanation)" }.joined(separator: "\n")
+  }
 
   init(root: URL, assets: [EagleImportAsset], folders: [EagleImportFolder], skipped: [EagleImportSkippedItem]) {
     self.root = root
@@ -82,6 +128,68 @@ struct EagleImportPlan: Sendable {
     return assets.reduce(into: 0) { bytes, asset in
       if ids.contains(asset.id) { bytes += asset.byteCount }
     }
+  }
+}
+
+/// A search only changes the preview. Keep the original plan and the
+/// explicit selection separate so a search cannot select files on its own.
+struct EaglePreviewMatches: Sendable {
+  let query: String
+  let rows: [EagleImportAsset]
+  let ids: Set<String>
+  private let folders: [String: String]
+
+  init(plan: EagleImportPlan, query: String) throws {
+    self.query = query
+    let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+    var folders: [String: String] = [:]
+    for folder in plan.folders {
+      try Task.checkCancellation()
+      folders[folder.id] = folder.path.joined(separator: " / ")
+    }
+    var matches: [EagleImportAsset] = []
+    for asset in plan.assets {
+      try Task.checkCancellation()
+      if words.allSatisfy({ term in
+        asset.name.localizedStandardContains(term)
+          || asset.fileURL.pathExtension.localizedStandardContains(term)
+          || asset.tags.contains(where: { $0.localizedStandardContains(term) })
+          || asset.folderIDs.contains(where: { folders[$0]?.localizedStandardContains(term) == true })
+          || asset.description.localizedStandardContains(term)
+      }) { matches.append(asset) }
+    }
+    self.folders = folders
+    rows = matches
+    ids = Set(matches.map(\.id))
+  }
+
+  /// Show the matching note, folder or overflow tag in the existing detail
+  /// line when neither the name nor the visible tags explain a result.
+  func context(for asset: EagleImportAsset) -> String? {
+    let detail = asset.previewDetail
+    for word in query.split(whereSeparator: \.isWhitespace) {
+      let term = String(word)
+      if asset.name.localizedStandardContains(term) || detail.localizedStandardContains(term) { continue }
+      func excerpt(_ text: String) -> String? {
+        guard let range = text.localizedStandardRange(of: term) else { return nil }
+        let start = text.index(range.lowerBound, offsetBy: -10, limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(start, offsetBy: 42, limitedBy: text.endIndex) ?? text.endIndex
+        let part = text[start..<end].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return (start == text.startIndex ? "" : "…") + part + (end == text.endIndex ? "" : "…")
+      }
+      for tag in asset.tags {
+        if let match = excerpt(tag) { return "标签 · \(match)" }
+      }
+      for id in asset.folderIDs {
+        if let match = folders[id].flatMap(excerpt) { return "文件夹 · \(match)" }
+      }
+      if let match = excerpt(asset.description) { return "备注 · \(match)" }
+    }
+    return nil
+  }
+
+  func hiddenCount(in selection: Set<String>) -> Int {
+    selection.reduce(into: 0) { if !ids.contains($1) { $0 += 1 } }
   }
 }
 
@@ -165,6 +273,7 @@ enum EaglePackageImport {
     var skipped: [EagleImportSkippedItem] = []
     var ids = Set<String>()
     var assignedFolderIDs: [String] = []
+    var seenFolderIDs = Set<String>()
     for var entry in metadata {
       try Task.checkCancellation()
       guard let id = entry["id"] as? String, safeComponent(id), ids.insert(id).inserted else {
@@ -179,12 +288,12 @@ enum EaglePackageImport {
       }
       let name = cleanText(entry["name"] as? String) ?? id
       let folders = try stringArray(entry["folders"])
-      for folder in folders where !assignedFolderIDs.contains(folder) { assignedFolderIDs.append(folder) }
+      for folder in folders where seenFolderIDs.insert(folder).inserted { assignedFolderIDs.append(folder) }
+      let suffix = (entry["ext"] as? String ?? "").lowercased()
       if entry["isDeleted"] as? Bool == true {
-        skipped.append(.init(id: id, name: name, reason: .deleted))
+        skipped.append(.init(id: id, name: name, reason: .deleted, suffix: suffix))
         continue
       }
-      let suffix = (entry["ext"] as? String ?? "").lowercased()
       let kind: EagleImportAsset.Kind
       if ThumbnailLoader.supportedExtensions.contains(suffix) {
         kind = .image
@@ -192,19 +301,19 @@ enum EaglePackageImport {
         || (!suffix.isEmpty && UTType(filenameExtension: suffix)?.conforms(to: .movie) == true) {
         kind = .video
       } else {
-        skipped.append(.init(id: id, name: name, reason: .unsupported))
+        skipped.append(.init(id: id, name: name, reason: .unsupported, suffix: suffix))
         continue
       }
       guard let file = try original(in: directory, name: name, id: id, suffix: suffix) else {
-        skipped.append(.init(id: id, name: name, reason: .missing))
+        skipped.append(.init(id: id, name: name, reason: .missing, suffix: suffix))
         continue
       }
       guard let bytes = try LocalStateIO.regularFileSize(file), bytes > 0 else {
-        skipped.append(.init(id: id, name: name, reason: .missing))
+        skipped.append(.init(id: id, name: name, reason: .missing, suffix: suffix))
         continue
       }
       guard bytes <= ShelfLimits.library.maxFileBytes else {
-        skipped.append(.init(id: id, name: name, reason: .tooLarge))
+        skipped.append(.init(id: id, name: name, reason: .tooLarge, suffix: suffix))
         continue
       }
       let source = (entry["url"] as? String).flatMap(URL.init(string:)).flatMap(ShelfImageOrigin.webURL)
