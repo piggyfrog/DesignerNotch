@@ -148,7 +148,10 @@ import SwiftUI
       .onAppear { draftFocused = true }
     }
     .sheet(item: $model.previewingImage) { item in
-      PinnedImagePreview(model: model, prompts: prompts, item: item, placeholder: model.previewPlaceholder)
+      let preview = model.previewPlaceholder
+      PinnedImagePreview(
+        model: model, prompts: prompts, item: item, placeholder: preview,
+        islandSize: usesOwnBackground ? nil : preview.map { IslandPreviewLayout.size(for: $0) })
     }
     .sheet(item: $inspectingNote) { item in
       VStack(alignment: .leading, spacing: 12) {

@@ -92,7 +92,7 @@ enum LibraryRegenerationState: Equatable {
     let metadata = loaded?.request.sameFile(as: request) == true ? loaded?.metadata : nil
     let issue = LibraryMediaIssue.check(file, kind: kind)
     WorkbenchScrollView(surface: LibraryStyle.panel, inset: LibraryStyle.inspectorInset, reach: 9) {
-      VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: 12) {
         if kind.supportsTags {
           LibraryInspectorPreview(file: file, revision: model.assetRevision, isImage: isImage,
             issue: issue, preview: preview)
@@ -145,7 +145,18 @@ enum LibraryRegenerationState: Equatable {
           }
         }
 
-        LibraryStyle.divider
+        if kind.supportsTags {
+          LibraryStyle.paneDivider
+          if prompts.installed {
+            regenerateAssetInfo(isImage: isImage, issue: issue)
+          } else if issue == nil && prompts.automaticallyLabels && !prompts.showsModelInstallation {
+            PromptModelInstallationView(coordinator: prompts)
+          }
+          assetTags(canEdit: file != nil)
+          assetDescription(isImage: isImage, issue: issue)
+        }
+
+        LibraryStyle.paneDivider
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
           let date = item.created.formatted(.dateTime.year().month().day().hour().minute())
           property("添加时间", value: date)
@@ -178,18 +189,6 @@ enum LibraryRegenerationState: Equatable {
         }
         .font(.caption)
         .foregroundStyle(LibraryStyle.muted)
-
-        if kind.supportsTags {
-          LibraryStyle.divider
-          if prompts.installed {
-            regenerateAssetInfo(isImage: isImage, issue: issue)
-          } else if issue == nil && prompts.automaticallyLabels && !prompts.showsModelInstallation {
-            PromptModelInstallationView(coordinator: prompts)
-          }
-          assetTags(canEdit: file != nil)
-          LibraryStyle.divider
-          assetDescription(isImage: isImage, issue: issue)
-        }
       }
       .padding(.horizontal, LibraryStyle.inspectorInset)
       .padding(.top, LibraryGallerySizing.padding)
@@ -213,28 +212,28 @@ enum LibraryRegenerationState: Equatable {
         }.buttonStyle(LibraryButtonStyle(emphasis: .quiet)).disabled(busy || !model.mayWrite)
           .help(busy ? "正在获取并核对原图内容" : "联网获取原图，成功后可离线查看，并移出「在线收藏」")
       }
-      primaryFileAction(file, kind: kind)
-        .disabled(issue != nil)
-        .help(issue?.help ?? (kind == .images ? "裁切和调整图片" : kind == .videos ? "设置片段起止时间" : "用默认应用打开"))
       HStack(spacing: 4) {
+        primaryFileAction(file, kind: kind)
+          .disabled(issue != nil)
+          .help(issue?.help ?? (kind == .images ? "裁切和调整图片" : kind == .videos ? "设置片段起止时间" : "用默认应用打开"))
         if kind == .images {
           let pinned = model.isPinned(item.id)
           let pinIssue = model.pinActionUnavailableReason(for: item.id, imageIssue: issue?.help)
           Button {
             if pinned { model.unpin(item.id) } else { model.pin(item) }
           } label: {
-            Label(pinned ? "取消固定" : "固定", systemImage: pinned ? "pin.slash" : "pin")
-              .lineLimit(1).frame(maxWidth: .infinity)
+            Label(pinned ? "取消固定" : "固定", systemImage: pinned ? "pin.fill" : "pin")
+              .labelStyle(.iconOnly).font(.system(size: 13))
           }
-          .buttonStyle(LibraryButtonStyle(emphasis: pinned ? .selected : .quiet, height: 28, padding: 5))
+          .buttonStyle(LibraryButtonStyle(emphasis: pinned ? .tinted : .control, height: 32, padding: 0))
           .disabled(pinIssue != nil)
-          .help(pinIssue ?? (pinned ? "从图钉栏移除，保留灵感库原图" : "固定到图钉栏"))
+          .help(pinIssue ?? (pinned ? "取消固定，保留灵感库原图" : "固定到图钉栏"))
         }
         let exportIssue = model.exportUnavailableReason(for: item)
         Button { model.export(item, move: false) } label: {
-          Label("导出…", systemImage: "square.and.arrow.up").lineLimit(1).frame(maxWidth: .infinity)
+          Label("导出…", systemImage: "square.and.arrow.up").labelStyle(.iconOnly).font(.system(size: 13))
         }
-        .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28, padding: 5))
+        .buttonStyle(LibraryButtonStyle(height: 32, padding: 0))
         .disabled(exportIssue != nil)
         .help(exportIssue ?? "导出副本，保留灵感库中的素材")
         .accessibilityLabel("导出副本")
@@ -259,7 +258,7 @@ enum LibraryRegenerationState: Equatable {
         } label: {
           Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium))
         }
-        .libraryMenuButton(height: 28)
+        .libraryMenuButton(height: 32, emphasis: .control)
         .help("更多素材操作").accessibilityLabel("更多素材操作")
       }
     }
@@ -283,7 +282,7 @@ enum LibraryRegenerationState: Equatable {
       Label(title, systemImage: symbol)
         .frame(maxWidth: .infinity)
     }
-    .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 32))
+    .buttonStyle(LibraryButtonStyle(height: 32))
   }
 
   private func frameSource(_ frame: ShelfItem.VideoFrame) -> some View {
@@ -335,12 +334,12 @@ enum LibraryRegenerationState: Equatable {
           model.withLocalOriginal(item) { prompts.regenerateGalleryAsset($0.id) }
         } label: {
           HStack(spacing: 7) {
-            Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+            Image(systemName: "sparkles").accessibilityHidden(true)
             Text("重新生成\(assetName)信息")
-            Spacer(minLength: 0)
           }
+          .frame(maxWidth: .infinity)
         }
-        .buttonStyle(LibraryButtonStyle(height: 30))
+        .buttonStyle(LibraryButtonStyle(emphasis: .tinted, height: 30))
         .disabled(state != .ready)
         .help(state.help)
         .accessibilityHint(state.help)
@@ -365,7 +364,7 @@ enum LibraryRegenerationState: Equatable {
 
   private func assetTags(canEdit: Bool) -> some View {
     let editHelp = !canEdit ? "无法读取素材文件" : prompts.mayEditTags ? "编辑标签" : "当前无法保存标签"
-    return VStack(alignment: .leading, spacing: 8) {
+    return VStack(alignment: .leading, spacing: 5) {
       HStack {
         Text("标签").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
         Spacer()
@@ -383,13 +382,13 @@ enum LibraryRegenerationState: Equatable {
             Button { filter(tag) } label: {
               Text(verbatim: tag).font(.caption).lineLimit(1).truncationMode(.middle)
             }
-            .buttonStyle(LibraryButtonStyle(emphasis: active ? .primary : .selected,
-              height: 24, padding: 7, cornerRadius: 6))
+            .buttonStyle(LibraryButtonStyle(emphasis: active ? .primary : .tag,
+              height: 24, padding: 5))
             .overlay {
               // A match in the typed query is distinct from the exact tag.
               // Keep every chip in place while switching filters.
               if !active && query.highlights(tag) {
-                RoundedRectangle(cornerRadius: 6)
+                Capsule(style: .continuous)
                   .strokeBorder(LibraryStyle.accent.opacity(0.78)).allowsHitTesting(false)
               }
             }
@@ -411,7 +410,7 @@ enum LibraryRegenerationState: Equatable {
   }
 
   private func assetDescription(isImage: Bool, issue: LibraryMediaIssue?) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 5) {
       HStack {
         Text(isImage ? "图片描述" : "视频描述")
           .font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
@@ -427,7 +426,7 @@ enum LibraryRegenerationState: Equatable {
         .help(issue?.help ?? title).accessibilityLabel(title)
       }
       if let description = prompts.savedImageDescriptions[item.id] {
-        query.label(description).font(.callout).foregroundStyle(LibraryStyle.muted).lineSpacing(3)
+        query.label(description).font(.callout).foregroundStyle(LibraryStyle.text.opacity(0.84)).lineSpacing(4)
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       } else {
         Text("暂无描述").font(.caption).foregroundStyle(LibraryStyle.muted)
@@ -443,6 +442,7 @@ private struct LibraryInspectorPreview: View {
   let issue: LibraryMediaIssue?
   let preview: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorSchemeContrast) private var contrast
   @State private var hovered = false
 
   var body: some View {
@@ -467,8 +467,11 @@ private struct LibraryInspectorPreview: View {
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
-                .background(.black.opacity(hovered ? 0.85 : 0.65), in: RoundedRectangle(cornerRadius: 6))
+                .background(WorkbenchButtonGlass(in: Circle(), tone: .overImage))
                 .padding(8)
+                .opacity(hovered || contrast == .increased ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
           }
@@ -480,7 +483,12 @@ private struct LibraryInspectorPreview: View {
         .onDisappear { hovered = false }
       }
     }
-    .frame(maxWidth: .infinity).frame(height: 166)
+    .frame(maxWidth: .infinity)
+    // Leave room for annotations in short windows while keeping the preview
+    // independent of the selected asset's aspect ratio and metadata length.
+    .containerRelativeFrame(.vertical) { height, _ in
+      min(166, max(126, (height * 0.28).rounded()))
+    }
     .background(LibraryStyle.well)
     .clipShape(shape)
     .overlay {

@@ -45,9 +45,11 @@ public struct WorkbenchScrollView<Content: View>: View {
 
   private func shade(from start: UnitPoint, to end: UnitPoint) -> some View {
     LinearGradient(stops: [
-      .init(color: surface.opacity(0.94), location: 0),
-      .init(color: surface.opacity(0.70), location: 0.25),
-      .init(color: surface.opacity(0.16), location: 0.70),
+      .init(color: surface.opacity(0.96), location: 0),
+      .init(color: surface.opacity(0.82), location: 0.15),
+      .init(color: surface.opacity(0.48), location: 0.37),
+      .init(color: surface.opacity(0.17), location: 0.62),
+      .init(color: surface.opacity(0.035), location: 0.84),
       .init(color: surface.opacity(0), location: 1)
     ], startPoint: start, endPoint: end)
     .frame(height: reach)

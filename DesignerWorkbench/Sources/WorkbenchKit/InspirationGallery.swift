@@ -20,6 +20,7 @@ import SwiftUI
     let item: ShelfItem
     let kind: ShelfGalleryCategory
     let file: URL?
+    let priority: ThumbnailPipeline.Priority
     var id: UUID { item.id }
   }
 
@@ -39,39 +40,41 @@ import SwiftUI
         query: $model.shelfQuery, tags: listing.tagOptions, incomplete: listing.incompleteImages,
         pending: display.showsSearchActivity(for: model.shelfQuery), prompts: prompts)
       GeometryReader { geometry in
-        WorkbenchScrollView(surface: .black, inset: 0, reach: inIsland ? 16 : 0) {
-          VStack(alignment: .leading, spacing: 12) {
-            status()
-            if prompts.showsModelInstallation {
-              PromptModelInstallationView(coordinator: prompts, isBanner: true)
-            } else if prompts.hasUnfinishedImports && !prompts.isBusy {
-              ResumeImageMetadataButton(prompts: prompts)
-            } else if let message = prompts.metadataActivity ?? prompts.pinnedDescriptionStatus {
-              HStack(spacing: 8) {
-                Text(message).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                if prompts.isGeneratingMetadata {
-                  Button(prompts.isProcessingImports ? "暂停标注" : "停止标注") {
-                    prompts.cancelMetadataGeneration()
-                  }.font(.caption).help("保留已保存的信息")
+        ScrollViewReader { scroll in
+          WorkbenchScrollView(surface: .black, inset: 0, reach: inIsland ? 22 : 0) {
+            VStack(alignment: .leading, spacing: 12) {
+              status()
+              if prompts.showsModelInstallation {
+                PromptModelInstallationView(coordinator: prompts, isBanner: true)
+              } else if prompts.showsLabellingNotice && !prompts.isBusy {
+                ResumeImageMetadataButton(prompts: prompts)
+              } else if let message = prompts.metadataActivity ?? prompts.pinnedDescriptionStatus {
+                HStack(spacing: 8) {
+                  Text(message).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                  if prompts.isGeneratingMetadata {
+                    Button(prompts.isProcessingImports ? "暂停标注" : "停止标注") {
+                      prompts.cancelMetadataGeneration()
+                    }.font(.caption).help("保留已保存的信息")
+                  }
                 }
               }
-            }
-            let removed = listing.excludedResults
-            if listing.visible.isEmpty && display.pending {
-              ProgressView().controlSize(.small).accessibilityLabel("正在筛选素材")
-                .frame(maxWidth: .infinity).padding(.vertical, 32)
-            } else {
-              if let removed, removed.restoredQuery(for: model.shelfQuery) != nil {
-                LibraryExcludedResults(results: removed, remaining: listing.visible.count, query: $model.shelfQuery)
-              } else if listing.visible.isEmpty {
-                emptyState(activeTag: listing.activeTag, search: listing.query)
+              let removed = listing.excludedResults
+              if listing.visible.isEmpty && display.pending {
+                ProgressView().controlSize(.small).accessibilityLabel("正在筛选素材")
+                  .frame(maxWidth: .infinity).padding(.vertical, 32)
+              } else {
+                if let removed, removed.restoredQuery(for: model.shelfQuery) != nil {
+                  LibraryExcludedResults(results: removed, remaining: listing.visible.count, query: $model.shelfQuery)
+                } else if listing.visible.isEmpty {
+                  emptyState(activeTag: listing.activeTag, search: listing.query)
+                }
+                if !listing.visible.isEmpty { grid(listing, viewport: geometry.size, scroll: scroll) }
               }
-              if !listing.visible.isEmpty { grid(listing, width: geometry.size.width) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .defaultScrollAnchor(.top)
         }
-        .defaultScrollAnchor(.top)
         .id(listing.scope)
       }
     }
@@ -88,22 +91,18 @@ import SwiftUI
     }
   }
 
-  private func grid(_ listing: LibraryGalleryListing, width: CGFloat) -> some View {
-    let grid = listings.grid(for: listing, ratios: aspectRatios, size: .island(width: width))
-    let plan = grid.plan
-    return HStack(alignment: .top, spacing: ShelfGalleryLayout.defaultSpacing) {
-      ForEach(plan.columns.indices, id: \.self) { column in
-        LazyVStack(spacing: ShelfGalleryLayout.defaultSpacing) {
-          ForEach(grid.columns[column]) { tile in
-            let item = listing.visible[tile.index]
-            let asset = Asset(item: item, kind: ShelfGalleryCategory.kind(of: item),
-              file: model.displayURL(for: item))
-            card(asset, query: listing.query, width: plan.columnWidth, mediaHeight: tile.mediaHeight)
-          }
-        }
-        .frame(width: plan.columnWidth)
+  private func grid(_ listing: LibraryGalleryListing, viewport: CGSize, scroll: ScrollViewProxy) -> some View {
+    let grid = listings.grid(for: listing, ratios: aspectRatios, size: .island(width: viewport.width))
+    return LibraryMasonryGrid(grid: grid, viewportHeight: viewport.height, ids: listing.visibleIDs,
+      selectedID: nil, reposition: { anchor in
+        scroll.scrollTo(ShelfGalleryLayout.Plan.Marker.canvas, anchor: anchor)
+      }) { tile, priority in
+        let item = listing.visible[tile.index]
+        let asset = Asset(item: item, kind: ShelfGalleryCategory.kind(of: item),
+          file: model.displayURL(for: item), priority: priority)
+        return card(asset, query: listing.query, width: grid.plan.columnWidth, mediaHeight: tile.mediaHeight)
       }
-    }
+      .id(ShelfGalleryLayout.Plan.Marker.canvas)
   }
 
   private func card(_ asset: Asset, query: ShelfGalleryQuery, width: CGFloat, mediaHeight: CGFloat) -> some View {
@@ -200,7 +199,7 @@ import SwiftUI
       ZStack {
         Rectangle().fill(.black.opacity(0.24))
         if asset.kind == .images {
-          GalleryThumbnail(file: asset.file, revision: model.assetRevision)
+          GalleryThumbnail(file: asset.file, revision: model.assetRevision, priority: asset.priority)
             .accessibilityHidden(true)
         } else if asset.kind == .videos {
           LibraryVideoPoster(file: asset.file, revision: model.assetRevision) { ratio in
@@ -321,7 +320,7 @@ import SwiftUI
   var body: some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 12) {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
           ForEach(ShelfGalleryCategory.visibleCategories, id: \.self) { filter in
             let selected = category == filter
             Button {
@@ -330,10 +329,13 @@ import SwiftUI
               Text(filter.title)
                 .fontWeight(selected ? .semibold : .medium)
             }
-            .buttonStyle(LibraryButtonStyle(emphasis: selected ? .selected : .quiet, padding: 10))
+            .buttonStyle(LibraryButtonStyle(emphasis: selected ? .tinted : .quiet,
+              height: 26, padding: 10, cornerRadius: 13))
             .accessibilityAddTraits(selected ? .isSelected : [])
           }
         }
+        .padding(2)
+        .background(.white.opacity(0.065), in: Capsule(style: .continuous))
         .fixedSize()
         Spacer(minLength: 0)
         tagSlot
@@ -386,18 +388,20 @@ import SwiftUI
         }
         .pickerStyle(.inline)
       } label: {
-        if let requiredTag {
-          Text(verbatim: requiredTag).lineLimit(1).truncationMode(.tail)
-        } else {
-          WorkbenchSymbol.tag.label("标签")
+        HStack(spacing: 5) {
+          if let requiredTag {
+            Text(verbatim: requiredTag).lineLimit(1).truncationMode(.tail)
+          } else {
+            Image(systemName: "tag")
+            Text("标签")
+          }
+          Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
         }
       }
-      .menuStyle(.borderlessButton)
-      .padding(.leading, requiredTag == nil ? 0 : 7)
-      .frame(maxWidth: requiredTag == nil ? 64 : 120)
-      .frame(height: 28)
-      .background(requiredTag == nil ? Color.clear : LibraryStyle.selection,
-        in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
+      .menuStyle(.button).menuIndicator(.hidden)
+      .buttonStyle(LibraryButtonStyle(
+        emphasis: requiredTag == nil ? .quiet : .tinted, height: 28, padding: 7, cornerRadius: 14))
+      .frame(maxWidth: requiredTag == nil ? 76 : 120, alignment: .trailing)
       .disabled(empty)
       .help(help)
       .accessibilityLabel(help)

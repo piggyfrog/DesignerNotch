@@ -116,6 +116,7 @@ struct GalleryThumbnail: View {
   let file: URL?
   var revision: UInt64 = 0
   var pipeline: ThumbnailPipeline = .shared
+  var priority: ThumbnailPipeline.Priority = .visible
   @Environment(\.displayScale) private var displayScale
   @State private var loaded: Loaded?
   @State private var failed: Request?
@@ -162,10 +163,16 @@ struct GalleryThumbnail: View {
           return
         }
         if let loaded, loaded.request.canSatisfy(request) { return }
-        let image = await pipeline.load(file, maxPixelSize: request.pixels)
+        let image = await pipeline.load(file, maxPixelSize: request.pixels, priority: priority)
         guard !Task.isCancelled else { return }
         loaded = image.map { Loaded(request: request, image: $0) }
         failed = image == nil ? request : nil
+      }
+      .onChange(of: priority) { _, next in
+        guard next == .visible, loaded?.request.canSatisfy(request) != true else { return }
+        // Keep the same subscriber while scrolling. Restarting its task could
+        // cancel the last subscriber and decode the same image a second time.
+        Task { await pipeline.bringForward(request.source, maxPixelSize: request.pixels) }
       }
     }
   }

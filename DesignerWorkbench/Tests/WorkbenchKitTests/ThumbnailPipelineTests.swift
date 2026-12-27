@@ -250,6 +250,68 @@ final class ThumbnailPipelineTests: XCTestCase {
     XCTAssertNotNil(retained)
     XCTAssertEqual(counter.calls, 1)
   }
+  func testVisibleAndNewlyVisibleImagesOvertakeQueuedPreloadsWithoutRestarting() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let files = try (0..<10).map { try fixture(root, name: "TEST-\($0).png") }
+    let image = try XCTUnwrap(ThumbnailLoader.load(files[0]))
+    let active = DecodeCounter(), visible = DecodeCounter(), preloaded = DecodeCounter()
+    let start = DecodeGate(), finish = DecodeGate()
+    defer { start.release(); finish.release() }
+    let pipeline = ThumbnailPipeline { url, _ in
+      switch url.lastPathComponent {
+      case "TEST-0.png", "TEST-1.png":
+        active.begin()
+        start.wait()
+        active.end()
+      case "TEST-8.png", "TEST-9.png":
+        visible.begin()
+        finish.wait()
+        visible.end()
+      default:
+        preloaded.begin()
+        preloaded.end()
+      }
+      return image
+    }
+    let running = files.prefix(2).map { file in Task { await pipeline.load(file, maxPixelSize: 360) } }
+    for _ in 0..<250 {
+      if active.calls == 2 { break }
+      try await Task.sleep(for: .milliseconds(2))
+    }
+    XCTAssertEqual(active.calls, 2)
+    let queued = files.dropFirst(2).map { file in
+      Task { await pipeline.load(file, maxPixelSize: 360, priority: .nearby) }
+    }
+    for _ in 0..<250 {
+      if await pipeline.inFlightSubscribers == 10 { break }
+      try await Task.sleep(for: .milliseconds(2))
+    }
+    // #8 enters the viewport. #9 is simultaneously requested by another view.
+    await pipeline.bringForward(ThumbnailRequest(file: files[8]), maxPixelSize: 360)
+    let shared = Task { await pipeline.load(files[9], maxPixelSize: 360) }
+    for _ in 0..<250 {
+      if await pipeline.inFlightSubscribers == 11 { break }
+      try await Task.sleep(for: .milliseconds(2))
+    }
+    let subscribers = await pipeline.inFlightSubscribers
+    XCTAssertEqual(subscribers, 11)
+    start.release()
+    for _ in 0..<250 {
+      if visible.calls == 2 { break }
+      try await Task.sleep(for: .milliseconds(2))
+    }
+    XCTAssertEqual(visible.calls, 2)
+    XCTAssertEqual(preloaded.calls, 0)
+    finish.release()
+    for task in running + queued + [shared] {
+      let result = await task.value
+      XCTAssertNotNil(result)
+    }
+    XCTAssertEqual(visible.calls, 2)
+    XCTAssertEqual(preloaded.calls, 6)
+  }
+
   func testCancelledQueuedViewsSkipTheirDecodes() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

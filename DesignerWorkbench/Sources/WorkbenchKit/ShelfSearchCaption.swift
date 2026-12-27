@@ -80,6 +80,61 @@ struct ShelfSearchEvidence: Equatable {
   }
 }
 
+/// A filename may match only in the part a one-line middle ellipsis hides.
+/// Keep the original spelling and use character boundaries for nearby text.
+struct ShelfTitleMatch {
+  private let title: String
+  private let range: Range<String.Index>
+
+  init?(_ title: String, query: ShelfGalleryQuery) {
+    guard !query.text.isEmpty, !title.isEmpty, title.utf8.count <= 65_536 else { return nil }
+    func find(_ term: String) -> Range<String.Index>? {
+      title.range(of: term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+        locale: .current)
+    }
+    // A tokenizer can split words such as 雾蓝. Prefer a complete word typed
+    // between spaces before falling back to individual search tokens.
+    let phrases = query.tagTerms.lazy.filter { phrase in
+      query.searchTerms.contains(where: phrase.localizedStandardContains)
+    }
+    guard let match = find(query.text) ?? phrases.compactMap(find).first
+      ?? query.searchTerms.lazy.compactMap(find).first, !match.isEmpty else { return nil }
+    self.title = title
+    range = match
+  }
+
+  func excerpt(context: Int) -> String {
+    let count = max(context, 0)
+    let start = title.index(range.lowerBound, offsetBy: -count, limitedBy: title.startIndex) ?? title.startIndex
+    let end = title.index(range.upperBound, offsetBy: count, limitedBy: title.endIndex) ?? title.endIndex
+    let text = title[start..<end].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return (start == title.startIndex ? "" : "…") + text + (end == title.endIndex ? "" : "…")
+  }
+}
+
+private struct ShelfSearchTitle: View {
+  let title: String
+  let query: ShelfGalleryQuery
+
+  var body: some View {
+    if let match = ShelfTitleMatch(title, query: query) {
+      ViewThatFits(in: .horizontal) {
+        if !title.contains(where: \.isNewline) {
+          query.label(title).fixedSize(horizontal: true, vertical: false)
+        }
+        query.label(match.excerpt(context: 5)).fixedSize(horizontal: true, vertical: false).help(title)
+        query.label(match.excerpt(context: 3)).fixedSize(horizontal: true, vertical: false).help(title)
+        query.label(match.excerpt(context: 1)).fixedSize(horizontal: true, vertical: false).help(title)
+        query.label(match.excerpt(context: 0)).truncationMode(.tail).help(title)
+      }
+      .lineLimit(1)
+      .accessibilityLabel(title)
+    } else {
+      WorkbenchFittingText(title)
+    }
+  }
+}
+
 struct ShelfSearchCaption {
   let query: ShelfGalleryQuery
   let kind: ShelfGalleryCategory
@@ -104,7 +159,7 @@ struct ShelfSearchCaption {
       WorkbenchFittingText(item.title)
     } else if revealed {
       let match = ShelfSearchEvidence(item, kind: kind, query: query, tags: tags(), description: description())
-      let title = WorkbenchFittingText(item.title, matching: query, lines: 1)
+      let title = ShelfSearchTitle(title: item.title, query: query)
       if let match, match.field != .title {
         VStack(alignment: .leading, spacing: kind == .videos ? 1 : 3) {
           title

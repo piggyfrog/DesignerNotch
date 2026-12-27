@@ -5,6 +5,28 @@ import XCTest
 @testable import WorkbenchKit
 
 final class PinnedImageFlowTests: XCTestCase {
+  func testIslandPreviewStaysCompactAndFitsTheOriginalAspectRatio() {
+    let desktop = CGSize(width: 1440, height: 900)
+    for ratio: CGFloat in [1, 1.5, 2.0 / 3, 16.0 / 9, 1.0 / 4, 6] {
+      let size = IslandPreviewLayout.size(aspectRatio: ratio, available: desktop)
+      XCTAssertEqual(size.width / ratio, size.height, accuracy: 0.5)
+      XCTAssertTrue(size.width == 480 || size.height == 400)
+    }
+    XCTAssertEqual(IslandPreviewLayout.size(aspectRatio: 1.5, available: desktop), CGSize(width: 480, height: 320))
+    XCTAssertEqual(IslandPreviewLayout.size(aspectRatio: 0.8, available: desktop), CGSize(width: 320, height: 400))
+    XCTAssertEqual(IslandPreviewLayout.size(aspectRatio: 1, available: desktop), CGSize(width: 400, height: 400))
+  }
+
+  func testIslandPreviewKeepsCloseAndUnpinSeparateOnNarrowImages() {
+    let small = CGSize(width: 640, height: 480)
+    let wide = IslandPreviewLayout.size(aspectRatio: 100, available: small)
+    let narrow = IslandPreviewLayout.size(aspectRatio: 0.01, available: small)
+    XCTAssertEqual(wide, CGSize(width: 384, height: 80))
+    XCTAssertEqual(narrow, CGSize(width: 100, height: 288))
+    let controlsWidth = 2 * IslandPreviewLayout.buttonSize + 3 * IslandPreviewLayout.inset
+    XCTAssertGreaterThanOrEqual(narrow.width, controlsWidth)
+  }
+
   @MainActor func testStripFillsTheShortSideAtHoverScaleAndBoundsPanoramas() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

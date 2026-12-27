@@ -28,7 +28,7 @@ DESIGNER_NOTCH_SOURCE_REVISION="$(git rev-parse HEAD)" \
 
 ## 维护应用内提醒
 
-应用通过 GitHub 公开接口读取最近 20 条发行记录，选择版本号最高的完整发行，包含公开过程版。标签格式为 `v主版本.次版本.修订号`。例如 `v1.15.9` 需要同时上传 `DesignerNotch-1.15.9-arm64.dmg` 和同名的 `.dmg.sha256` 校验文件。草稿和未传完的版本不会触发提醒。
+应用通过 GitHub 公开接口读取最近 20 条发行记录，选择版本号最高的完整发行，包含公开过程版。标签格式为 `v主版本.次版本.修订号`。例如 `v1.15.10` 需要同时上传 `DesignerNotch-1.15.10-arm64.dmg` 和同名的 `.dmg.sha256` 校验文件。草稿和未传完的版本不会触发提醒。
 
 Chrome 正式版已在 [Chrome 网上应用店](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb) 公开发布。应用读取 `main` 分支的 [Updates/chrome.json](Updates/chrome.json)，当前 `status` 为 `available`。如果扩展下架，将状态改为 `unavailable`，同时更新安装说明。更新公告无需重新发布 Mac 应用。
 

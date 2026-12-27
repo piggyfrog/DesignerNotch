@@ -119,22 +119,22 @@ import SwiftUI
 
     VStack(spacing: 0) {
       toolbar(input: current, display: display, hasSelection: selected != nil)
-      LibraryStyle.divider
+      LibraryStyle.paneDivider
       if prompts.showsModelInstallation {
         PromptModelInstallationView(coordinator: prompts, isBanner: true)
           .padding(.horizontal, 16).padding(.vertical, 6)
           .background(LibraryStyle.panel)
-        LibraryStyle.divider
+        LibraryStyle.paneDivider
       }
       HStack(spacing: 0) {
         sidebar(counts: listing.counts, pinned: listing.pinnedCount, online: listing.onlineCount,
           folderCounts: listing.folderCounts)
           .frame(width: sidebarWidth)
-        LibraryStyle.divider
+        LibraryStyle.paneDivider
         VStack(spacing: 0) {
           if let currentFolder {
             folderControls(currentFolder)
-            LibraryStyle.divider
+            LibraryStyle.paneDivider
           }
           gallery(listing, selected: selected, pending: display.pending)
         }
@@ -149,7 +149,7 @@ import SwiftUI
           remaining: model.pendingImports, cancelImports: model.cancelPendingImports,
           thumbnailWidth: $thumbnailWidth))
         if showsInspector, let selected {
-          LibraryStyle.divider
+          LibraryStyle.paneDivider
           InspirationLibraryInspector(
             item: selected, query: listing.query, model: model, prompts: prompts,
             preview: { open(selected) }, editPhoto: { editPhoto(selected) },
@@ -271,7 +271,7 @@ import SwiftUI
         .padding(.horizontal, LibraryStyle.sidebarInset)
         .frame(width: sidebarWidth)
       // Match both divider widths at either backing scale, even with details hidden.
-      LibraryStyle.divider.hidden()
+      LibraryStyle.paneDivider.hidden()
       HStack(spacing: 6) {
         WorkbenchSearchField(query: $query, focused: $searchFocused, location: .library,
           pending: display.showsSearchActivity(for: query), tag: searchTag)
@@ -293,7 +293,7 @@ import SwiftUI
         }
       }
       .padding(.horizontal, LibraryGallerySizing.padding)
-      LibraryStyle.divider.hidden()
+      LibraryStyle.paneDivider.hidden()
       HStack(spacing: 0) {
         Menu {
           Button("资料库管理…") { management.showing = true }
@@ -334,7 +334,8 @@ import SwiftUI
           Image(systemName: "sidebar.right")
         }
         .buttonStyle(LibraryButtonStyle(
-          emphasis: showsInspector && hasSelection ? .selected : .quiet, height: toolbarHeight, padding: 0))
+          emphasis: showsInspector && hasSelection ? .tinted : .quiet, height: toolbarHeight, padding: 0,
+          cornerRadius: toolbarHeight / 2))
         .disabled(!hasSelection)
         .help(!hasSelection ? "选择素材后查看详情" : showsInspector ? "隐藏详情" : "显示详情")
         .accessibilityLabel(showsInspector ? "隐藏详情" : "显示详情")
@@ -343,7 +344,8 @@ import SwiftUI
       .frame(width: inspectorWidth)
     }
     .frame(height: 48)
-    .background(LibraryStyle.chrome)
+    .background(LinearGradient(colors: [LibraryStyle.chrome, LibraryStyle.panel],
+      startPoint: .top, endPoint: .bottom))
   }
 
   @ViewBuilder private func packageActions(includeExport: Bool) -> some View {
@@ -371,8 +373,8 @@ import SwiftUI
       .buttonStyle(LibraryButtonStyle(emphasis: .primary, height: toolbarHeight, padding: 10, cornerRadius: 0))
       .keyboardShortcut("o")
       .help(model.fileImportCapacityHint.map { "从本机导入素材\n" + $0 } ?? "从本机导入素材")
-      Rectangle().fill(LibraryStyle.canvas.opacity(0.20))
-        .frame(width: 1, height: toolbarHeight).accessibilityHidden(true)
+      Rectangle().fill(Color.white.opacity(model.mayWrite ? 0.23 : 0))
+        .frame(width: 1, height: toolbarHeight - 14).accessibilityHidden(true)
       Menu {
         LocalImportResultMenuItems(selections: model.selectedFiles, review: { modal = .existingImports($0) },
           showFailures: { modal = .failedImports($0) })
@@ -390,16 +392,15 @@ import SwiftUI
           .disabled(model.capturing || model.sampling)
       } label: {
         Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(LibraryStyle.accent)
       }
       .menuStyle(.button).menuIndicator(.hidden)
-      .buttonStyle(LibraryButtonStyle(emphasis: .segment, height: toolbarHeight, padding: 0, cornerRadius: 0))
+      .buttonStyle(LibraryButtonStyle(emphasis: .primary, height: toolbarHeight, padding: 0, cornerRadius: 0))
       .fixedSize()
       .help("导入方式").accessibilityLabel("导入方式")
     }
     .fixedSize(horizontal: false, vertical: true)
-    .background(LibraryStyle.selection.opacity(model.mayWrite ? 1 : 0.42))
-    .clipShape(RoundedRectangle(cornerRadius: LibraryStyle.corner))
+    .clipShape(Capsule(style: .continuous))
+    .background(WorkbenchButtonGlass(in: Capsule(style: .continuous), tone: .primary))
     .disabled(!model.mayWrite)
   }
 
@@ -414,7 +415,7 @@ import SwiftUI
           sidebarRow("在线收藏", icon: "link", count: online, target: .online)
             .help("本地保留缩略图，需要联网取回原图")
         }
-        LibraryStyle.divider.padding(.horizontal, 8).padding(.vertical, 6)
+        LibraryStyle.paneDivider.padding(.horizontal, 8).padding(.vertical, 6)
         ForEach(ShelfGalleryCategory.visibleCategories.dropFirst(), id: \.self) { category in
           sidebarRow(category.title, icon: category.librarySymbol, count: counts[category] ?? 0,
             target: .category(category))
@@ -479,7 +480,7 @@ import SwiftUI
       Spacer(minLength: 4)
       HStack(spacing: 4) {
         Button("走查图库…", systemImage: reviewSymbol) { modal = .folderReview(folder.id) }
-          .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 30)).fixedSize()
+          .buttonStyle(LibraryButtonStyle(emphasis: .tinted, height: 30)).fixedSize()
           .disabled(folder.description.isEmpty)
           .help(folder.description.isEmpty ? "添加文件夹描述后即可走查" : "按文件夹描述查找匹配图片")
         Menu { folderMenu(folder) } label: {
@@ -509,14 +510,18 @@ import SwiftUI
   ) -> some View {
     Button(action: action) {
       HStack(spacing: 9) {
-        Image(systemName: icon).frame(width: 16)
+        Image(systemName: icon).font(.system(size: 13, weight: .medium)).frame(width: 16)
           .foregroundStyle(active ? LibraryStyle.accent : LibraryStyle.muted)
           .accessibilityHidden(true)
         WorkbenchFittingText(title, truncation: .tail)
-          .foregroundStyle(active ? LibraryStyle.accent : LibraryStyle.text)
+          .font(.system(size: 13, weight: active ? .semibold : .regular))
+          .foregroundStyle(LibraryStyle.text)
           .frame(maxWidth: .infinity, alignment: .leading)
         Text(count, format: .number).font(.caption.monospacedDigit())
           .fixedSize()
+          .frame(minWidth: 20, minHeight: 18)
+          .padding(.horizontal, 2)
+          .background(active ? LibraryStyle.selection : .clear, in: Capsule())
           .foregroundStyle(active ? LibraryStyle.accent : LibraryStyle.muted).accessibilityHidden(true)
       }
       .padding(.horizontal, 8)
@@ -538,30 +543,26 @@ import SwiftUI
       } else if items.isEmpty {
         emptyGallery(counts: listing.counts, search: listing.query)
       } else {
-        let spacing = LibraryGallerySizing.spacing
         let grid = listings.grid(for: listing, ratios: ratios,
           size: .window(viewport: geometry.size.width, preferred: thumbnailWidth))
         let plan = grid.plan
+        let height = geometry.size.height
         ScrollViewReader { proxy in
-          WorkbenchScrollView(surface: LibraryStyle.canvas, inset: LibraryGallerySizing.padding) {
-            HStack(alignment: .top, spacing: spacing) {
-              ForEach(plan.columns.indices, id: \.self) { column in
-                LazyVStack(spacing: spacing) {
-                  ForEach(grid.columns[column]) { tile in
-                    let item = items[tile.index]
-                    card(item, file: model.displayURL(for: item), search: listing.query,
-                      width: plan.columnWidth, height: tile.mediaHeight)
-                  }
-                }
-                .frame(width: plan.columnWidth)
-              }
+          WorkbenchScrollView(surface: LibraryStyle.canvas, inset: LibraryGallerySizing.padding - 4, reach: 22) {
+            LibraryMasonryGrid(grid: grid, viewportHeight: height, ids: listing.visibleIDs,
+              selectedID: selectedID, reposition: { anchor in
+                proxy.scrollTo(ShelfGalleryLayout.Plan.Marker.canvas, anchor: anchor)
+              }) { tile, priority in
+              let item = items[tile.index]
+              return card(item, file: model.displayURL(for: item), search: listing.query,
+                width: plan.columnWidth, height: tile.mediaHeight, priority: priority)
             }
-            .padding(LibraryGallerySizing.padding)
             .background {
               LibraryGalleryKeys(focus: gridFocus, canCopy: canCopy(selected)) { action in
-                handle(action, listing: listing, plan: plan, scroll: proxy)
+                handle(action, listing: listing, plan: plan, scroll: proxy, viewport: height)
               }
             }
+            .id(ShelfGalleryLayout.Plan.Marker.canvas)
           }
           .task(id: pending ? nil : galleryDestination) {
             guard !pending, let target = galleryDestination, target.scope == listing.scope else { return }
@@ -577,16 +578,16 @@ import SwiftUI
             case .reordered(let id):
               guard selectedID == id, !searchFocused, modal == nil, !management.showing else { return }
               guard gridFocus.isBrowsing else { return }
-              // The previous arrangement may still be determining the document height.
-              // Let the lazy column locate the newly ordered tile by identity.
-              proxy.scrollTo(id, anchor: .center)
+              proxy.scrollTo(ShelfGalleryLayout.Plan.Marker.canvas,
+                anchor: plan.anchor(for: index, viewport: height))
               return
             case .searchResults:
               guard searchFocused, modal == nil, !management.showing else { return }
               gridFocus.select()
             }
             if !gridFocus.reveal(plan.placements[index].frame) {
-              proxy.scrollTo(selectedID, anchor: .center)
+              proxy.scrollTo(ShelfGalleryLayout.Plan.Marker.canvas,
+                anchor: plan.anchor(for: index, viewport: height))
             }
           }
         }
@@ -613,7 +614,7 @@ import SwiftUI
   }
 
   private func handle(_ action: LibraryGalleryKeys.Action, listing: LibraryGalleryListing,
-    plan: ShelfGalleryLayout.Plan, scroll: ScrollViewProxy) {
+    plan: ShelfGalleryLayout.Plan, scroll: ScrollViewProxy, viewport: CGFloat) {
     guard modal == nil, !management.showing, !searchFocused, !model.presentingDialog,
       let selectedID, let index = listing.visibleIDs.firstIndex(of: selectedID)
     else { return }
@@ -625,7 +626,9 @@ import SwiftUI
       let id = listing.visibleIDs[next]
       galleryDestination = nil
       self.selectedID = id
-      if !gridFocus.reveal(plan.placements[next].frame) { scroll.scrollTo(id) }
+      if !gridFocus.reveal(plan.placements[next].frame) {
+        scroll.scrollTo(ShelfGalleryLayout.Plan.Marker.canvas, anchor: plan.anchor(for: next, viewport: viewport))
+      }
     case .preview:
       if ShelfGalleryCategory.kind(of: item).supportsTags { open(item) }
       else { showsInspector = true }
@@ -694,7 +697,7 @@ import SwiftUI
   }
 
   private func card(_ item: ShelfItem, file: URL?, search: ShelfGalleryQuery,
-    width: CGFloat, height: CGFloat) -> some View {
+    width: CGFloat, height: CGFloat, priority: ThumbnailPipeline.Priority) -> some View {
     let kind = ShelfGalleryCategory.kind(of: item)
     let issue = LibraryMediaIssue.check(file, kind: kind)
     let selected = selectedID == item.id
@@ -709,7 +712,7 @@ import SwiftUI
       if let issue {
         UnavailableGalleryThumbnail(kind: kind, help: issue.help)
       } else if kind == .images {
-        GalleryThumbnail(file: file, revision: model.assetRevision)
+        GalleryThumbnail(file: file, revision: model.assetRevision, priority: priority)
       } else if kind == .videos {
         LibraryVideoPoster(file: file, revision: model.assetRevision) { ratio in
           listings.recordVideoAspect(ratio, filename: item.filename)
@@ -744,8 +747,15 @@ import SwiftUI
       .background(showsCaptionOnHover ? .clear : selected ? LibraryStyle.selection : LibraryStyle.card)
     }
     .clipShape(shape)
-    .overlay(shape.strokeBorder(selected ? LibraryStyle.accent : LibraryStyle.stroke,
-      lineWidth: selected ? 2 : 1).allowsHitTesting(false))
+    .overlay {
+      // Draw into the 12 pt gutter without cropping the image or enlarging its hit area.
+      if selected {
+        shape.inset(by: -3).stroke(LibraryStyle.accent, lineWidth: 2)
+          .allowsHitTesting(false)
+      } else {
+        shape.strokeBorder(LibraryStyle.stroke).allowsHitTesting(false)
+      }
+    }
     .contentShape(shape)
     .onTapGesture { selectCard(item) }
     .simultaneousGesture(TapGesture(count: 2).onEnded {
@@ -1115,7 +1125,7 @@ private enum LibraryManualEdit: Identifiable {
 // Keep pointer-only updates local so they do not re-filter, sort or resolve files for the library.
 private struct LibraryGalleryFooter: ViewModifier {
   private enum Recent: Identifiable {
-    case files(SelectedFileImports.Receipt)
+    case files(SelectedFileImports.Receipt, failureSummary: String?)
     case original(UUID)
     case edit(LibraryManualEdit)
 
@@ -1130,7 +1140,7 @@ private struct LibraryGalleryFooter: ViewModifier {
 
     var id: UUID {
       switch self {
-      case .files(let receipt): receipt.id
+      case .files(let receipt, _): receipt.id
       case .original(let id): id
       case .edit(let change): change.id
       }
@@ -1172,7 +1182,7 @@ private struct LibraryGalleryFooter: ViewModifier {
     return prompts.isBusy && prompts.job != .download ? "分析素材中" : nil
   }
 
-  private var canContinueLabelling: Bool { prompts.hasUnfinishedImports && !prompts.isBusy }
+  private var canContinueLabelling: Bool { prompts.showsLabellingNotice && !prompts.isBusy }
   private var regenerated: ImagePromptCoordinator.Regeneration? {
     guard let change = prompts.lastRegeneration, change.id == regeneratedID else { return nil }
     return change
@@ -1189,7 +1199,8 @@ private struct LibraryGalleryFooter: ViewModifier {
     .onChange(of: selections.receipt) { _, value in
       reading = false
       if value != nil { regeneratedID = nil }
-      recent = value.map(Recent.files)
+      // Summarize a large failure list once, outside the hover and resize paths.
+      recent = value.map { .files($0, failureSummary: $0.failureSummary) }
     }
     .onChange(of: edit?.id) { _, id in
       if let edit, id == edit.id {
@@ -1302,12 +1313,13 @@ private struct LibraryGalleryFooter: ViewModifier {
             .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 22, padding: 7))
             .fixedSize().help("在全部素材中查看已保存的原图")
         }
-      case .files(let receipt) where receipt.failed > 0 || (receipt.duplicates > 0 && (receipt.added > 0 || receipt.duplicates > 1)):
+      case .files(let receipt, let failureSummary)
+        where failureSummary != nil || (receipt.duplicates > 0 && (receipt.added > 0 || receipt.duplicates > 1)):
         ViewThatFits(in: .horizontal) {
-          resultLinks(receipt, compact: false)
-          resultLinks(receipt, compact: true)
+          resultLinks(receipt, compact: false, failureSummary: failureSummary)
+          resultLinks(receipt, compact: true, failureSummary: failureSummary)
         }
-      case .files(let receipt):
+      case .files(let receipt, _):
         Text(receipt.summary).lineLimit(1).monospacedDigit().help(receipt.summary)
         if let id = receipt.latestID {
           Button("查看") {
@@ -1330,7 +1342,7 @@ private struct LibraryGalleryFooter: ViewModifier {
     .onDisappear { reading = false }
   }
 
-  private func resultLinks(_ receipt: SelectedFileImports.Receipt, compact: Bool) -> some View {
+  private func resultLinks(_ receipt: SelectedFileImports.Receipt, compact: Bool, failureSummary: String?) -> some View {
     HStack(spacing: compact ? 4 : 6) {
       if receipt.cancelled { Text("已停止") }
       if receipt.added > 0, let id = receipt.latestID {
@@ -1342,14 +1354,19 @@ private struct LibraryGalleryFooter: ViewModifier {
         resultLink(compact ? "重复 \(receipt.duplicates)" : "\(receipt.duplicates) 项已在库中",
           help: hint) { showExisting(receipt.existing) }
       }
-      if receipt.failed > 0 {
-        resultLink(compact ? "失败 \(receipt.failed)" : "\(receipt.failed) 项失败",
-          help: "查看未导入的文件和原因，或复制失败清单") { showFailures(receipt) }
+      if let failureSummary {
+        resultButton(compact ? "失败 \(receipt.failed)" : "\(receipt.failed) 项失败") { showFailures(receipt) }
+          .modifier(ImportFailureHint(message: failureSummary, leading: receipt.duplicates + receipt.added == 0))
+          .id(receipt.id)
       }
     }
   }
 
   private func resultLink(_ label: String, help: String, action: @escaping () -> Void) -> some View {
+    resultButton(label, action: action).help(help).accessibilityHint(help)
+  }
+
+  private func resultButton(_ label: String, action: @escaping () -> Void) -> some View {
     Button {
       recent = nil
       action()
@@ -1360,11 +1377,57 @@ private struct LibraryGalleryFooter: ViewModifier {
       }
     }
     .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 22, padding: 6))
-    .fixedSize().help(help).accessibilityHint(help)
+    .fixedSize()
+  }
+
+  /// A temporary result disappears after six seconds. Offer its explanation
+  /// promptly on hover, without covering the button or shifting the footer.
+  private struct ImportFailureHint: ViewModifier {
+    let message: String
+    let leading: Bool
+    @State private var hovering = false
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+      content
+        .accessibilityHint(message + "\n查看失败清单，可复制文件名和原因")
+        .onHover { inside in
+          hovering = inside
+          if !inside { shown = false }
+        }
+        .task(id: hovering) {
+          guard hovering else { return }
+          do { try await Task.sleep(for: .milliseconds(230)) } catch { return }
+          guard hovering, !Task.isCancelled else { return }
+          withAnimation(reduceMotion ? nil : .easeOut(duration: 0.11)) { shown = true }
+        }
+        .overlay(alignment: leading ? .bottomLeading : .bottom) {
+          if shown {
+            VStack(alignment: .leading, spacing: 5) {
+              Text(verbatim: message)
+                .font(.system(size: 12)).foregroundStyle(LibraryStyle.text)
+                .lineSpacing(3).monospacedDigit()
+              Text("点按查看清单，可复制详情")
+                .font(.caption).foregroundStyle(LibraryStyle.muted)
+            }
+            .lineLimit(nil).multilineTextAlignment(.leading)
+            .frame(maxWidth: 240, alignment: .leading).fixedSize()
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .background(LibraryStyle.chrome, in: RoundedRectangle(cornerRadius: LibraryStyle.corner))
+            .overlay(RoundedRectangle(cornerRadius: LibraryStyle.corner).strokeBorder(LibraryStyle.stroke))
+            .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
+            .offset(y: -30)
+            .allowsHitTesting(false).accessibilityHidden(true)
+            .transition(.opacity)
+          }
+        }
+        .onDisappear { hovering = false; shown = false }
+    }
   }
 
   @ViewBuilder private var footer: some View {
-    LibraryStyle.divider
+    LibraryStyle.paneDivider
     GeometryReader { proxy in
       HStack(spacing: 8) {
         if let moved {
@@ -1405,7 +1468,7 @@ private struct LibraryGalleryFooter: ViewModifier {
             .help(automatic ? "暂停本轮自动标注，可稍后继续" : "停止本轮标注，保留已保存的信息")
           }
         } else if canContinueLabelling {
-          ResumeImageMetadataButton(prompts: prompts)
+          ResumeImageMetadataButton(prompts: prompts, locate: showImported)
         }
         Spacer(minLength: 0)
         if count > 0 {

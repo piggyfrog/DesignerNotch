@@ -1,7 +1,10 @@
+import IslandCore
 import SwiftUI
 
 @MainActor struct ResumeImageMetadataButton: View {
   @ObservedObject var prompts: ImagePromptCoordinator
+  var locate: ((UUID) -> Void)?
+  @State private var showingDetails = false
 
   private var retryTitle: String { "重试标注 \(prompts.interruptedImportCount) 项" }
   private var resumeTitle: String { "继续标注 \(prompts.pausedImportCount) 项" }
@@ -10,29 +13,93 @@ import SwiftUI
   }
 
   var body: some View {
-    Group {
-      if prompts.interruptedImportCount > 0 && prompts.pausedImportCount > 0 {
-        Menu {
-          Button(retryTitle, systemImage: "arrow.clockwise", action: prompts.retryImports)
-          Button(resumeTitle, systemImage: "play.circle", action: prompts.resumeImports)
-        } label: {
-          Label("未完成的标注", systemImage: "ellipsis.circle")
+    HStack(spacing: 5) {
+      if prompts.interruptedImportCount > 0 && !prompts.interruptionDismissed {
+        let single = prompts.interruptedImportCount == 1 ? prompts.interruptedItems.first : nil
+        let title = single.map { "标注未完成 · " + $0.title } ?? "\(prompts.interruptedImportCount) 项标注未完成"
+        Button { showingDetails.toggle() } label: {
+          Label(title, systemImage: "exclamationmark.circle")
+            .lineLimit(1).truncationMode(.middle)
         }
-        .menuStyle(.borderlessButton)
-        .disabled(!prompts.canRetryImports && !prompts.canResumeImports)
-        .help("\(retryTitle) · \(resumeTitle)\n\(retryHelp)")
-      } else if prompts.interruptedImportCount > 0 {
-        Button(retryTitle, systemImage: "arrow.clockwise", action: prompts.retryImports)
-          .disabled(!prompts.canRetryImports)
-          .help(retryHelp)
-      } else {
+        .buttonStyle(.plain)
+        .foregroundStyle(LibraryStyle.text)
+        .help(title + "\n查看未完成的素材和原因")
+        .popover(isPresented: $showingDetails) { details }
+
+        Button(action: prompts.retryImports) {
+          Image(systemName: "arrow.clockwise").frame(width: 24, height: 24)
+        }
+        .disabled(!prompts.canRetryImports)
+        .accessibilityLabel(retryTitle)
+        .help(retryTitle + "\n" + retryHelp)
+        Button(action: prompts.dismissInterruption) {
+          WorkbenchGlyph(.close, size: 11).frame(width: 24, height: 24)
+        }
+        .accessibilityLabel("关闭标注提示")
+        .help("关闭提示，稍后可在「本地模型」中重试")
+      }
+      if prompts.pausedImportCount > 0 {
         Button(resumeTitle, systemImage: "play.circle", action: prompts.resumeImports)
+          .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 24, padding: 7))
           .disabled(!prompts.canResumeImports)
           .help("继续本次暂停的自动标注，跳过已完成或移除的素材")
+          .fixedSize()
       }
     }
-    .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 24, padding: 7))
-    .fixedSize()
+    .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 24, padding: 0))
+  }
+
+  private var details: some View {
+    let items = prompts.interruptedItems
+    return VStack(alignment: .leading, spacing: 10) {
+      Text("标注未完成 · \(items.count)").font(.headline)
+      if let reason = prompts.interruptionReason {
+        Text(reason).font(.caption).foregroundStyle(LibraryStyle.muted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      ScrollView {
+        LazyVStack(spacing: 4) {
+          ForEach(items) { item in
+            let file = prompts.interruptedFile(item)
+            let video = ShelfGalleryCategory.kind(of: item) == .videos
+            let canLocate = locate != nil || (!video && file != nil)
+            Button {
+              showingDetails = false
+              if let locate { locate(item.id) }
+              else { prompts.previewInterruptedImage(item.id) }
+            } label: {
+              HStack(spacing: 10) {
+                Group {
+                  if video { LibraryVideoPoster(file: file, revision: 0, cropsToFill: true) }
+                  else { GalleryThumbnail(file: file) }
+                }
+                .frame(width: 38, height: 38).clipShape(RoundedRectangle(cornerRadius: 6))
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(verbatim: item.title).lineLimit(1).truncationMode(.middle)
+                  Text(file == nil ? "原文件不可用" : prompts.missingFields(item))
+                    .font(.caption).foregroundStyle(LibraryStyle.muted)
+                }
+                Spacer(minLength: 0)
+                if canLocate { Image(systemName: locate == nil ? "eye" : "scope") }
+              }
+              .frame(height: 46).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canLocate)
+            .help(item.title + (locate != nil ? "\n在灵感库中定位" : ""))
+          }
+        }
+      }
+      .frame(height: CGFloat(min(items.count, 5)) * 50)
+      Button(retryTitle, systemImage: "arrow.clockwise") {
+        showingDetails = false
+        prompts.retryImports()
+      }
+      .buttonStyle(LibraryButtonStyle(emphasis: .selected))
+      .disabled(!prompts.canRetryImports)
+    }
+    .padding(14).frame(width: 320)
+    .foregroundStyle(LibraryStyle.text).background(LibraryStyle.chrome).preferredColorScheme(.dark)
   }
 }
 
@@ -161,6 +228,12 @@ import SwiftUI
               .font(.callout).foregroundStyle(.orange)
           }
           checkStatus.frame(minHeight: 26, alignment: .leading)
+          if coordinator.interruptedImportCount > 0 {
+            Button("重试未完成的标注（\(coordinator.interruptedImportCount)）", systemImage: "arrow.clockwise",
+              action: coordinator.retryImports)
+              .buttonStyle(LibraryButtonStyle(emphasis: .selected))
+              .disabled(!coordinator.canRetryImports)
+          }
         } else {
           if coordinator.modelCheck == .incomplete && coordinator.canInstallModel && coordinator.modelInstallation == .idle {
             Label("可从本机安装，或重新下载 Qwen。", systemImage: "exclamationmark.triangle")

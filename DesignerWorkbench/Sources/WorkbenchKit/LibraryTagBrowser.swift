@@ -70,7 +70,7 @@ struct LibraryTagIndex: Sendable {
       Image(systemName: "tag").font(.system(size: 14))
     }
     .buttonStyle(LibraryButtonStyle(
-      emphasis: presented || activeTag != nil ? .selected : .quiet, height: 32, padding: 0))
+      emphasis: presented || activeTag != nil ? .tinted : .quiet, height: 32, padding: 0, cornerRadius: 16))
     .help("按标签筛选").accessibilityLabel("按标签筛选")
     .accessibilityValue(activeTag ?? "所有标签")
     .popover(isPresented: $presented, arrowEdge: .bottom) {

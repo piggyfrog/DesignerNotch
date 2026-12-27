@@ -46,6 +46,8 @@ private final class ThumbnailCancellation: @unchecked Sendable {
 /// Shared bounded decoding, version-aware LRU cache and coalesced requests.
 /// Cancelled views abandon queued decodes; an already-running ImageIO call may finish.
 actor ThumbnailPipeline {
+  enum Priority: Sendable { case visible, nearby }
+
   static let shared = ThumbnailPipeline()
   static let deletedImages = ThumbnailPipeline(
     byteLimit: 2_000_000, countLimit: 48, decoder: ThumbnailLoader.loadDeletedImage)
@@ -58,6 +60,7 @@ actor ThumbnailPipeline {
     let id: UUID
     let task: Task<CGImage?, Never>
     let token: ThumbnailCancellation
+    let operation: BlockOperation
     var subscribers: Set<UUID>
   }
   private struct MetadataEntry {
@@ -136,7 +139,17 @@ actor ThumbnailPipeline {
     metadataOrder.append(key)
   }
 
-  func load(_ file: URL, maxPixelSize: Int = 96) async -> CGImage? {
+  func bringForward(_ source: ThumbnailRequest, maxPixelSize: Int) {
+    guard let file = source.file, let version = source.version else { return }
+    promote(Key(file: file.standardizedFileURL, version: version, pixels: min(1600, max(1, maxPixelSize))))
+  }
+
+  private func promote(_ key: Key) {
+    guard let operation = pending[key]?.operation, operation.queuePriority == .low else { return }
+    operation.queuePriority = key.pixels > 96 ? .high : .normal
+  }
+
+  func load(_ file: URL, maxPixelSize: Int = 96, priority: Priority = .visible) async -> CGImage? {
     guard !Task.isCancelled, let version = ThumbnailFileVersion.read(file) else { return nil }
     let key = Key(
       file: file.standardizedFileURL, version: version, pixels: min(1600, max(1, maxPixelSize)))
@@ -147,6 +160,7 @@ actor ThumbnailPipeline {
     let subscriber = UUID()
     let job: Pending
     if var existing = pending[key], !existing.token.cancelled {
+      if priority == .visible { promote(key) }
       existing.subscribers.insert(subscriber)
       pending[key] = existing
       job = existing
@@ -154,9 +168,12 @@ actor ThumbnailPipeline {
       let token = ThumbnailCancellation()
       let queue = self.queue
       let decoder = self.decoder
+      let operation = BlockOperation()
+      operation.queuePriority = priority == .nearby ? .low : (key.pixels > 96 ? .high : .normal)
+      operation.qualityOfService = key.pixels > 96 ? .userInitiated : .utility
       let task = Task<CGImage?, Never> {
         await withCheckedContinuation { continuation in
-          let operation = BlockOperation {
+          operation.addExecutionBlock {
             guard !token.cancelled, ThumbnailFileVersion.read(key.file) == key.version else {
               continuation.resume(returning: nil)
               return
@@ -168,12 +185,10 @@ actor ThumbnailPipeline {
             }
             continuation.resume(returning: image)
           }
-          operation.queuePriority = key.pixels > 96 ? .high : .normal
-          operation.qualityOfService = key.pixels > 96 ? .userInitiated : .utility
           queue.addOperation(operation)
         }
       }
-      job = Pending(id: UUID(), task: task, token: token, subscribers: [subscriber])
+      job = Pending(id: UUID(), task: task, token: token, operation: operation, subscribers: [subscriber])
       pending[key] = job
     }
     let image = await withTaskCancellationHandler {

@@ -166,7 +166,7 @@ final class LibraryGalleryListing: Sendable {
   }
 
   /// Geometry stores item IDs and positions. Item content and URLs are
-  /// read from the current listing as the lazy stacks request each tile.
+  /// read from the current listing as the viewport requests each tile.
   final class Grid {
     enum Size: Equatable {
       case island(width: CGFloat)
@@ -184,6 +184,8 @@ final class LibraryGalleryListing: Sendable {
     fileprivate let size: Size
     fileprivate let ratios: [String: CGFloat]
     let plan: ShelfGalleryLayout.Plan
+    let padding: CGFloat
+    let spacing: CGFloat
     let columns: [[ShelfGalleryLayout.Tile]]
 
     fileprivate init(listing: LibraryGalleryListing, ratios: [String: CGFloat],
@@ -199,8 +201,12 @@ final class LibraryGalleryListing: Sendable {
       let layout: ShelfGalleryLayout.Plan
       switch size {
       case .island(let width):
+        padding = 0
+        spacing = ShelfGalleryLayout.defaultSpacing
         layout = ShelfGalleryLayout.plan(width: width, aspectRatios: aspects, minimumMediaHeight: minimumHeight)
       case .window(let viewport, let preferred):
+        padding = LibraryGallerySizing.padding
+        spacing = LibraryGallerySizing.spacing
         layout = LibraryGallerySizing(viewport: viewport).layout(aspects, preferred: preferred,
           minimumMediaHeight: minimumHeight)
       }

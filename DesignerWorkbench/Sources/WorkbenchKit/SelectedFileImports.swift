@@ -117,6 +117,30 @@ struct LibraryImportIssue: Equatable, Sendable {
         failures.allSatisfy({ $0.limit == limit }) else { return nil }
       return limit.guidance
     }
+    /// The footer can be read without opening a sheet. Don't reveal source
+    /// names or paths when someone points at a failure count.
+    var failureSummary: String? {
+      guard let first = failures.first else { return nil }
+      if let guidance = failureGuidance { return guidance }
+      var counts: [String: Int] = [:]
+      var reasons = [String]()
+      for failure in failures {
+        if counts[failure.reason] == nil { reasons.append(failure.reason) }
+        counts[failure.reason, default: 0] += 1
+      }
+      guard reasons.count > 1 else { return first.reason }
+      // Preserve first occurrence when counts are equal. Keep the tooltip
+      // short even when an import has many different failure causes.
+      reasons.sort { counts[$0, default: 0] > counts[$1, default: 0] }
+      var remainder = failed
+      var lines = reasons.prefix(2).map { reason in
+        let count = counts[reason, default: 0]
+        remainder -= count
+        return "\(count) 项 · \(reason)"
+      }
+      if remainder > 0 { lines.append("另有 \(remainder) 项失败") }
+      return lines.joined(separator: "\n")
+    }
     var failureMessage: String? {
       guard let firstError else { return nil }
       if let failureGuidance, let first = failures.first {

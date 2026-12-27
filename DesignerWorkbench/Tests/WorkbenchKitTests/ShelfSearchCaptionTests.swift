@@ -95,6 +95,47 @@ final class ShelfSearchCaptionTests: XCTestCase {
     XCTAssertEqual(legacy.excerpt, "…👩🏽‍🎨好Needle")
   }
 
+  func testMatchedTitleKeepsTheHighlightedPartAtEverySize() throws {
+    for (name, word, preserved) in [
+      ("夏季形象系列拍摄计划第三版雾蓝针织与服装摄影灯光对照.png", "雾蓝", "雾蓝"),
+      ("winter-2026-01-fashion-WINDOW-photography-studio-reshoot.mov", "window", "WINDOW"),
+      ("归档/初选/雾中 Café 的门店招牌 2026.png", "cafe", "Café"),
+      ("第二轮选片-ＦＯＲＭ-静物与产品.png", "form", "ＦＯＲＭ")
+    ] {
+      let query = ShelfGalleryQuery(word)
+      let matched = try XCTUnwrap(ShelfTitleMatch(name, query: query))
+      for context in [0, 1, 3, 5] {
+        let value = matched.excerpt(context: context)
+        XCTAssertTrue(value.contains(preserved))
+        XCTAssertNotNil(query.highlighted(value))
+      }
+      XCTAssertEqual(matched.excerpt(context: 0), "…" + preserved + "…")
+    }
+  }
+
+  func testMatchedTitleAtTheEndsNeedsJustOneEllipsisAndKeepsGraphemes() throws {
+    let query = ShelfGalleryQuery("雾蓝")
+    func excerpt(_ name: String, _ count: Int) -> String? {
+      ShelfTitleMatch(name, query: query)?.excerpt(context: count)
+    }
+    XCTAssertEqual(excerpt("雾蓝海边的模特.png", 1), "雾蓝海…")
+    XCTAssertEqual(excerpt("秋季拍摄的雾蓝", 1), "…的雾蓝")
+    XCTAssertEqual(excerpt("短👩🏽‍🎨雾蓝🪡长", 1), "…👩🏽‍🎨雾蓝🪡…")
+    XCTAssertEqual(excerpt("夜色\n雾蓝\t海", 3), "夜色 雾蓝 海")
+    XCTAssertEqual(excerpt("雾蓝", 3), "雾蓝")
+    XCTAssertNil(excerpt("其他颜色.png", 2))
+    XCTAssertNil(ShelfTitleMatch("雾蓝", query: .init("")))
+    XCTAssertNil(ShelfTitleMatch(String(repeating: "长", count: 30_000) + "雾蓝", query: query))
+  }
+
+  func testMatchedTitleIgnoresExclusionsAndFindsOneOfSeveralTerms() throws {
+    let name = "秋冬系列拍摄-雾蓝衬衫的背面.png"
+    let exact = try XCTUnwrap(ShelfTitleMatch(name, query: .init("雾蓝，不要建筑")))
+    XCTAssertEqual(exact.excerpt(context: 1), "…-雾蓝衬…")
+    let several = try XCTUnwrap(ShelfTitleMatch(name, query: .init("银色 雾蓝")))
+    XCTAssertEqual(several.excerpt(context: 0), "…雾蓝…")
+  }
+
   func testBothSurfacesPreserveVideoGeometryAndUseOneLineForShortOrNarrowMedia() {
     for baseline in [ShelfCaptionLayout.islandHeight, ShelfCaptionLayout.windowHeight] {
       func layout(_ kind: ShelfGalleryCategory = .images, title: String = "图",

@@ -42,6 +42,36 @@ final class ScrollEdgeFadeTests: XCTestCase {
     }
   }
 
+  func testPinIndicatorShowsHiddenContentEvenWhenBothEdgesAlignWithGaps() throws {
+    // Ten thumbnails, with exactly six visible. At each stop the fades
+    // cover empty gutters, so the thumb must distinguish all three.
+    func thumb(_ offset: CGFloat) throws -> PinStripThumb {
+      try XCTUnwrap(PinStripThumb(length: 612, viewport: 372, offset: offset))
+    }
+    let start = try thumb(0), middle = try thumb(120), end = try thumb(240)
+    XCTAssertEqual(start.x, 0)
+    XCTAssertEqual(middle.x, (middle.track - middle.width) / 2, accuracy: 0.5)
+    XCTAssertEqual(end.x + end.width, end.track)
+    XCTAssertEqual(try thumb(-80), start)
+    XCTAssertEqual(try thumb(320), end)
+    XCTAssertEqual(try thumb(0.1), start)
+    XCTAssertGreaterThan(middle.x, start.x)
+    XCTAssertLessThan(middle.x, end.x)
+  }
+
+  func testPinIndicatorClearsWhenEverythingFitsAndStaysLegibleAtExtremeLengths() throws {
+    for length: CGFloat in [0, 252, 732, 732.5, .infinity] {
+      XCTAssertNil(PinStripThumb(length: length, viewport: 732, offset: 120))
+    }
+    XCTAssertNil(PinStripThumb(length: 792, viewport: 0, offset: 0))
+    let oneExtra = try XCTUnwrap(PinStripThumb(length: 792, viewport: 732, offset: 60))
+    let many = try XCTUnwrap(PinStripThumb(length: 60_012, viewport: 732, offset: 59_280))
+    XCTAssertGreaterThanOrEqual(oneExtra.track - oneExtra.width, 10)
+    XCTAssertLessThan(many.width, oneExtra.width)
+    XCTAssertGreaterThanOrEqual(many.width, 10)
+    XCTAssertEqual(many.x + many.width, many.track)
+  }
+
   func testGalleryOnlyFadesClippedEdgesAndClearsAfterResizeOrFiltering() {
     let start = ScrollEdgeFade(length: 2194, viewport: 420, offset: 0)
     let middle = ScrollEdgeFade(length: 2194, viewport: 420, offset: 88)

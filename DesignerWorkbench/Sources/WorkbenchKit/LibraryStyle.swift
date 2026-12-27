@@ -1,12 +1,13 @@
 import SwiftUI
 
-enum LibraryStyle {
+public enum LibraryStyle {
   static let chrome = Color(red: 0.126, green: 0.129, blue: 0.147)
   static let canvas = Color(red: 0.073, green: 0.076, blue: 0.088)
   static let panel = Color(red: 0.100, green: 0.103, blue: 0.120)
   static let card = Color(red: 0.145, green: 0.150, blue: 0.173)
   static let well = Color.black.opacity(0.22)
-  static let accent = Color(red: 0.78, green: 0.71, blue: 0.99)
+  public static let accent = Color(red: 0.78, green: 0.71, blue: 0.99)
+  public static let accentText = Color(red: 0.87, green: 0.81, blue: 1)
   static let text = Color(white: 0.94)
   static let muted = Color(red: 0.64, green: 0.66, blue: 0.72)
   static let stroke = Color.white.opacity(0.09)
@@ -17,6 +18,8 @@ enum LibraryStyle {
   static let inspectorInset: CGFloat = 14
 
   static var divider: some View { Divider().overlay(stroke).accessibilityHidden(true) }
+  // Match the system separator on the three fixed panes, including in Increase Contrast.
+  static var paneDivider: some View { Divider().accessibilityHidden(true) }
 }
 
 /// Measure with the actual font and available space. Only the clipped variant has a tooltip.
@@ -194,94 +197,175 @@ struct LibraryCopyButton: View {
 }
 
 struct LibraryButtonStyle: ButtonStyle {
-  enum Emphasis { case primary, control, quiet, selected, segment }
+  enum Emphasis { case primary, control, tinted, quiet, selected, segment, tag }
 
   var emphasis: Emphasis = .control
   var height: CGFloat = 28
   var padding: CGFloat = 9
-  var cornerRadius: CGFloat = LibraryStyle.corner
+  var cornerRadius: CGFloat? = nil
+
+  // Action buttons are capsules. List rows and embedded controls retain their
+  // own corners, even if the row is selected or its label takes two lines.
+  var radius: CGFloat {
+    if let cornerRadius { return cornerRadius }
+    switch emphasis {
+    case .primary, .control, .tinted, .tag: return height / 2
+    case .quiet, .selected, .segment: return LibraryStyle.corner
+    }
+  }
+
+  var hitRadius: CGFloat { min(radius, LibraryStyle.corner) }
 
   func makeBody(configuration: Configuration) -> some View {
-    LibraryButtonFace(configuration: configuration, emphasis: emphasis, height: height, padding: padding,
-      cornerRadius: cornerRadius)
+    LibraryButtonFace(configuration: configuration, style: self)
+  }
+}
+
+/// A single backdrop per control. The label stays outside the effect so the
+/// material cannot change its contrast, layout or pointer interactions.
+public struct WorkbenchButtonGlass<S: InsettableShape>: View {
+  public enum Tone { case neutral, tinted, primary, overImage }
+  private let shape: S
+  private let tone: Tone
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.pixelLength) private var pixel
+
+  public init(in shape: S, tone: Tone = .neutral) {
+    self.shape = shape
+    self.tone = tone
+  }
+
+  public var body: some View {
+    let high = contrast == .increased
+    let edge = enabled ? (high ? 0.60 : 0.16) : 0.07
+    backdrop
+      .overlay(shape.strokeBorder(.white.opacity(edge), lineWidth: high ? 1 : pixel))
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+  }
+
+  @ViewBuilder private var backdrop: some View {
+    if !enabled {
+      shape.fill(LibraryStyle.card)
+    } else if reduceTransparency || contrast == .increased {
+      shape.fill(opaqueColor)
+    } else if #available(macOS 26.0, *) {
+      shape.fill(wash)
+        .glassEffect(.regular.interactive(!reduceMotion), in: shape)
+    } else {
+      shape.fill(.thinMaterial).overlay(shape.fill(wash))
+    }
+  }
+
+  // The system can desaturate its own tint when the window loses focus.
+  // Keep a uniform wash above the material to preserve the selected state.
+  private var wash: Color {
+    switch tone {
+    case .neutral: .white.opacity(0.025)
+    case .tinted: LibraryStyle.accent.opacity(0.14)
+    case .primary: LibraryStyle.accent.opacity(0.30)
+    case .overImage: .black.opacity(0.32)
+    }
+  }
+
+  private var opaqueColor: Color {
+    switch tone {
+    case .neutral: Color(white: 0.20)
+    case .tinted: Color(red: 0.24, green: 0.22, blue: 0.32)
+    case .primary: Color(red: 0.35, green: 0.29, blue: 0.50)
+    case .overImage: .black
+    }
   }
 }
 
 private struct LibraryButtonFace: View {
   @Environment(\.isEnabled) private var enabled
   @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var hovered = false
   let configuration: ButtonStyleConfiguration
-  let emphasis: LibraryButtonStyle.Emphasis
-  let height: CGFloat
-  let padding: CGFloat
-  let cornerRadius: CGFloat
+  let style: LibraryButtonStyle
+  private var emphasis: LibraryButtonStyle.Emphasis { style.emphasis }
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: cornerRadius)
+    let shape = RoundedRectangle(cornerRadius: style.radius, style: .continuous)
     configuration.label
       .font(.subheadline.weight(.medium))
       .foregroundStyle(foreground)
-      .padding(.horizontal, padding)
-      .frame(minWidth: height, minHeight: height)
+      .padding(.horizontal, style.padding)
+      .frame(minWidth: style.height, minHeight: style.height)
       .background {
-        shape.fill(background)
+        switch emphasis {
+        case .primary:
+          // The split import control owns its single shared glass surface.
+          if style.cornerRadius != 0 { WorkbenchButtonGlass(in: shape, tone: .primary) }
+        case .control, .tinted:
+          WorkbenchButtonGlass(in: shape, tone: emphasis == .tinted ? .tinted : .neutral)
+        case .quiet, .selected, .tag:
+          shape.fill(background)
+            .overlay {
+              if contrast == .increased && enabled && (emphasis != .quiet || hovered || configuration.isPressed) {
+                shape.strokeBorder(.white.opacity(0.55))
+              }
+            }
+        case .segment: EmptyView()
+        }
         shape.fill(interaction)
+          .animation(reduceMotion || !enabled || configuration.isPressed ? nil : .easeOut(duration: 0.12),
+            value: hovered)
       }
-      .overlay(shape.strokeBorder(outline).allowsHitTesting(false))
-      .contentShape(shape)
+      // Cosmetic changes must not shrink the original target near a rounded end.
+      .contentShape(RoundedRectangle(cornerRadius: style.hitRadius, style: .continuous))
       .onHover { hovered = $0 }
       .onDisappear { hovered = false }
   }
 
   private var foreground: Color {
     if !enabled { return Color(white: contrast == .increased ? 0.69 : 0.55) }
-    if contrast == .increased && emphasis != .primary { return .white }
+    if contrast == .increased { return .white }
     return switch emphasis {
-    case .primary: LibraryStyle.canvas
+    case .primary: .white
+    case .tinted: LibraryStyle.accentText
     case .selected: LibraryStyle.accent
     case .quiet: hovered || configuration.isPressed ? LibraryStyle.text : LibraryStyle.muted
-    case .control, .segment: LibraryStyle.text
+    case .control, .segment, .tag: LibraryStyle.text
     }
   }
 
   private var interaction: Color {
     guard enabled && (hovered || configuration.isPressed) else { return .clear }
-    if emphasis == .primary {
-      return configuration.isPressed ? .black.opacity(0.12) : .white.opacity(0.16)
+    switch emphasis {
+    case .primary, .control, .tinted:
+      return configuration.isPressed ? .black.opacity(0.20) : .white.opacity(0.065)
+    default: return .white.opacity(configuration.isPressed ? 0.16 : 0.085)
     }
-    return .white.opacity(configuration.isPressed ? 0.12 : 0.07)
-  }
-
-  private var outline: Color {
-    if emphasis == .segment { return .clear }
-    if contrast == .increased && enabled && (emphasis != .quiet || hovered || configuration.isPressed) {
-      return .white.opacity(0.50)
-    }
-    return enabled && emphasis == .control ? LibraryStyle.stroke : .clear
   }
 
   private var background: Color {
     if !enabled { return emphasis == .quiet ? .clear : .white.opacity(0.035) }
     return switch emphasis {
-    case .primary: LibraryStyle.accent
     case .selected: LibraryStyle.selection
-    case .quiet, .segment: .clear
-    case .control: LibraryStyle.card
+    case .tag: .white.opacity(0.075)
+    default: .clear
     }
   }
 }
 
 extension View {
   /// Track the entire button, including the padding around the symbol.
-  func libraryMenuButton(height: CGFloat, padding: CGFloat = 0) -> some View {
+  func libraryMenuButton(
+    height: CGFloat, padding: CGFloat = 0, emphasis: LibraryButtonStyle.Emphasis = .quiet
+  ) -> some View {
     menuStyle(.button).menuIndicator(.hidden)
-      .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: height, padding: padding))
+      .buttonStyle(LibraryButtonStyle(emphasis: emphasis, height: height, padding: padding, cornerRadius: height / 2))
       .fixedSize()
   }
 
   func libraryField(focused: Bool, fill: Color = LibraryStyle.well) -> some View {
-    let shape = RoundedRectangle(cornerRadius: LibraryStyle.corner)
+    let shape = RoundedRectangle(cornerRadius: LibraryStyle.corner, style: .continuous)
     return self
       .background(fill, in: shape)
       .overlay(shape.strokeBorder(focused ? LibraryStyle.accent.opacity(0.70) : LibraryStyle.stroke)
@@ -344,7 +428,7 @@ struct LibraryEmptyState: View {
       if let action {
         HStack(spacing: 6) {
           Button(action.title, action: action.perform)
-            .buttonStyle(LibraryButtonStyle(emphasis: .selected, height: 28))
+            .buttonStyle(LibraryButtonStyle(emphasis: .tinted, height: 28))
           if let secondaryAction {
             Button(secondaryAction.title, action: secondaryAction.perform)
               .buttonStyle(LibraryButtonStyle(emphasis: .quiet, height: 28))

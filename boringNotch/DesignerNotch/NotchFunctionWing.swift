@@ -109,7 +109,7 @@ struct NotchFunctionWing: View {
     } label: {
       WorkbenchGlyph(.music, size: panel.layout.toolbarSymbolSize(16))
     }
-    .buttonStyle(NotchToolStyle(restingOpacity: 0.16 * panel.visual.expandedMusicOpacity,
+    .buttonStyle(NotchToolStyle(restingOpacity: panel.visual.expandedMusicOpacity,
       interactive: opacity > 0.5))
     .frame(width: panel.layout.toolbarActionWidth, height: panel.layout.toolbarHeight)
     .modifier(NotchToolHelp(text: info.help))
@@ -248,36 +248,35 @@ private struct NotchToolFace: View {
   let style: NotchToolStyle
   @State private var hovering = false
   @Environment(\.colorSchemeContrast) private var contrast
-  @Environment(\.pixelLength) private var pixelLength
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.isEnabled) private var isEnabled
   private var active: Bool { isEnabled && style.interactive }
-  private var fill: Double {
-    let high = contrast == .increased
-    let base = style.selected ? (high ? 0.28 : 0.18) : style.restingOpacity
-    guard active else { return base }
-    if configuration.isPressed { return high ? 0.42 : 0.32 }
-    if hovering { return base > 0 ? (high ? 0.35 : 0.24) : (high ? 0.20 : 0.12) }
-    return base
+  private var plateOpacity: Double {
+    if style.selected || (active && (hovering || configuration.isPressed)) { return 1 }
+    // The music shortcut fades with its card. Other idle tools have no backing.
+    return style.restingOpacity
   }
 
   var body: some View {
     configuration.label
+      .foregroundStyle(style.selected && contrast != .increased ? LibraryStyle.accentText : .white)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        let high = contrast == .increased
-        shape.fill(.white.opacity(fill))
-          .overlay {
-            if style.selected {
-              shape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(high ? 0.8 : 0.25), .white.opacity(high ? 0.6 : 0.08)],
-                  startPoint: .top, endPoint: .bottom),
-                lineWidth: high ? 1 : pixelLength)
-            }
+        ZStack {
+          if plateOpacity > 0 {
+            WorkbenchButtonGlass(in: Circle(), tone: style.selected ? .tinted : .neutral)
+              .opacity(plateOpacity)
+              .transition(.opacity)
           }
-          .frame(maxWidth: 28, maxHeight: 28)
-          .padding(2)
-          .allowsHitTesting(false)
+          if active && configuration.isPressed {
+            Circle().fill(.white.opacity(0.12))
+          }
+        }
+        .frame(maxWidth: 28, maxHeight: 28)
+        .padding(2)
+        .allowsHitTesting(false)
+        .animation(reduceMotion || !active || configuration.isPressed ? nil : .easeOut(duration: 0.10),
+          value: hovering)
       }
       .contentShape(Rectangle())
       .opacity(isEnabled ? 1 : 0.45)

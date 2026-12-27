@@ -15,7 +15,18 @@ public enum OpenImageTagRecipe {
     guard output.utf8.count <= 512 else { return [] }
     var tags: [String] = []
     var seen: Set<String> = []
-    for part in output.components(separatedBy: separators) {
+    var parts = output.components(separatedBy: separators)
+    // Qwen sometimes emits a single line of short Chinese labels separated by spaces.
+    // Do not split mixed-language phrases or arbitrary prose into single words.
+    if parts.count == 1 {
+      let words = output.split(whereSeparator: \.isWhitespace)
+      if words.count >= 3, words.allSatisfy({ word in
+        (2...6).contains(word.count) && word.unicodeScalars.allSatisfy { (0x3400...0x9FFF).contains($0.value) }
+      }) {
+        parts = words.map(String.init)
+      }
+    }
+    for part in parts {
       let tag = part.trimmingCharacters(in: .whitespacesAndNewlines)
       guard (2...6).contains(tag.count), tag.unicodeScalars.allSatisfy(CharacterSet.alphanumerics.contains),
         tag.unicodeScalars.contains(where: { (0x3400...0x9FFF).contains($0.value) }),

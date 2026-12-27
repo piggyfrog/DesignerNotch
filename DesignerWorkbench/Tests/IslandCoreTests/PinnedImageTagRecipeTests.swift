@@ -38,6 +38,10 @@ final class PinnedImageTagRecipeTests: XCTestCase {
   }
 
   func testOpenKeywordsPreserveNewTermsInOrderAndRejectNoise() {
+    XCTAssertEqual(OpenImageTagRecipe.tags(from: "陶瓷花瓶  米白色　柔和光线 绿色植物 木桌 近景 静物"),
+      ["陶瓷花瓶", "米白色", "柔和光线", "绿色植物", "木桌", "近景"])
+    XCTAssertEqual(OpenImageTagRecipe.tags(from: "这是一张 海报 里面有很多的文字和照片"), [])
+    XCTAssertEqual(OpenImageTagRecipe.tags(from: "蓝色海报 design art poster"), [])
     XCTAssertEqual(OpenImageTagRecipe.tags(
       from: "柔焦渐变、绿色蜡封、3D渲染、３Ｄ渲染、可能是摄影、渐变蓝白渐变、矢量图形、材质质感"
     ), ["柔焦渐变", "绿色蜡封", "3D渲染"])

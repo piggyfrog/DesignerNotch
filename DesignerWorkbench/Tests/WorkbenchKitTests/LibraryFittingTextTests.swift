@@ -4,6 +4,41 @@ import XCTest
 @testable import WorkbenchKit
 
 final class LibraryFittingTextTests: XCTestCase {
+  @MainActor func testButtonRoundingPreservesRowsAndSplitControls() {
+    for emphasis in [LibraryButtonStyle.Emphasis.primary, .control, .tinted, .tag] {
+      let button = LibraryButtonStyle(emphasis: emphasis, height: 32)
+      XCTAssertEqual(button.radius, 16)
+      XCTAssertEqual(button.hitRadius, LibraryStyle.corner)
+    }
+    for emphasis in [LibraryButtonStyle.Emphasis.quiet, .selected] {
+      XCTAssertEqual(LibraryButtonStyle(emphasis: emphasis, height: 58).radius, LibraryStyle.corner)
+    }
+    for emphasis in [LibraryButtonStyle.Emphasis.primary, .segment] {
+      let split = LibraryButtonStyle(emphasis: emphasis, cornerRadius: 0)
+      XCTAssertEqual(split.radius, 0)
+      XCTAssertEqual(split.hitRadius, 0)
+    }
+  }
+
+  @MainActor func testButtonStatesKeepTheSameFootprint() throws {
+    func size(_ emphasis: LibraryButtonStyle.Emphasis, enabled: Bool, height: CGFloat) throws -> CGSize {
+      let button = Button("重新生成图片信息") {}
+        .buttonStyle(LibraryButtonStyle(emphasis: emphasis, height: height))
+        .disabled(!enabled)
+        .fixedSize()
+      let image = try XCTUnwrap(ImageRenderer(content: button).cgImage)
+      return CGSize(width: image.width, height: image.height)
+    }
+    for height: CGFloat in [22, 24, 28, 30, 32] {
+      let reference = try size(.quiet, enabled: true, height: height)
+      XCTAssertEqual(reference.height, height)
+      for emphasis in [LibraryButtonStyle.Emphasis.primary, .control, .tinted, .selected, .segment, .tag] {
+        XCTAssertEqual(try size(emphasis, enabled: true, height: height), reference)
+        XCTAssertEqual(try size(emphasis, enabled: false, height: height), reference)
+      }
+    }
+  }
+
   @MainActor func testSourceTooltipKeepsShortAddressesAndBoundsLongQueriesAndPaths() throws {
     let base = "https://example.org/photos/42"
     let short = try XCTUnwrap(URL(string: base + "?size=large"))

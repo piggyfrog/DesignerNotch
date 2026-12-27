@@ -4,7 +4,7 @@
 
 把图片拖到 Mac 顶部的设计岛，随手截屏、取色，再把收藏的图片拖到桌面当参考图。需要整理素材时，打开独立的灵感库窗口，按画面描述找图、批量归类、调色或截取视频帧。
 
-**[下载设计岛 1.15.9 · Mac 安装包（DMG）](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.9/DesignerNotch-1.15.9-arm64.dmg)**　·　[安装指南](#安装与更新)　·　[版本变化](RELEASE_NOTES.md)　·　[全部功能](#主要功能)　·　[安装 Chrome 正式版](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb)　·　[连接说明](#chrome-网页收藏)
+**[下载设计岛 1.15.10 · Mac 安装包（DMG）](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.10/DesignerNotch-1.15.10-arm64.dmg)**　·　[安装指南](#安装与更新)　·　[版本变化](RELEASE_NOTES.md)　·　[全部功能](#主要功能)　·　[安装 Chrome 正式版](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb)　·　[连接说明](#chrome-网页收藏)
 
 适配配备刘海屏的各代 MacBook Air 和 MacBook Pro。使用外接扩展屏或无刘海 Mac 时，黑色入口位于屏幕顶部菜单栏正中。当前安装包需要 **Apple 芯片（M 系列）和 macOS 14 或更高版本**，不支持 Intel Mac。可在  →「关于本机」查看。项目基于 [Boring Notch](https://github.com/TheBoredTeam/boring.notch)，当前为公开过程版，持续更新维护中。
 
@@ -20,17 +20,17 @@
 
 ### 1. 下载 Mac 应用
 
-在 [v1.15.9 发布页](https://github.com/piggyfrog/DesignerNotch/releases/tag/v1.15.9) 的 **Assets** 中选择 [DesignerNotch-1.15.9-arm64.dmg](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.9/DesignerNotch-1.15.9-arm64.dmg)。安装主应用只需这个文件。以 `.sha256` 结尾的文件用于校验，网页收藏请直接[安装 Chrome 正式版](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb)，再按[连接说明](#chrome-网页收藏)完成首次设置。
+在 [v1.15.10 发布页](https://github.com/piggyfrog/DesignerNotch/releases/tag/v1.15.10) 的 **Assets** 中选择 [DesignerNotch-1.15.10-arm64.dmg](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.10/DesignerNotch-1.15.10-arm64.dmg)。安装主应用只需这个文件。以 `.sha256` 结尾的文件用于校验，网页收藏请直接[安装 Chrome 正式版](https://chromewebstore.google.com/detail/dgpabhjfibiflookbppmkecahclbdhbd?utm_source=item-share-cb)，再按[连接说明](#chrome-网页收藏)完成首次设置。
 
 本版采用临时签名，**尚未通过 Apple 公证**。请从本项目的 GitHub 发布页下载，建议先校验文件。校验只能确认文件与发布版本一致。
 
 <details>
 <summary>如何核对下载的 DMG（SHA-256）</summary>
 
-将 [校验文件](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.9/DesignerNotch-1.15.9-arm64.dmg.sha256) 和 DMG 放在「下载」文件夹，保留原文件名。打开 Mac 自带的「终端」，粘贴下面这一行并回车。
+将 [校验文件](https://github.com/piggyfrog/DesignerNotch/releases/download/v1.15.10/DesignerNotch-1.15.10-arm64.dmg.sha256) 和 DMG 放在「下载」文件夹，保留原文件名。打开 Mac 自带的「终端」，粘贴下面这一行并回车。
 
 ```sh
-cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.9-arm64.dmg.sha256
+cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.10-arm64.dmg.sha256
 ```
 
 看到文件名后显示 `OK` 即通过。若显示 `FAILED`，请停止安装并从发布页重新下载。若提示找不到文件，请检查保存位置和文件名。
@@ -53,7 +53,7 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.9-arm64.dmg.sha256
 
 升级用户可在菜单栏的设计岛图标下选「使用指南…」。在灵感库窗口也能按 **⌘/** 重看。点「操作速查」可搜索具体功能。
 
-在屏幕顶部菜单栏点击设计岛图标。菜单第一行应显示 **设计岛 1.15.9**。选择「打开灵感库窗口」→「导入素材…」，任选一张本地图片。看到缩略图后，右键选择「固定到图钉栏」，将鼠标移到刘海，再把图钉拖到桌面，就能得到第一张悬浮参考图。
+在屏幕顶部菜单栏点击设计岛图标。菜单第一行应显示 **设计岛 1.15.10**。选择「打开灵感库窗口」→「导入素材…」，任选一张本地图片。看到缩略图后，右键选择「固定到图钉栏」，将鼠标移到刘海，再把图钉拖到桌面，就能得到第一张悬浮参考图。
 
 **这一步无需安装 Qwen、Chrome 扩展或 Python。** 需要自动标注时再[安装本地模型](#安装本地模型)，需要从浏览器批量收藏时再[连接 Chrome](#chrome-网页收藏)。
 
@@ -76,6 +76,8 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.9-arm64.dmg.sha256
 ### 刘海、图钉和桌面参考图
 
 **从刘海拖出一张参考图**　悬停在刘海上，找到图钉栏里穿红衣的人像。把它拖到桌面，鼠标移入参考图时，左下角会显示「时尚」「人像」「红色」三个标签。
+
+**单击图钉预览**　图片按原比例显示，预览窗口最大为 480 × 400 点。左上角取消固定，右上角关闭预览。单击图片或按 Esc 也能关闭。右键图片可复制、编辑标签或打开悬浮参考图。
 
 ![图钉栏中固定了人像、家具、花卉、海浪、海报等十张参考图](Assets/Screenshots/pins.png)
 
@@ -169,6 +171,7 @@ cd "$HOME/Downloads" && shasum -a 256 -c DesignerNotch-1.15.9-arm64.dmg.sha256
 安装包内含推理助手，模型权重按需下载。在灵感库齿轮菜单打开「本地模型…」，点「安装 Qwen」，等待应用下载、校验并安装 **Qwen3.5 2B 4-bit**（约 1.75 GB）。模型从 Hugging Face 下载。安装时可查看来源或取消，失败后可重试。安装完成后会继续处理待分析的素材。
 
 - **自动标注**　根据图片和视频内容生成名称、短标签和中英描述，随素材保存在本机。可以补全缺少信息的图片，或从图钉栏批量补全固定图片。
+- **标注未完成**　点击灵感库左下角的提示，在清单里查看缩略图和缺少的字段。点选一项即可定位素材。关闭提示后，仍可从齿轮菜单的「本地模型…」重试。
 - **重新生成**　选中素材，在详情栏点击「重新生成图片信息」或「重新生成视频信息」。可点「对比」查看名称、标签和描述的变化，点「撤销生成」恢复。
 - **手动标注**　在「本地模型…」关闭「自动标注」，仍然可以手动改名、整理标签、编辑图片和视频的描述。模型也可从本机安装或移除。
 

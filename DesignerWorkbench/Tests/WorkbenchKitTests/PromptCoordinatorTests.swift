@@ -15,6 +15,7 @@ import XCTest
   var requests: [PromptWorkerRequest] = []
   var beforeResult: (() throws -> Void)?
   var resultText: String?
+  var tagPassText: String?
   init(_ mode: Mode) { self.mode = mode }
   func cancel() {}
   func run(
@@ -46,7 +47,8 @@ import XCTest
         .init(
           kind: .result,
           result: .init(
-            imageID: image.id, round: 1, text: resultText ?? generated,
+            imageID: image.id, round: 1,
+            text: request.purpose == .pinnedDescription ? (tagPassText ?? "无") : (resultText ?? generated),
             outputTokens: 50, promptTokens: 10, generationMs: 3, stopReason: "stop", processingMs: 4,
             firstOutputMs: 1, residentBytes: 100, processPeakResidentBytes: 200, mlxPeakBytes: 100,
             loadAverage: [1])))
@@ -1487,6 +1489,100 @@ final class PromptCoordinatorTests: XCTestCase {
     XCTAssertEqual(Set(coordinator.imageTags.keys), expected)
   }
 
+  @MainActor func testWebPRecoversOnlyMissingTagsUsingTheSameSnapshotAndKeepsOriginal() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let file = root.appendingPathComponent("fixture.webp")
+    let webp = try XCTUnwrap(Data(base64Encoded: "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"))
+    try webp.write(to: file)
+    let id = try XCTUnwrap(model.saveImportedFile(file)?.item.id)
+    runner.resultText = "名称：暖色几何海报\n中文：暖色背景和圆形。\n标签：暖色几何海报 design art poster"
+    runner.tagPassText = "暖色、海报、圆形"
+    coordinator.dismiss()
+    try await finish(coordinator)
+    XCTAssertEqual(runner.requests.map(\.purpose), [.imageMetadata, .pinnedDescription])
+    let snapshots = runner.requests.compactMap { $0.images.first?.path }
+    XCTAssertEqual(Set(snapshots).count, 1)
+    XCTAssertTrue(snapshots.allSatisfy { $0.hasSuffix(".png") && !FileManager.default.fileExists(atPath: $0) })
+    let saved = try XCTUnwrap(model.store?.item(withID: id))
+    XCTAssertEqual(saved.title, "暖色几何海报.webp")
+    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.url(for: saved))), webp)
+    let reopened = PinnedImageDescriptionStore(root: model.root, writeAccess: { false })
+    XCTAssertEqual(reopened.tagsByImage[id], ["暖色", "海报", "圆形"])
+    XCTAssertEqual(reopened.descriptionsByImage[id], "暖色背景和圆形。")
+    XCTAssertFalse(coordinator.hasUnfinishedImports)
+  }
+
+  @MainActor func testIncompleteFieldsShowTheCurrentItemAndDismissWithoutForgettingRetry() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let source = root.appendingPathComponent("样例.png")
+    try TestRaster.writePNG(to: source, variant: 51)
+    let id = try XCTUnwrap(model.saveImportedFile(source)?.item.id)
+    runner.resultText = "名称：橙色圆环\n中文：橙色背景上的圆环。"
+    runner.tagPassText = "不确定"
+    coordinator.dismiss()
+    try await finish(coordinator)
+    XCTAssertEqual(runner.requests.count, 2)
+    XCTAssertEqual(coordinator.interruptedItems.map(\.id), [id])
+    let item = try XCTUnwrap(coordinator.interruptedItems.first)
+    XCTAssertEqual(item.title, "橙色圆环.png")
+    XCTAssertEqual(coordinator.missingFields(item), "缺少标签")
+    XCTAssertEqual(coordinator.interruptedFile(item), model.url(for: item))
+    XCTAssertTrue(coordinator.showsLabellingNotice)
+    XCTAssertTrue(coordinator.pinnedDescriptionStatus?.contains("0/1") == true)
+    coordinator.dismissInterruption()
+    coordinator.dismiss()
+    XCTAssertFalse(coordinator.showsLabellingNotice)
+    XCTAssertNil(coordinator.pinnedDescriptionStatus)
+    XCTAssertTrue(coordinator.canRetryImports)
+    XCTAssertEqual(runner.requests.count, 2)
+    coordinator.retryImports()
+    try await finish(coordinator)
+    XCTAssertTrue(coordinator.showsLabellingNotice)
+    coordinator.dismissInterruption()
+    runner.tagPassText = "圆环、橙色"
+    coordinator.retryImports()
+    try await finish(coordinator)
+    XCTAssertFalse(coordinator.hasUnfinishedImports)
+    XCTAssertEqual(coordinator.imageTags[id], ["圆环", "橙色"])
+    XCTAssertEqual(coordinator.savedImageDescriptions[id], "橙色背景上的圆环。")
+    XCTAssertEqual(coordinator.labellingReceipt?.count, 1)
+  }
+
+  @MainActor func testTagPassSkipsManualTagsAndCompletingOneFailureClearsItsNotice() async throws {
+    let (root, model, coordinator, runner) = try setup(.complete)
+    defer {
+      coordinator.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let ids = try [11, 32].map { variant -> UUID in
+      let file = root.appendingPathComponent("样例\(variant).png")
+      try TestRaster.writePNG(to: file, variant: variant)
+      return try XCTUnwrap(model.saveImportedFile(file)?.item.id)
+    }
+    try coordinator.saveEditedTags(["已有标签"], for: ids[0], expected: nil)
+    runner.resultText = "名称：紫色图案\n中文：带有紫色图案的背景。"
+    coordinator.dismiss()
+    try await finish(coordinator)
+    XCTAssertEqual(runner.requests.map(\.purpose), [.imageMetadata, .pinnedDescription])
+    XCTAssertEqual(runner.requests.last?.images.map(\.id), [ids[1].uuidString])
+    XCTAssertEqual(coordinator.imageTags[ids[0]], ["已有标签"])
+    XCTAssertEqual(coordinator.interruptedItems.map(\.id), [ids[1]])
+    XCTAssertTrue(coordinator.pinnedDescriptionStatus?.contains("1/2") == true)
+    try coordinator.saveEditedTags(["手动补全"], for: ids[1], expected: nil)
+    XCTAssertFalse(coordinator.showsLabellingNotice)
+    XCTAssertFalse(coordinator.hasUnfinishedImports)
+    XCTAssertNil(coordinator.pinnedDescriptionStatus)
+    XCTAssertEqual(runner.requests.count, 2)
+  }
+
   @MainActor func testInterruptedAutomaticLabellingOffersOneManualRetryAndKeepsPausedWorkSeparate() async throws {
     let (root, model, coordinator, runner) = try setup(.complete)
     defer {
@@ -1507,6 +1603,9 @@ final class PromptCoordinatorTests: XCTestCase {
     try await finish(coordinator)
     XCTAssertEqual(Set(coordinator.savedImageDescriptions.keys), Set(ids.prefix(3)))
     XCTAssertEqual(coordinator.interruptedImportCount, 7)
+    XCTAssertEqual(Set(coordinator.interruptedItems.map(\.id)), Set(ids.dropFirst(3)))
+    coordinator.dismissInterruption()
+    XCTAssertFalse(coordinator.showsLabellingNotice)
     XCTAssertEqual(coordinator.pausedImportCount, 0)
     XCTAssertTrue(coordinator.canRetryImports)
     XCTAssertTrue(coordinator.interruptionReason?.contains("推理进程") == true)
@@ -1521,6 +1620,8 @@ final class PromptCoordinatorTests: XCTestCase {
     try await finish(coordinator)
     XCTAssertEqual(coordinator.pausedImportCount, 1)
     XCTAssertEqual(coordinator.interruptedImportCount, 6)
+    XCTAssertTrue(coordinator.showsLabellingNotice, "The separate paused batch can still be resumed")
+    XCTAssertFalse(coordinator.interruptedItems.contains { $0.id == ids[4] })
     XCTAssertEqual(runner.requests.last?.images.map(\.id), [paused.uuidString])
 
     runner.beforeResult = nil

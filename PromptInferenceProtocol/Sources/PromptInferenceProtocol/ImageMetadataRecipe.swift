@@ -24,6 +24,14 @@ public enum ImageMetadataRecipe {
     public let title: String?
     public let description: String?
     public let tags: [String]?
+
+    public func fillingMissingTags(from output: String) -> Self {
+      guard tags == nil else { return self }
+      let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+      let labels = OpenImageTagRecipe.tags(from: text)
+      guard !labels.isEmpty else { return self }
+      return Self(title: title, description: description, tags: labels)
+    }
   }
 
   public static func parse(_ text: String) -> Result {

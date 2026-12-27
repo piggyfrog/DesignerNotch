@@ -185,6 +185,58 @@ import XCTest
     } catch is CancellationError {}
   }
 
+  func testHoverHelpExplainsAnImportLimitWithoutRevealingNamesOrPaths() throws {
+    XCTAssertNil(SelectedFileImports.Receipt(total: 1).failureSummary)
+    let url = URL(fileURLWithPath: "/private/client/未公开样图.png")
+    let size = ByteCountFormatter.string(fromByteCount: Int64(ShelfLimits.library.maxFileBytes), countStyle: .file)
+    let samples: [(Error, String)] = [
+      (ShelfError.tooManyItems, ShelfLimits.library.maxItems.formatted()),
+      (ShelfError.fileTooLarge, size),
+      (CocoaError(.fileWriteOutOfSpace), "所在的磁盘"),
+      (CocoaError(.fileReadNoSuchFile), "找不到源文件"),
+    ]
+    for (error, text) in samples {
+      var result = SelectedFileImports.Receipt(total: 24)
+      result.failures = Array(repeating: .init(file: url, error: error), count: result.total)
+      let hint = try XCTUnwrap(result.failureSummary)
+      XCTAssertTrue(hint.contains(text))
+      XCTAssertFalse(hint.contains("未公开样图"))
+      XCTAssertFalse(hint.contains("client"))
+      XCTAssertEqual(hint.split(separator: "\n").count, 1)
+    }
+  }
+
+  func testMixedFailureHelpCountsOnlyFailuresAndKeepsTheFullListIntact() throws {
+    let url = URL(fileURLWithPath: "/private/client/样图.png")
+    var result = SelectedFileImports.Receipt(total: 9)
+    result.added = 2
+    result.duplicates = 1
+    let causes: [Error] = [ShelfError.tooManyItems, CocoaError(.fileReadNoSuchFile),
+      CocoaError(.fileReadNoPermission), CocoaError(.fileReadNoSuchFile),
+      CocoaError(.fileReadNoSuchFile), CocoaError(.fileReadNoPermission)]
+    result.failures = causes.map { .init(file: url, error: $0) }
+    let before = result.failureList
+    let summary = try XCTUnwrap(result.failureSummary)
+    XCTAssertEqual(summary, """
+      3 项 · 找不到源文件
+      2 项 · 无法读取源文件
+      另有 1 项失败
+      """)
+    XCTAssertEqual(result.failureList, before)
+    XCTAssertEqual(result.failureRows.count, 6)
+    XCTAssertFalse(summary.contains("资料库管理"))
+  }
+
+  func testFailureHelpUsesFirstSeenOrderForTiesInALargeSelection() throws {
+    let url = URL(fileURLWithPath: "/private/source/image.png")
+    var result = SelectedFileImports.Receipt(total: 10_000)
+    let a = SelectedFileImports.Failure(file: url, error: CocoaError(.fileWriteNoPermission))
+    let b = SelectedFileImports.Failure(file: url, error: CocoaError(.fileReadNoSuchFile))
+    result.failures = Array(repeating: a, count: 5_000) + Array(repeating: b, count: 5_000)
+    let lines = try XCTUnwrap(result.failureSummary).split(separator: "\n")
+    XCTAssertEqual(lines, ["5000 项 · 无法写入灵感库", "5000 项 · 找不到源文件"])
+  }
+
   func testFailureGuidanceDistinguishesLibraryLimitLocalFileLimitAndVolumeSpace() throws {
     let file = URL(fileURLWithPath: "/private/directory/单张图片.png")
     let maximum = ByteCountFormatter.string(fromByteCount: Int64(ShelfLimits.library.maxFileBytes), countStyle: .file)

@@ -127,6 +127,7 @@ import SwiftUI
   private var attemptedImports = Set<UUID>()
   @Published private var pausedImports = Set<UUID>()
   @Published private var interruptedImports = Set<UUID>()
+  @Published private(set) var interruptionDismissed = false
   private(set) var interruptionReason: String?
   private var titleIndex = TitleIndex()
   private var task: Task<Void, Never>?
@@ -189,6 +190,39 @@ import SwiftUI
   var pausedImportCount: Int { pausedImports.count }
   var interruptedImportCount: Int { interruptedImports.count }
   var hasUnfinishedImports: Bool { !pausedImports.isEmpty || !interruptedImports.isEmpty }
+  var showsLabellingNotice: Bool {
+    !pausedImports.isEmpty || (!interruptionDismissed && !interruptedImports.isEmpty)
+  }
+
+  func dismissInterruption() {
+    guard !interruptedImports.isEmpty else { return }
+    interruptionDismissed = true
+    pinnedDescriptionStatus = nil
+  }
+
+  var interruptedItems: [ShelfItem] {
+    guard let store = model?.store else { return [] }
+    return interruptedImports.compactMap { store.item(withID: $0) }.sorted { $0.created > $1.created }
+  }
+
+  func interruptedFile(_ item: ShelfItem) -> URL? {
+    guard interruptedImports.contains(item.id), let url = model?.displayURL(for: item),
+      FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+    return url
+  }
+
+  func previewInterruptedImage(_ id: UUID) {
+    guard interruptedImports.contains(id) else { return }
+    model?.previewPinnedImage(id)
+  }
+
+  func missingFields(_ item: ShelfItem) -> String {
+    var fields: [String] = []
+    if titleIndex.ids.contains(item.id) { fields.append("名称") }
+    if imageTags[item.id] == nil { fields.append("标签") }
+    if savedImageDescriptions[item.id] == nil { fields.append("描述") }
+    return fields.isEmpty ? "信息已补全" : "缺少" + fields.joined(separator: "、")
+  }
   private var canContinueLabelling: Bool {
     !isBusy && !showing && installed && available && mayEditTags && model?.selectedFiles.importing == false
   }
@@ -629,6 +663,14 @@ import SwiftUI
     if imageTags[id] != tags { imageTags[id] = tags }
     let description = descriptionStore.description(for: id)
     if savedImageDescriptions[id] != description { savedImageDescriptions[id] = description }
+    if interruptedImports.contains(id), let item = model?.store?.item(withID: id),
+      !needsAutomaticMetadata(item) {
+      interruptedImports.remove(id)
+      if interruptedImports.isEmpty {
+        interruptionReason = nil
+        pinnedDescriptionStatus = nil
+      }
+    }
     if selectedItem?.id == id { refreshDescriptionDraft() }
   }
 
@@ -756,6 +798,7 @@ import SwiftUI
     let ids = interruptedImports
     interruptedImports.removeAll()
     interruptionReason = nil
+    interruptionDismissed = false
     continueLabelling(ids)
   }
 
@@ -822,7 +865,10 @@ import SwiftUI
       if remaining.count != pausedImports.count { pausedImports = remaining }
       let retry = interruptedImports.filter { unfinished($0) }
       if retry.count != interruptedImports.count { interruptedImports = retry }
-      if retry.isEmpty { interruptionReason = nil }
+      if retry.isEmpty, interruptionReason != nil {
+        interruptionReason = nil
+        pinnedDescriptionStatus = nil
+      }
     }
     guard automaticallyLabels else { return }
     if installationOffer == .none || installationOffer == .automatic {
@@ -1078,6 +1124,13 @@ import SwiftUI
         coordinator.pinnedDescriptionStatus = coordinator.failureMessage(error, subject: "素材")
         return
       }
+      if job == .automatic, sources.count < targets.count, !Task.isCancelled, coordinator.importObservation != nil {
+        let available = Set(sources.map(\.id))
+        let unavailable = targets.map(\.id).filter { !available.contains($0) }
+        coordinator.interruptedImports.formUnion(unavailable)
+        coordinator.interruptionDismissed = false
+        coordinator.interruptionReason = "部分素材的原文件无法读取。"
+      }
       guard !sources.isEmpty else {
         coordinator.pinnedDescriptionStatus = "没有可处理的素材。"
         return
@@ -1106,19 +1159,22 @@ import SwiftUI
             results.compactMapValues(\.tags), descriptions: results.compactMapValues(\.description),
             titles: titles,
             eligibleIDs: Set(results.keys), existingFiles: inventory)
-          saved += ids.count
           try coordinator.applySavedTitles(to: model,
             limitedTo: coordinator.automaticallyLabels ? nil : Set(results.keys))
           coordinator.publishMetadata()
+          saved += ids.filter { id in
+            coordinator.imageTags[id] != nil && coordinator.savedImageDescriptions[id] != nil
+              && (!namingIDs.contains(id) || model.store?.item(withID: id).map(coordinator.needsContentTitle) == false)
+          }.count
           for id in results.keys {
             model.finishOnlineImport(id, metadata: coordinator.descriptionStore)
           }
         }
-        coordinator.pinnedDescriptionStatus = "已保存 \(saved)/\(sources.count) \(unit)。"
+        coordinator.pinnedDescriptionStatus = "已保存 \(saved)/\(targets.count) \(unit)。"
       } catch {
         coordinator.publishMetadata()
         let reason = coordinator.failureMessage(error, subject: subject)
-        coordinator.pinnedDescriptionStatus = reason + " 已保存 \(saved)/\(sources.count) \(unit)。"
+        coordinator.pinnedDescriptionStatus = reason + " 已保存 \(saved)/\(targets.count) \(unit)。"
         interruption = reason
       }
       // Never automatically repeat a failed worker request. A user pause
@@ -1133,6 +1189,7 @@ import SwiftUI
         }
         if !unfinished.isEmpty {
           coordinator.interruptionReason = interruption ?? "部分素材未生成完整信息。"
+          coordinator.interruptionDismissed = false
           coordinator.interruptedImports.formUnion(unfinished)
         } else if continuing, interruption == nil, saved == targets.count {
           coordinator.labellingReceipt = LabellingReceipt(count: saved)
@@ -1223,6 +1280,31 @@ import SwiftUI
             result.stopReason == "stop", (1...request.maxTokens).contains(result.outputTokens),
             let id = UUID(uuidString: result.imageID) else { return }
           results[id] = ImageMetadataRecipe.parse(result.text)
+        }
+        // A valid name and description can be followed by an unusable tag line.
+        // Reuse the same bounded PNGs for one tags-only pass, never a recursive retry.
+        try Task.checkCancellation()
+        let missing = inputs.filter { input in
+          guard input.additionalVideoFramePaths == nil, let id = UUID(uuidString: input.id),
+            let parsed = results[id], parsed.description != nil, parsed.tags == nil,
+            let source = group.first(where: { $0.id == id }), isCurrent(source)
+          else { return false }
+          return imageTags[id] == nil || job == .regenerate(id)
+        }
+        if !missing.isEmpty && completed == ids {
+          let tagsOnly = PromptWorkerRequest(model: Self.modelID, modelDirectory: directory.path,
+            images: missing, repeats: 1, purpose: .pinnedDescription)
+          if isGeneratingMetadata { metadataActivity = "正在补全标签" }
+          deadline = clock.now.advanced(by: .seconds(120))
+          try await runner.run(tagsOnly) { [weak self] event in
+            guard let self, !Task.isCancelled else { return }
+            if event.kind == .roundStarted { self.deadline = self.clock.now.advanced(by: .seconds(120)) }
+            guard let result = event.result, result.round == 1, result.stopReason == "stop",
+              (1...tagsOnly.maxTokens).contains(result.outputTokens),
+              missing.contains(where: { $0.id == result.imageID }),
+              let id = UUID(uuidString: result.imageID), let parsed = results[id] else { return }
+            results[id] = parsed.fillingMissingTags(from: result.text)
+          }
         }
       } catch {
         failure = error
